@@ -1,4 +1,8 @@
-"""Exports: self-contained HTML report, Excel (.xlsx, no dependencies), CSV, JSON."""
+"""Exports: self-contained HTML report (also printed to PDF, see pdf.py), Excel (.xlsx, no dependencies), CSV, JSON.
+
+An export can hold some of the power cycles (select) and some of the parts (include): the summary, the power cycles
+table, the details of each power cycle (its evidence and the drive and app events around it), every drive warning and
+error, every app and update event, and log coverage with data quality."""
 from __future__ import annotations
 
 import csv
@@ -7,6 +11,7 @@ import io
 import json
 import re
 import zipfile
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from xml.sax.saxutils import escape
 
@@ -14,6 +19,40 @@ from .engine import ACCOUNT_LABELS, account_kind
 
 TYPE_LABEL = {"shutdown": "Normal shutdown", "restart": "Restart", "hard": "Hard shutdown",
               "unknown": "Undetermined", "sleep": "Sleep / resume"}
+
+# ----------------------------------------------------------------- what an export holds
+PARTS = ("summary", "cycles", "details", "drive", "apps", "quality")
+REPORT_PARTS = {"summary": True, "cycles": True, "details": True, "drive": False, "apps": False, "quality": True}
+
+
+def include_of(include=None, every=False) -> dict:
+    """The parts an export holds: those named true in `include`; without it the report's usual ones (every=False:
+    no whole-log lists) or all of them (the Excel workbook's 7 sheets)."""
+    if include is None:
+        return {p: every or REPORT_PARTS[p] for p in PARTS}
+    return {p: bool(include.get(p)) for p in PARTS}
+
+
+def select(result: dict, ids=None) -> dict:
+    """The result with only these power cycles (their IDs, in the case's order; None keeps them all). The case's counts
+    stay whole: the summary describes the case, the rest the power cycles chosen."""
+    if ids is None:
+        return result
+    keep = {str(i) for i in ids}
+    out = dict(result)
+    out["items"] = [it for it in result["items"] if it["id"] in keep]
+    out["selection"] = {"of": len(result["items"]), "ids": [it["id"] for it in out["items"]]}
+    return out
+
+
+def scope_text(result: dict) -> str:
+    """'6 of 21 power cycles: T5, T7, ...' for an export of some of them; '' for all."""
+    sel = result.get("selection")
+    if not sel:
+        return ""
+    ids = sel["ids"]
+    shown = ", ".join(ids[:12]) + (f" and {len(ids) - 12:,} more" if len(ids) > 12 else "")
+    return f"{len(ids):,} of {sel['of']:,} power cycles" + (f": {shown}" if ids else "")
 
 # ----------------------------------------------------------------- people's names stay on the PC
 HIDDEN = "[user account]"
@@ -218,7 +257,9 @@ def _sheet_xml(table, widths, fill=None):
     return "".join(out)
 
 
-def to_xlsx(result: dict, offset_min: int = 0) -> bytes:
+def to_xlsx(result: dict, offset_min: int = 0, include=None) -> bytes:
+    """include: the parts to write as sheets (include_of); all 7 sheets without it."""
+    inc = include_of(include, every=True)
     data = rows(result, offset_min)
     hv = _hv(result)
     hl_cells = (hv, f"probably {hv}")
@@ -227,12 +268,13 @@ def to_xlsx(result: dict, offset_min: int = 0) -> bytes:
         return lambda row: row[who_col] in hl_cells and row[state_col] not in ("info", "healthy", "no data")
 
     sheets = []   # (name, table, widths, which rows get the highlight fill)
-    if data:
+    if data and inc["cycles"]:
         hdr = list(data[0].keys())
         col = hdr.index(f"{hv} drive?")
         sheets.append(("Power cycles", [hdr] + [[r[h] for h in hdr] for r in data],
                        [6, 20, 16, 34, 11, 12, 12, 16, 22, 22, 34, 70, 22, 18, 40, 30, 70, 12, 26, 14, 60, 50, 60],
                        lambda row: row[col] in (f"{hv} drive", f"Probably the {hv} drive")))
+    if data and inc["details"]:
         sheets.append(("Drive windows", drive_rows(result, offset_min),
                        [6, 16, 30, 14, 16, 10, 20, 28, 9, 26, 10, 16, 30, 34, 36, 70], hl_problem(10, 11)))
         sheets.append(("Software windows", software_rows(result, offset_min),
@@ -260,18 +302,26 @@ def to_xlsx(result: dict, offset_min: int = 0) -> bytes:
     labels = result.get("trigger_labels", {})
     for k, v in sorted(result.get("software_breakdown", {}).items(), key=lambda kv: -kv[1]):
         summary.append([f"Triggered by - {labels.get(k, k)}", v])
-    sheets.insert(0, ("Summary", summary, [44, 30], None))
-    st = [["Time (UTC)", "Provider", "Event ID", "Meaning", "State", f"{hv}?", "Drive", "How identified", "Channel"]] + [
-        [_fmt(e["time"]), e["provider"], e["eid"], e["label"], e["state"], _hl_text(e.get("hl", ""), hv),
-         e.get("dev", ""), e.get("dev_basis", ""), e["channel"]] for e in result.get("storage_events", [])]
-    sheets.append(("Storage events", st, [20, 34, 9, 30, 10, 16, 30, 34, 44], hl_problem(4, 5)))
-    se = [["Time (UTC)", "Provider", "Event ID", "What", "App / update / service", "Details", "Severity", "Channel"]] + [
-        [_fmt(e["time"]), e["provider"], e["eid"], e["label"], e.get("subject", ""), e.get("detail", ""), e.get("state", ""),
-         e["channel"]] for e in result.get("software_events", [])]
-    sheets.append(("Software events", se, [20, 34, 9, 30, 44, 40, 10, 30], None))
-    ch = [["Channel", "Events", "From (UTC)", "To (UTC)"]] + [
-        [x["channel"], x["events"], _fmt(x["start"]), _fmt(x["end"])] for x in result["channels"]]
-    sheets.append(("Coverage", ch, [48, 10, 20, 20], None))
+    if scope_text(result):
+        summary.insert(2, ["Power cycles in this export", scope_text(result)])
+    if inc["summary"]:
+        sheets.insert(0, ("Summary", summary, [44, 30], None))
+    if inc["drive"]:
+        st = [["Time (UTC)", "Provider", "Event ID", "Meaning", "State", f"{hv}?", "Drive", "How identified", "Channel"]] + [
+            [_fmt(e["time"]), e["provider"], e["eid"], e["label"], e["state"], _hl_text(e.get("hl", ""), hv),
+             e.get("dev", ""), e.get("dev_basis", ""), e["channel"]] for e in result.get("storage_events", [])]
+        sheets.append(("Storage events", st, [20, 34, 9, 30, 10, 16, 30, 34, 44], hl_problem(4, 5)))
+    if inc["apps"]:
+        se = [["Time (UTC)", "Provider", "Event ID", "What", "App / update / service", "Details", "Severity", "Channel"]] + [
+            [_fmt(e["time"]), e["provider"], e["eid"], e["label"], e.get("subject", ""), e.get("detail", ""),
+             e.get("state", ""), e["channel"]] for e in result.get("software_events", [])]
+        sheets.append(("Software events", se, [20, 34, 9, 30, 44, 40, 10, 30], None))
+    if inc["quality"]:
+        ch = [["Channel", "Events", "From (UTC)", "To (UTC)"]] + [
+            [x["channel"], x["events"], _fmt(x["start"]), _fmt(x["end"])] for x in result["channels"]]
+        sheets.append(("Coverage", ch, [48, 10, 20, 20], None))
+    if not sheets:   # a workbook needs a sheet
+        sheets.append(("Summary", summary, [44, 30], None))
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
@@ -319,127 +369,248 @@ def to_xlsx(result: dict, offset_min: int = 0) -> bytes:
     return buf.getvalue()
 
 
-# ----------------------------------------------------------------- HTML report
-# the app's "Soft indigo" colours and pastel chips (web/app.css), so a shared report looks like the app
+# ----------------------------------------------------------------- HTML report (and PDF)
+# the app's "Soft indigo" colours and pastel chips (web/app.css), so a shared report looks like the app; printed (the
+# PDF) it is A4 with page numbers, its colours kept and each table's header repeated on every page
 CSS = """
 :root{--ink:#1f2433;--muted:#666d80;--line:#e5e8f2;--bg:#f5f6fb;--card:#fff;--card-2:#f8f9fd;--accent:#4655c4;--accent-soft:#eceffd;
 --ok:#277656;--ok-soft:#e7f5ee;--warn:#9a6418;--warn-soft:#fdf3e2;--bad:#b2453c;--bad-soft:#fcecea;
 --purple:#6e56bd;--purple-soft:#f1edfc;--grey:#646b7d;--grey-soft:#f0f2f5;--sam:#187682;--sam-soft:#e2f4f6}
-*{box-sizing:border-box}body{margin:0;font:14px/1.45 "Segoe UI",system-ui,sans-serif;color:var(--ink);background:var(--bg)}
+*{box-sizing:border-box}body{margin:0;font:14px/1.45 "Segoe UI",system-ui,-apple-system,sans-serif;color:var(--ink);background:var(--bg)}
 .wrap{max-width:1180px;margin:0 auto;padding:28px 20px}h1{margin:0;color:var(--accent);font-size:24px}
-.sub{color:var(--muted);margin:4px 0 20px}.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:20px}
+.sub{color:var(--muted);margin:4px 0 16px}.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:20px}
+.scope{background:var(--accent-soft);color:var(--accent);border-radius:8px;padding:7px 12px;margin:0 0 18px;font-size:13px;font-weight:600}
 .tile{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;border-top:4px solid var(--c)}
 .tile b{display:block;font-size:28px;line-height:1.1}.tile span{color:var(--muted);font-size:12.5px}
-h2{font-size:16px;margin:26px 0 10px}table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+h2{font-size:16px;margin:26px 0 10px;break-after:avoid}.two{display:grid;grid-template-columns:1fr 1fr;gap:16px}.two h2{margin-top:4px}
+table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}
 th{background:var(--card-2);color:var(--muted);text-align:left;font-weight:600;font-size:12.5px;padding:8px 10px;border-bottom:1px solid var(--line)}
 td{padding:7px 10px;border-top:1px solid var(--line);vertical-align:top;font-size:13px}tr:nth-child(even) td{background:#fbfbfe}
 .chip{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11.5px;font-weight:600;white-space:nowrap}
 .shutdown,.healthy{background:var(--ok-soft);color:var(--ok)}.restart{background:var(--accent-soft);color:var(--accent)}
 .hard,.reset,.error,.missing{background:var(--bad-soft);color:var(--bad)}.sleep{background:var(--purple-soft);color:var(--purple)}
 .unknown,.nodata,.info{background:var(--grey-soft);color:var(--grey)}.slow,.warning{background:var(--warn-soft);color:var(--warn)}
-.small{color:var(--muted);font-size:12px}.flag{color:var(--warn)}
+.small{color:var(--muted);font-size:12px}.flag{color:var(--warn)}.cid{font-family:ui-monospace,Consolas,monospace;font-weight:600}
 .samchip{background:var(--sam);color:#fff}.samp{background:var(--sam-soft);color:var(--sam);box-shadow:inset 0 0 0 1px var(--sam)}
 tr.sam td{background:var(--sam-soft)!important}tr.sam td:first-child{box-shadow:inset 4px 0 0 var(--sam)}
 .legend{font-size:12px;color:var(--muted);margin:-4px 0 8px}
+/* the details: one block per power cycle - what happened, the drive, what triggered it, the evidence */
+.cy{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px 6px;margin:0 0 12px}
+.cy h3{margin:0 0 6px;font-size:15px;display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;break-after:avoid}
+.kv{display:flex;flex-wrap:wrap;gap:2px 18px;font-size:12.5px;margin-bottom:2px}.kv i{font-style:normal;color:var(--muted)}
+h4{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:12px 0 4px;break-after:avoid}
+.cy ul{margin:4px 0 6px;padding-left:18px;font-size:12.5px}.cy li{margin:2px 0}
+.cy table{margin:4px 0 8px}.cy td,.cy th{font-size:12px;padding:5px 8px}.cy td.t{white-space:nowrap}table.fx{table-layout:fixed}table.fx td{overflow-wrap:anywhere}
+tr.grp td{background:var(--card-2)!important;color:var(--muted);font-size:11px;font-weight:600;padding:4px 8px;box-shadow:none!important}.none{color:var(--muted);font-size:12.5px;margin:2px 0 8px}
+@page{size:A4;margin:14mm 12mm 15mm;
+@bottom-left{content:"LENS power-cycle report";font:9px sans-serif;color:#8a8fa0}
+@bottom-right{content:counter(page) " / " counter(pages);font:9px sans-serif;color:#8a8fa0}}
+@media print{body{background:#fff;font-size:12px;-webkit-print-color-adjust:exact;print-color-adjust:exact}.wrap{max-width:none;padding:0}
+table{border-radius:0}thead{display:table-header-group}tr{break-inside:avoid}td{font-size:11.5px}th{font-size:11px}
+.tiles{grid-template-columns:repeat(6,1fr);gap:8px}.tile{padding:10px 12px}.tile b{font-size:22px}.cy h3,.kv{break-inside:avoid}}
 """
 
 
-def to_html(result: dict, offset_min: int = 0) -> bytes:
-    e = html.escape
-    c = result["counts"]
-    tz = _tz_label(offset_min)
+_SAM = " class='sam'"   # a row on the highlighted vendor's drive
+
+
+def _chip(cls: str, text: str) -> str:
+    return f"<span class='chip {cls}'>{html.escape(text)}</span>"
+
+
+def _sam_chip(hl: str, label: str) -> str:
+    return _chip("samchip" if hl == "yes" else "samp", label) if hl in ("yes", "probably") else ""
+
+
+def _table(head, body_rows, widths=None) -> str:
+    """widths: each column's share (%), for a table whose long cells must not squeeze the short ones."""
+    cols = "<colgroup>" + "".join(f"<col style='width:{w}%'>" for w in widths) + "</colgroup>" if widths else ""
+    return (f"<table{' class=fx' if widths else ''}>{cols}<thead><tr>" + "".join(f"<th>{h}</th>" for h in head)
+            + "</tr></thead><tbody>" + "".join(body_rows) + "</tbody></table>")
+
+
+def _summary_html(result: dict) -> list:
+    e, c = html.escape, result["counts"]
     tiles = [("Normal shutdowns", c["shutdown"], "var(--ok)"), ("Restarts", c["restart"], "var(--accent)"),
              ("Hard shutdowns", c["hard"], "var(--bad)"),
              ("Sleep / hibernate", c["sleep"] + c["hibernate"] + c["modern_standby"], "var(--purple)"),
              ("Undetermined", c["unknown"], "var(--grey)"), ("Needs review", c["needs_review"], "var(--warn)")]
-    parts = [f"<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
-             f"<title>LENS report - {e(result.get('computer') or 'case')}</title><style>{CSS}</style></head><body><div class='wrap'>",
-             f"<h1>LENS power-cycle report</h1><div class='sub'>{e(result.get('computer') or '')} &middot; "
-             f"{_fmt(result['coverage']['start'], offset_min)} to {_fmt(result['coverage']['end'], offset_min)} ({tz}) &middot; "
-             f"{result['event_count']:,} events &middot; generated {_fmt(result['generated'], offset_min)}</div><div class='tiles'>"]
-    for label, val, col in tiles:
-        parts.append(f"<div class='tile' style='--c:{col}'><b>{val}</b><span>{label}</span></div>")
-    parts.append("</div>")
-    if result.get("hard_breakdown"):
-        parts.append("<h2>Hard shutdown breakdown</h2><table><tr><th>Cause</th><th>Count</th></tr>")
-        for k, v in result["hard_breakdown"].items():
-            parts.append(f"<tr><td>{e(k)}</td><td>{v}</td></tr>")
-        parts.append("</table>")
-    hv = _hv(result)
-    parts.append(f"<h2>Power cycles &amp; sleep episodes</h2><table><tr><th>ID</th><th>Time ({tz})</th><th>Type</th>"
-                 "<th>Detail</th><th>Conf.</th><th>Drive</th><th>Software trigger</th><th>Evidence</th><th>Flags</th></tr>")
+    out = ["<div class='tiles'>"] + [f"<div class='tile' style='--c:{col}'><b>{val}</b><span>{label}</span></div>"
+                                    for label, val, col in tiles] + ["</div>"]
+    hard = sorted(result.get("hard_breakdown", {}).items(), key=lambda kv: -kv[1])
+    labels = result.get("trigger_labels", {})
+    trig = sorted(result.get("software_breakdown", {}).items(), key=lambda kv: -kv[1])
+    if hard or trig:
+        out.append("<div class='two'>")
+        out.append("<div><h2>Hard shutdown causes</h2>" + (_table(["Cause", "Count"], [f"<tr><td>{e(k)}</td><td>{v}</td></tr>" for k, v in hard])
+                   if hard else "<div class='none'>No hard shutdowns.</div>") + "</div>")
+        out.append("<div><h2>What triggered it?</h2>" + (_table(["Trigger", "Power cycles"], [f"<tr><td>{e(labels.get(k, k))}</td><td>{v}</td></tr>" for k, v in trig])
+                   if trig else "<div class='none'>No power cycles.</div>") + "</div>")
+        out.append("</div>")
+    return out
+
+
+def _cycles_html(result: dict, offset_min: int, tz: str) -> list:
+    """One row per power cycle, as the app's Power cycles tab: what happened, the drive, what triggered it, confidence."""
+    e, hv, rows_ = html.escape, _hv(result), []
     for it in result["items"]:
-        drv, sw = it.get("drive", {}), it.get("software") or {}
-        ds = drv.get("state", "")
-        counts = "; ".join(f"{k} x{v}" for d in (drv.get("before"), drv.get("after")) if d
-                           for k, v in d.get("counts", {}).items())
-        ev = "<br>".join(f"{x['eid']} {e(x['label'])}" for x in it["evidence_found"])
-        miss = "<br>".join(f"missing: {e(x)}" for x in it["evidence_missing"])
-        fl = "<br>".join(f"<span class='flag'>{e(f['text'])}</span>" for f in it["flags"])
-        cause = drv.get("cause_label", "")
-        verdict = " &middot; ".join(x for x in [
-            f"caused it? <b>{e(cause)}</b>" if cause and it["type"] != "sleep" else "",
-            e(drv.get("effect_label", ""))] if x)
-        hl = drv.get("highlight")
-        sam = (f"<span class='chip {'samchip' if hl == 'yes' else 'samp'}'>{e(drv.get('highlight_label', ''))}</span>"
-               if hl in ("yes", "probably") else "")
-        swc = (f"<b>{e(sw.get('label', ''))}</b><div class='small'>{e(_sw_verdict(sw))}</div>"
-               if sw and it["type"] != "sleep" else "")
-        tr = "<tr class='sam'>" if sam else "<tr>"
-        parts.append(f"{tr}<td>{it['id']}</td><td>{_fmt(it.get('time'), offset_min)}</td>"
-                     f"<td><span class='chip {it['type']}'>{TYPE_LABEL.get(it['type'], it['type'])}</span></td>"
-                     f"<td>{e(it.get('subtype') or '')}<div class='small'>{e(it.get('gap') or it.get('duration') or '')}</div></td>"
-                     f"<td>{int(it['confidence'] * 100)}%</td>"
-                     f"<td><span class='chip {ds.replace(' ', '')}'>{e(ds)}</span> {sam}<div class='small'>{verdict}</div>"
-                     f"<div class='small'>{e(counts)}</div></td><td>{swc}</td>"
-                     f"<td class='small'>{ev}<br>{miss}</td><td class='small'>{fl}</td></tr>")
-    parts.append("</table>")
-    win_rows = drive_rows(result, offset_min)[1:]
-    if win_rows:
-        parts.append(f"<h2>Drive around each power cycle</h2><div class='legend'>Highlighted rows: warnings and errors on the "
-                     f"{e(hv)} drive (outlined badge = probably: the event names no drive, but it is the only one seen)</div>"
-                     f"<table><tr><th>ID</th><th>Caused it?</th><th>Window</th><th>Offset</th><th>Time ({tz})</th>"
-                     f"<th>Event</th><th>State</th><th>Drive</th><th>Fields</th></tr>")
-        for idv, _, _, cause, window, off, t, prov, eid, label, state, who, dev, basis, _, fields in win_rows:
-            ev_txt = f"{eid} {e(label)} <span class='small'>&middot; {e(prov)}</span>" if eid != "" else e(label)
-            hit = who in (hv, f"probably {hv}")
-            badge = f"<span class='chip {'samchip' if who == hv else 'samp'}'>{e(who)}</span> " if hit else ""
-            drive = f"{badge}{e(dev or ('' if hit or eid == '' else who))}<div class='small'>{e(basis)}</div>" if eid != "" else ""
-            tr = "<tr class='sam'>" if hit and state != "info" else "<tr>"   # only problems get the row tint
-            parts.append(f"{tr}<td>{idv}</td><td>{e(cause)}</td><td>{e(window)}</td>"
-                         f"<td>{f'{off:+.0f} s' if isinstance(off, (int, float)) else ''}</td><td>{t}</td><td>{ev_txt}</td>"
-                         f"<td><span class='chip {state.replace(' ', '')}'>{e(state)}</span></td>"
-                         f"<td>{drive}</td><td class='small'>{e(fields)}</td></tr>")
-        parts.append("</table>")
-    # the lists now run from one power cycle to the next: the report keeps their warnings and errors
-    sw_rows = [r for r in software_rows(result, offset_min)[1:] if r[8] != "" and r[12] != "info"]
-    sw_items = [it for it in result["items"] if it["type"] != "sleep" and it.get("software")]
-    if sw_items:
-        parts.append("<h2>Software around each power cycle</h2><table><tr><th>ID</th><th>Type</th><th>What triggered it?</th>"
-                     "<th>Verdict</th><th>Why</th></tr>")
-        for it in sw_items:
-            sw = it["software"]
-            parts.append(f"<tr><td>{it['id']}</td><td><span class='chip {it['type']}'>{TYPE_LABEL.get(it['type'], it['type'])}"
-                         f"</span></td><td><b>{e(sw.get('label', ''))}</b></td><td>{e(_sw_verdict(sw))}</td>"
-                         f"<td class='small'>{'<br>'.join(e(x) for x in sw.get('reasons', []))}</td></tr>")
-        parts.append("</table>")
-    if sw_rows:
-        parts.append(f"<h2>App, update and service problems around each power cycle</h2><table><tr><th>ID</th><th>Window</th>"
-                     f"<th>Offset</th><th>Time ({tz})</th><th>Event</th><th>App / update / service</th><th>Severity</th></tr>")
-        for idv, _, _, _, window, off, t, prov, eid, label, subject, detail, sev, _ in sw_rows:
-            parts.append(f"<tr><td>{idv}</td><td>{e(window)}</td>"
-                         f"<td>{f'{off:+.0f} s' if isinstance(off, (int, float)) else ''}</td><td>{t}</td>"
-                         f"<td>{eid} {e(label)} <span class='small'>&middot; {e(prov)}</span></td>"
-                         f"<td>{e(subject)}<div class='small'>{e(detail)}</div></td>"
-                         f"<td><span class='chip {e(sev)}'>{e(sev)}</span></td></tr>")
-        parts.append("</table>")
-    parts.append("<h2>Log coverage</h2><table><tr><th>Channel</th><th>Events</th><th>From</th><th>To</th></tr>")
-    for ch in result["channels"]:
-        parts.append(f"<tr><td>{e(ch['channel'])}</td><td>{ch['events']:,}</td><td>{_fmt(ch['start'], offset_min)}</td>"
-                     f"<td>{_fmt(ch['end'], offset_min)}</td></tr>")
-    parts.append("</table>")
-    integ = result["integrity"]
-    notes = []
+        drv, sw = it.get("drive") or {}, it.get("software") or {}
+        sleep, ds = it["type"] == "sleep", drv.get("state", "")
+        sam = _sam_chip(drv.get("highlight"), drv.get("highlight_label", ""))
+        off = f"asleep {it['duration']}" if sleep and it.get("duration") else f"off for {it['gap']}" if it.get("gap") else ""
+        flags = "".join(f"<div class='small flag'>{e(f['text'])}</div>" for f in it["flags"] if f.get("severity") == "warn")
+        cause = drv.get("cause_label", "") if not sleep else ""
+        drive = (_chip(ds.replace(" ", ""), ds) + f" {sam}" + (f"<div class='small'>caused it? <b>{e(cause)}</b></div>" if cause else "")
+                 + (f"<div class='small'>{e(drv['effect_label'])}</div>" if drv.get("effect_label") else ""))
+        swc = f"<b>{e(sw.get('label', ''))}</b><div class='small'>{e(_sw_verdict(sw))}</div>" if sw and not sleep else ""
+        rows_.append(f"<tr{_SAM if sam else ''}><td class='cid'>{it['id']}</td><td>{_fmt(it.get('time'), offset_min)}</td>"
+                     f"<td>{_chip(it['type'], TYPE_LABEL.get(it['type'], it['type']))} {e(it.get('subtype') or '')}"
+                     f"<div class='small'>{e(off)}</div>{flags}</td><td>{drive}</td><td>{swc}</td>"
+                     f"<td>{int(it['confidence'] * 100)}%{'<div class=small>needs review</div>' if it.get('needs_review') else ''}</td></tr>")
+    return [f"<h2>Power cycles</h2><div class='legend'>Highlighted rows: problems on the {e(hv)} drive</div>",
+            _table(["ID", f"When ({tz})", "What happened", "Drive", "What triggered it?", "Conf."], rows_)]
+
+
+def _detail_html(it: dict, result: dict, offset_min: int, tz: str) -> str:
+    """One power cycle as the app's detail panel shows it: its times, the drive (verdict, reasons, the events in its
+    windows), what triggered it (verdict, who asked, reasons, the app and update problems around it), the evidence."""
+    e, hv = html.escape, _hv(result)
+    drv, sw = it.get("drive") or {}, it.get("software") or {}
+    sleep = it["type"] == "sleep"
+    f = lambda t: _fmt(t, offset_min)   # noqa: E731
+    kv = ([("Asleep from", f(it.get("time"))), ("Woke at", f(it.get("end"))), ("Duration", it.get("duration")),
+           ("Wake source", it.get("wake_source"))] if sleep else
+          [("Last sign of life", f(it.get("last_alive"))), ("Clean stop logged", f(it.get("stop_time")) or "none"),
+           ("Next boot", f(it.get("boot_time"))), ("Off for", it.get("gap")), ("Boot type", it.get("boot_type") or "not logged")])
+    review = " &middot; needs review" if it.get("needs_review") else ""
+    out = [f"<div class='cy'><h3><span class='cid'>{it['id']}</span>{_chip(it['type'], TYPE_LABEL.get(it['type'], it['type']))}"
+           f"{e(it.get('subtype') or '')}<span class='small'>{f(it.get('time'))} {tz} &middot; {int(it['confidence'] * 100)}% confidence{review}</span></h3>",
+           "<div class='kv'>" + "".join(f"<span><i>{k}</i> {e(str(v))}</span>" for k, v in kv if v) + "</div>"]
+    off, on = ("before sleep", "after wake") if sleep else ("before power-off", "after boot")
+    # the drive
+    out.append("<h4>Drive</h4>")
+    verdict = [f"Did the drive cause it? <b>{e(drv['cause_label'])}</b>" if drv.get("cause_label") and not sleep else "",
+               f"Effect on the drive: <b>{e(drv['effect_label'])}</b>" if drv.get("effect_label") else "",
+               _sam_chip(drv.get("highlight"), drv.get("highlight_label", ""))]
+    if any(verdict):
+        out.append("<div>" + " &middot; ".join(x for x in verdict if x) + "</div>")
+    if drv.get("reasons"):
+        out.append("<ul>" + "".join(f"<li>{e(r)}</li>" for r in drv["reasons"]) + "</ul>")
+    dw = drv.get("window_s") or (result.get("settings") or {}).get("drive_window_s") or 60
+    groups = [(f"{off.capitalize()} · last {dw} s", drv["before"]) if drv.get("before") else None,
+              (f"{on.capitalize()} · first {dw} s", drv["after"]) if drv.get("after") else None]
+    # warnings and errors are listed; the drive's normal activity (Information) is counted - the Excel export has it
+    bad = {id(g): [x for x in g[1]["events"] if x.get("state") != "info"] for g in groups if g}
+    quiet = sum(len(g[1]["events"]) - len(bad[id(g)]) for g in groups if g)
+    devs = Counter(x.get("dev") for v in bad.values() for x in v if x.get("dev"))
+    main = devs.most_common(1)[0][0] if devs else ""   # named once, above the table; a row names any other drive
+    if main:
+        out.append(f"<div class='small'>Drive in these events: {e(main)}</div>")
+    rows_ = []
+    for g in (g for g in groups if g and bad[id(g)]):
+        rows_.append(f"<tr class='grp'><td colspan='5'>{e(g[0])}</td></tr>")
+        for x in bad[id(g)]:
+            who = x.get("hl", "")
+            badge = _sam_chip(who, hv if who == "yes" else f"{hv}?")
+            where = " · ".join(v for v in (x.get("dev") if x.get("dev") != main else "", x.get("dev_basis")) if v)
+            rows_.append(f"<tr{_SAM if badge and x.get('state') != 'info' else ''}><td class='t'>{_off(x.get('offset_s'))}</td>"
+                         f"<td class='t'>{f(x['time'])[11:]}</td><td>{x['eid']} {e(x['label'])} <span class='small'>&middot; {e(x['provider'])}</span>"
+                         f"{'<div class=small>' + e(x['fields']) + '</div>' if x.get('fields') else ''}</td>"
+                         f"<td>{_chip(x['state'].replace(' ', ''), x['state'])}</td>"
+                         f"<td class='dv'>{badge}<div class='small'>{e(where)}</div></td></tr>")
+    if rows_:
+        out.append(_table(["Offset", "Time", "Event", "State", "Drive"], rows_, [8, 10, 50, 10, 22]))
+    cut = sum(max(0, (g[1].get("total") or 0) - len(g[1]["events"])) for g in groups if g)   # past the first 300
+    tail = "; ".join(x for x in (f"{quiet:,} normal-activity event{'s' if quiet > 1 else ''}" if quiet else "",
+                                 f"{cut:,} more event{'s' if cut > 1 else ''} in the Excel export" if cut else "") if x)
+    if not rows_:
+        out.append(f"<div class='none'>No drive warnings or errors in the {dw} s {off} or {on}{' - ' + tail if tail else ''}.</div>")
+    elif tail:
+        out.append(f"<div class='none'>Not listed: {tail}.</div>")
+    # what triggered it
+    if sw:
+        if not sleep:
+            how = _sw_verdict(sw) if (sw.get("strength_label") or "") != sw.get("label") else ""
+            out.append(f"<h4>What triggered it?</h4><div><b>{e(sw.get('label', ''))}</b> <span class='small'>{e(how)}</span></div>")
+            init = sw.get("initiator") or {}
+            who = [("Requested by", init.get("process")), ("Account", _account(init)), ("Reason", init.get("reason_text")),
+                   ("Type", init.get("type")), ("Comment", init.get("comment"))]
+            if any(v for _, v in who):
+                out.append("<div class='kv'>" + "".join(f"<span><i>{k}</i> {e(str(v))}</span>" for k, v in who if v) + "</div>")
+            reasons = [r for r in sw.get("reasons", []) if not (init and r.startswith(("Reason given: ", "Comment: ")))]
+            if reasons:
+                out.append("<ul>" + "".join(f"<li>{e(r)}</li>" for r in reasons) + "</ul>")
+        rows_ = []
+        for side, title in (("before", off), ("after", on)):
+            probs = [x for x in (sw.get(side) or {}).get("events", []) if x.get("state") != "info" or x.get("kind") in ("restart", "reboot")]
+            if probs:
+                rows_.append(f"<tr class='grp'><td colspan='5'>{e(title.capitalize())}</td></tr>")
+            rows_ += [f"<tr><td class='t'>{_off(x.get('offset_s'))}</td><td class='t'>{f(x['time'])[5:]}</td>"
+                      f"<td>{x['eid']} {e(x['label'])} <span class='small'>&middot; {e(x['provider'])}</span></td>"
+                      f"<td>{e(x.get('subject') or '')}<div class='small'>{e(x.get('detail') or '')}</div></td>"
+                      f"<td>{_chip(x.get('state') or 'info', x.get('state') or 'info')}</td></tr>" for x in probs]
+        if rows_:
+            out.append("<h4>App, update and service problems around it</h4>"
+                       + _table(["Offset", "Time", "Event", "App / update / service", "Severity"], rows_, [9, 14, 36, 29, 12]))
+    # the evidence
+    out.append("<h4>Evidence</h4><ul>" + "".join(
+        f"<li><b>{x['eid']}</b> {e(x['label'])} <span class='small'>&middot; {e(x['provider'])} &middot; {f(x['time'])}"
+        f"{' &middot; ' + e(x['note']) if x.get('note') else ''}</span></li>" for x in it.get("evidence_found", []))
+        + "".join(f"<li class='small'>expected, not logged: {e(m)}</li>" for m in it.get("evidence_missing", []))
+        + ("" if it.get("evidence_found") or it.get("evidence_missing") else "<li class='small'>No direct evidence - the verdict is inferred.</li>")
+        + "</ul>")
+    if it.get("flags"):
+        out.append("<h4>Flags</h4><ul>" + "".join(f"<li class='{'flag' if x.get('severity') == 'warn' else ''}'>{e(x['text'])}</li>"
+                                                  for x in it["flags"]) + "</ul>")
+    out.append("</div>")
+    return "".join(out)
+
+
+def _off(s) -> str:
+    if not isinstance(s, (int, float)):
+        return ""
+    a = abs(s)
+    if a < 60:
+        return f"{s:+.0f} s"
+    m, sec = divmod(int(round(a)), 60)
+    h, m = divmod(m, 60)
+    return ("-" if s < 0 else "+") + (f"{h}h {m}m" if h else f"{m}m {sec}s")
+
+
+def _drive_list_html(result: dict, offset_min: int, tz: str) -> list:
+    """Every drive warning and error in the logs (normal activity is counted, not listed)."""
+    e, hv = html.escape, _hv(result)
+    evs = result.get("storage_events", [])
+    bad = [x for x in evs if x.get("state") != "info"]
+    rows_ = []
+    for x in bad:
+        who = x.get("hl", "")
+        badge = _sam_chip(who, hv if who == "yes" else f"{hv}?")
+        rows_.append(f"<tr{_SAM if badge else ''}><td>{_fmt(x['time'], offset_min)}</td>"
+                     f"<td>{x['eid']} {e(x['label'])} <span class='small'>&middot; {e(x['provider'])}</span></td>"
+                     f"<td>{_chip(x['state'].replace(' ', ''), x['state'])}</td><td>{badge} {e(x.get('dev') or '')}"
+                     f"<div class='small'>{e(x.get('dev_basis') or '')}</div></td><td class='small'>{e(x.get('channel', ''))}</td></tr>")
+    note = f"{len(evs) - len(bad):,} normal-activity events are counted, not listed." if len(evs) > len(bad) else ""
+    return [f"<h2>Every drive warning and error</h2><div class='legend'>{len(bad):,} in the logs. {note}</div>",
+            _table([f"Time ({tz})", "Event", "State", "Drive", "Log"], rows_) if rows_ else "<div class='none'>None logged.</div>"]
+
+
+def _apps_list_html(result: dict, offset_min: int, tz: str) -> list:
+    """Every app, update and service event in the logs."""
+    e, evs = html.escape, result.get("software_events", [])
+    rows_ = [f"<tr><td>{_fmt(x['time'], offset_min)}</td><td>{x['eid']} {e(x['label'])} <span class='small'>&middot; {e(x['provider'])}</span></td>"
+             f"<td>{e(x.get('subject') or '')}<div class='small'>{e(x.get('detail') or '')}</div></td>"
+             f"<td>{_chip(x.get('state') or 'info', x.get('state') or 'info')}</td></tr>" for x in evs]
+    return [f"<h2>Every app, update and service event</h2><div class='legend'>{len(evs):,} in the logs</div>",
+            _table([f"Time ({tz})", "Event", "App / update / service", "Severity"], rows_) if rows_ else "<div class='none'>None logged.</div>"]
+
+
+def _quality_html(result: dict, offset_min: int) -> list:
+    e = html.escape
+    out = ["<h2>Log coverage</h2>", _table(["Log", "Events", "From", "To"], [
+        f"<tr><td>{e(ch['channel'])}</td><td>{ch['events']:,}</td><td>{_fmt(ch['start'], offset_min)}</td>"
+        f"<td>{_fmt(ch['end'], offset_min)}</td></tr>" for ch in result["channels"]])]
+    integ, notes = result["integrity"], []
     if integ["missing_channels"]:
         notes.append("Missing logs: " + ", ".join(integ["missing_channels"]))
     for g in integ["record_gaps"]:
@@ -448,7 +619,34 @@ def to_html(result: dict, offset_min: int = 0) -> bytes:
         notes.append(f"Log cleared at {_fmt(x['time'], offset_min)}")
     for x in integ["time_changes"]:
         notes.append(f"System clock changed by {x['delta']} at {_fmt(x['time'], offset_min)}")
-    if notes:
-        parts.append("<h2>Data quality</h2><table>" + "".join(f"<tr><td>{e(n)}</td></tr>" for n in notes) + "</table>")
+    out.append("<h2>Data quality</h2>" + (_table(["Finding"], [f"<tr><td>{e(n)}</td></tr>" for n in notes]) if notes
+                                          else "<div class='none'>No missing logs or records, no cleared logs, no clock changes.</div>"))
+    return out
+
+
+def to_html(result: dict, offset_min: int = 0, include=None) -> bytes:
+    """The report: the parts in `include` (include_of; without it the summary, the power cycles, their details and
+    data quality) for the power cycles in the result (select). Printed, it is the PDF."""
+    e, inc, tz = html.escape, include_of(include), _tz_label(offset_min)
+    parts = [f"<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
+             f"<title>LENS report - {e(result.get('computer') or 'case')}</title><style>{CSS}</style></head><body><div class='wrap'>",
+             f"<h1>LENS power-cycle report</h1><div class='sub'>{e(result.get('computer') or '')} &middot; "
+             f"{_fmt(result['coverage']['start'], offset_min)} to {_fmt(result['coverage']['end'], offset_min)} ({tz}) &middot; "
+             f"{result['event_count']:,} events &middot; generated {_fmt(result['generated'], offset_min)}</div>"]
+    if scope_text(result):
+        parts.append(f"<div class='scope'>This report: {e(scope_text(result))}</div>")
+    if inc["summary"]:
+        parts += _summary_html(result)
+    if inc["cycles"]:
+        parts += _cycles_html(result, offset_min, tz) if result["items"] else ["<h2>Power cycles</h2><div class='none'>None chosen.</div>"]
+    if inc["details"] and result["items"]:
+        parts.append("<h2>Power cycle details</h2>")
+        parts += [_detail_html(it, result, offset_min, tz) for it in result["items"]]
+    if inc["drive"]:
+        parts += _drive_list_html(result, offset_min, tz)
+    if inc["apps"]:
+        parts += _apps_list_html(result, offset_min, tz)
+    if inc["quality"]:
+        parts += _quality_html(result, offset_min)
     parts.append("<p class='small'>Generated by LENS. Verdicts are rule-based; check items marked for review.</p></div></body></html>")
     return "".join(parts).encode("utf-8")

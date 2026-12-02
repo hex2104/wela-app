@@ -1,6 +1,7 @@
 """Run with:  python -m unittest discover -s tests -v"""
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -173,8 +174,8 @@ class DemoScenario(unittest.TestCase):
     def test_exports(self):
         html = report.to_html(self.r, 330)
         self.assertIn(b"LENS power-cycle report", html)
-        self.assertIn(b"Drive around each power cycle", html)
-        self.assertIn(b"Software around each power cycle", html)
+        self.assertIn(b"Power cycle details", html)
+        self.assertIn(b"What triggered it?", html)
         self.assertIn(b"class='sam'", html)
         x = report.to_xlsx(self.r)
         with zipfile.ZipFile(__import__("io").BytesIO(x)) as z:
@@ -732,10 +733,10 @@ class References(unittest.TestCase):
 
     def test_what_lens_uses_an_id_for(self):
         cfg = catalog.load_config()
-        self.assertEqual(reference.use_of(KP, 41, cfg), "Power cycle evidence: Unclean shutdown reported")
+        self.assertEqual(reference.use_of(KP, 41, cfg), "Power cycles: Unclean shutdown reported")
         self.assertIn("Reset to device (reset)", reference.use_of("storahci", 129, cfg))
         self.assertIn("normal activity", reference.use_of("Microsoft-Windows-Ntfs", 98, cfg))
-        self.assertTrue(reference.use_of("Microsoft-Windows-StorPort", 999, cfg).startswith("Drive event"))
+        self.assertTrue(reference.use_of("Microsoft-Windows-StorPort", 999, cfg).startswith("Drive: "))
         self.assertEqual(reference.use_of("Service Control Manager", 7036, cfg), "")
 
     def test_storage_event_without_a_rule_is_named_by_its_meaning(self):
@@ -881,11 +882,163 @@ class Progress(unittest.TestCase):
             status, r = call("/api/demo", {"job": "job-2"})   # held, then let through: a case like any other
             self.assertEqual((status, r["counts"]["power_cycles"]), (200, 16))
             self.assertEqual(call("/api/demo", {"job": "../../x"})[0], 200)   # an id that is not one is ignored
+            self.assertEqual(len(store.list_cases()), 1)   # the demo run again replaced its earlier case
         finally:
             server.Job = job_class
             release.set()
             httpd.shutdown()
             httpd.server_close()
+
+
+class ChosenExports(unittest.TestCase):
+    """An export of some power cycles and some parts: PDF, HTML, Excel, CSV, JSON - from the report code and the API."""
+
+    @classmethod
+    def setUpClass(cls):
+        events, sources, _ = parser.load(demo.build(tempfile.mkdtemp()))
+        cls.r = json.loads(json.dumps(engine.analyze(events, catalog.load_config(), sources)))   # as saved
+
+    def sheets(self, xlsx):
+        with zipfile.ZipFile(__import__("io").BytesIO(xlsx)) as z:
+            return re.findall(r'<sheet name="([^"]+)"', z.read("xl/workbook.xml").decode())
+
+    def test_some_power_cycles(self):
+        two = report.select(self.r, ["T8", "T5", "nope"])
+        self.assertEqual([x["id"] for x in two["items"]], ["T5", "T8"])                  # the case's order
+        self.assertEqual((two["counts"], len(self.r["items"])), (self.r["counts"], 21))   # the case itself untouched
+        self.assertEqual(report.scope_text(two), "2 of 21 power cycles: T5, T8")
+        self.assertIs(report.select(self.r, None), self.r)
+        html = report.to_html(two).decode()
+        self.assertIn("This report: 2 of 21 power cycles: T5, T8", html)
+        self.assertEqual(re.findall(r"class='cid'>(\w+)<", html), ["T5", "T8"] * 2)   # table, then details
+        self.assertEqual(len(report.to_csv(two).decode("utf-8-sig").strip().splitlines()), 3)
+        self.assertEqual([x["id"] for x in json.loads(report.to_json(two))["items"]], ["T5", "T8"])
+        with zipfile.ZipFile(__import__("io").BytesIO(report.to_xlsx(two))) as z:
+            self.assertIn("2 of 21 power cycles: T5, T8", z.read("xl/worksheets/sheet1.xml").decode())
+
+    def test_some_parts(self):
+        self.assertEqual(self.sheets(report.to_xlsx(self.r)), ["Summary", "Power cycles", "Drive windows", "Software windows",
+                                                               "Storage events", "Software events", "Coverage"])   # all, as before
+        self.assertEqual(self.sheets(report.to_xlsx(self.r, include={"cycles": 1, "details": 1})),
+                         ["Power cycles", "Drive windows", "Software windows"])
+        self.assertEqual(self.sheets(report.to_xlsx(self.r, include={})), ["Summary"])   # a workbook needs a sheet
+        html = report.to_html(self.r, include={"summary": True}).decode()
+        self.assertIn("Hard shutdown causes", html)
+        for part in ("Power cycle details", "Log coverage", "Every drive warning"):
+            self.assertNotIn(part, html)
+        html = report.to_html(self.r).decode()   # the report's usual parts: no whole-log lists
+        self.assertNotIn("Every drive warning and error", html)
+        self.assertIn("Every drive warning and error", report.to_html(self.r, include={"drive": 1}).decode())
+        self.assertIn("Every app, update and service event", report.to_html(self.r, include={"apps": 1}).decode())
+
+    def test_details_list_problems_and_count_normal_activity(self):
+        t5 = report.to_html(report.select(self.r, ["T5"]), include={"details": 1}).decode()
+        self.assertIn("129 Reset to device", t5)
+        self.assertIn("Not listed: 2 normal-activity events.", t5)   # Disk inventory and "volume healthy" after the boot
+        self.assertNotIn("1006 Disk inventory", t5)
+        t3 = report.to_html(report.select(self.r, ["T3"]), include={"details": 1}).decode()   # an orderly restart
+        self.assertIn("No drive warnings or errors in the 60 s before power-off or after boot - 2 normal-activity events.", t3)
+        self.assertIn("Requested by</i> TrustedInstaller.exe", t3)
+
+    def test_pdf_from_a_browser_on_the_pc(self):
+        from lens import pdf
+        real = pdf.browser
+        try:
+            pdf.browser = lambda: None
+            with self.assertRaises(pdf.Unavailable):
+                pdf.html_to_pdf(b"<p>x</p>")
+        finally:
+            pdf.browser = real
+        if not pdf.browser():
+            self.skipTest("no Edge or Chrome here")
+        out = pdf.html_to_pdf(report.to_html(report.select(self.r, ["T5"])))
+        self.assertTrue(out.startswith(b"%PDF"))
+
+    def test_export_over_the_local_api(self):
+        import threading
+        import urllib.error
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+        from lens import pdf, server
+        root, store.ROOT = store.ROOT, tempfile.mkdtemp()
+        store.save("c1", self.r, [])
+
+        class Quiet(server.Handler):
+            def log_message(self, *args):
+                pass
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), Quiet)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+        def post(body):
+            req = urllib.request.Request(f"http://127.0.0.1:{httpd.server_address[1]}/api/cases/c1/export",
+                                         data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    return resp.status, resp.headers.get("Content-Disposition"), resp.read()
+            except urllib.error.HTTPError as err:
+                return err.code, None, json.loads(err.read())
+        real = pdf.browser
+        try:
+            code, name, body = post({"format": "csv", "ids": ["T5"], "tz": 330})
+            self.assertEqual((code, name), (200, 'attachment; filename="LENS_c1_T5.csv"'))
+            self.assertEqual(len(body.decode("utf-8-sig").strip().splitlines()), 2)
+            code, name, body = post({"format": "xlsx", "ids": ["T5", "T8"], "include": {"cycles": True}})
+            self.assertEqual((code, name, self.sheets(body)), (200, 'attachment; filename="LENS_c1_2-of-21.xlsx"', ["Power cycles"]))
+            self.assertEqual(post({"format": "html"})[1], 'attachment; filename="LENS_c1.html"')   # all of them
+            self.assertEqual(post({"format": "pdf", "ids": "T5"})[0], 400)
+            self.assertEqual(post({"format": "doc"})[0], 400)
+            pdf.browser = lambda: None   # no Edge or Chrome: the page is told to print the report itself
+            code, _, body = post({"format": "pdf", "ids": ["T5"]})
+            self.assertEqual((code, body["print"]), (501, True))
+        finally:
+            pdf.browser = real
+            store.ROOT = root
+            httpd.shutdown()
+            httpd.server_close()
+
+
+class RecentCases(unittest.TestCase):
+    """The sidebar's list: each case's small summary, never its whole result; the demo run again replaces its case."""
+
+    def setUp(self):
+        self.root, store.ROOT = store.ROOT, tempfile.mkdtemp()
+
+    def tearDown(self):
+        store.ROOT = self.root
+
+    def test_the_list_reads_summaries_and_follows_the_result(self):
+        from lens import server
+        r = server.run_analysis(demo.build(tempfile.mkdtemp()), "Mine")
+        d, summary = os.path.join(store.ROOT, r["id"]), os.path.join(store.ROOT, r["id"], "summary.json")
+        want = json.loads(json.dumps([{"id": r["id"], "name": "Mine", "computer": r["computer"], "generated": r["generated"],
+                                       "counts": r["counts"], "coverage": r["coverage"], "demo": False}]))
+        self.assertTrue(os.path.isfile(summary))        # written with the case
+        self.assertEqual(store.list_cases(), want)
+        os.remove(summary)                              # a case saved before summaries: read once, then kept
+        self.assertEqual(store.list_cases(), want)
+        self.assertTrue(os.path.isfile(summary))
+        res = store.load_result(r["id"])
+        res["case_name"] = "Renamed"                    # a result that changed: its summary follows
+        with open(os.path.join(d, "result.json"), "w", encoding="utf-8") as fh:
+            json.dump(res, fh)
+        self.assertEqual(store.list_cases()[0]["name"], "Renamed")
+        with open(summary, "w", encoding="utf-8") as fh:   # a broken summary is not an error
+            fh.write("{")
+        self.assertEqual(store.list_cases()[0]["name"], "Renamed")
+        os.makedirs(os.path.join(store.ROOT, "empty-folder"))
+        self.assertEqual([c["id"] for c in store.list_cases()], [r["id"]])
+
+    def test_running_the_demo_again_replaces_only_the_demo(self):
+        from lens import server
+        demo_dir = os.path.join(store.ROOT, "_demo_logs")   # where "Try demo data" writes its logs
+        first = server.run_analysis(demo.build(demo_dir), "Demo one")["id"]
+        mine = server.run_analysis(demo.build(tempfile.mkdtemp()), "Mine")["id"]   # the same logs elsewhere: a user's case
+        again = server.run_analysis(demo.build(demo_dir), "Demo two")["id"]
+        self.assertEqual({c["id"]: c["demo"] for c in store.list_cases()}, {first: True, mine: False, again: True})
+        self.assertEqual(store.drop_demos(again), [first])
+        self.assertEqual(sorted(c["id"] for c in store.list_cases()), sorted([mine, again]))
+        self.assertFalse(os.path.exists(os.path.join(store.ROOT, first)))
+        self.assertEqual(store.drop_demos(again), [])
 
 
 class Robustness(unittest.TestCase):

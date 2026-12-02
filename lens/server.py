@@ -18,7 +18,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import __version__, catalog, demo, engine, parser, reference, report, store
+from . import __version__, catalog, demo, engine, parser, pdf, reference, report, store
 
 WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
 _lock = threading.Lock()
@@ -203,11 +203,23 @@ class Handler(BaseHTTPRequestHandler):
                 jid, job = _start_job(body)
                 if parts[1] == "demo":
                     folder = os.path.join(store.ROOT, "_demo_logs")   # its files one by one: Partition is read too
-                    return self._json(run_analysis(demo.build(folder), "Demo case", body.get("settings"), job))
+                    r = run_analysis(demo.build(folder), "Demo case", body.get("settings"), job)
+                    with _lock:   # run again, it replaces the earlier demo case: Recent cases keeps one
+                        store.drop_demos(r["id"])
+                    return self._json(r)
                 paths = [p for p in body.get("paths", []) if p and p.strip()]
                 if not paths:
                     return self._err("Give at least one file or folder path")
                 return self._json(run_analysis(paths, body.get("name"), body.get("settings"), job))
+            if len(parts) == 4 and parts[:2] == ["api", "cases"] and parts[3] == "export":
+                # the export dialog: a format, the power cycles chosen (ids, null = all) and the parts to include
+                ids, inc = body.get("ids"), body.get("include")
+                if ids is not None and not (isinstance(ids, list) and all(isinstance(i, str) for i in ids)):
+                    return self._err("ids: a list of power cycle IDs, or null for all")
+                if inc is not None and not isinstance(inc, dict):
+                    return self._err("include: which parts to export")
+                return self._export(parts[2], str(body.get("format") or ""), int(body.get("tz") or 0),
+                                    bool(body.get("names")), ids, inc)
             if len(parts) == 4 and parts[:2] == ["api", "progress"] and parts[3] == "cancel":
                 job = _jobs.get(parts[2])
                 if job:   # it stops at its next check: in moments, or once Windows has exported the .evtx being read
@@ -270,23 +282,32 @@ class Handler(BaseHTTPRequestHandler):
         known = reference.uses(cfg)
         self._json([{**s, "u": reference.use_of(s["p"], s["e"], cfg, known)} for s in store.event_ids(cid)])
 
-    def _export(self, cid, fmt, tz, names=False):
+    def _export(self, cid, fmt, tz, names=False, ids=None, include=None):
+        """ids: the power cycles to export (None = all); include: the parts (report.include_of)."""
         r = store.load_result(cid)
         if not r:
             return self._err("case not found", 404)
         if not names:   # a report leaves the PC: people's account names stay behind unless asked for
             r = report.redact(r)
-        name = f"LENS_{cid}"
-        if fmt == "html":
-            body, ct = report.to_html(r, tz), "text/html; charset=utf-8"
-        elif fmt == "xlsx":
-            body, ct = report.to_xlsx(r, tz), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        elif fmt == "csv":
-            body, ct = report.to_csv(r, tz), "text/csv; charset=utf-8"
-        elif fmt == "json":
-            body, ct = report.to_json(r), "application/json; charset=utf-8"
-        else:
-            return self._err("unknown format")
+        r = report.select(r, ids)
+        sel = r.get("selection")
+        name = f"LENS_{cid}" + ("" if not sel else f"_{sel['ids'][0]}" if len(sel["ids"]) == 1
+                                else f"_{len(sel['ids'])}-of-{sel['of']}")
+        try:
+            if fmt == "pdf":
+                body, ct = pdf.html_to_pdf(report.to_html(r, tz, include)), "application/pdf"
+            elif fmt == "html":
+                body, ct = report.to_html(r, tz, include), "text/html; charset=utf-8"
+            elif fmt == "xlsx":
+                body, ct = report.to_xlsx(r, tz, include), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            elif fmt == "csv":
+                body, ct = report.to_csv(r, tz), "text/csv; charset=utf-8"
+            elif fmt == "json":
+                body, ct = report.to_json(r), "application/json; charset=utf-8"
+            else:
+                return self._err("unknown format")
+        except pdf.Unavailable as exc:   # the page prints the HTML report instead (Save as PDF)
+            return self._json({"error": str(exc), "print": True}, 501)
         self._send(200, body, ct, {"Content-Disposition": f'attachment; filename="{name}.{fmt}"'})
 
 

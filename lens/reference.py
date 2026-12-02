@@ -413,7 +413,8 @@ def titles(cfg: dict = None) -> Dict[Tuple[str, int], str]:
 
 
 def uses(cfg: dict) -> Dict[Tuple[str, int], str]:
-    """(provider lower-case, event ID) -> what LENS uses the event for, from the catalogue's rules."""
+    """(provider lower-case, event ID) -> what LENS uses the event for, from the catalogue's rules: the tab it feeds
+    (Power cycles, Drive, Apps & updates) and what it counts as there."""
     out: Dict[Tuple[str, int], str] = {}
 
     def add(key, text):
@@ -422,13 +423,13 @@ def uses(cfg: dict) -> Dict[Tuple[str, int], str]:
     labels = {k: re.sub(r"\s*\([^()]*\)$", "", v) for k, v in cfg["signal_labels"].items()}
     for name, pairs in cfg["signals"].items():
         for prov, eid in pairs:
-            add((prov.lower(), int(eid)), f"Power cycle evidence: {labels.get(name, name)}")
+            add((prov.lower(), int(eid)), f"Power cycles: {labels.get(name, name)}")
     for prov, eid, label, state, *info in cfg["storage_events"]:
         if eid != "*":
-            add((prov.lower(), int(eid)), f"Drive event: {label} ({state})" +
+            add((prov.lower(), int(eid)), f"Drive: {label} ({state})" +
                 (f"; as Information: {info[0]} (normal activity)" if info else ""))
     for prov, eid, label, *_ in cfg.get("software_events", []):
-        add((prov.lower(), int(eid)), f"App & update event: {label}")
+        add((prov.lower(), int(eid)), f"Apps & updates: {label}")
     return out
 
 
@@ -441,5 +442,5 @@ def use_of(provider: str, eid: int, cfg: dict, known: Dict[Tuple[str, int], str]
         return u
     wild = {prov.lower() for prov, e, *_ in cfg["storage_events"] if e == "*"}
     if p in wild or any(h.lower() in p for h in cfg["storage_provider_hints"]):
-        return "Drive event: its level sets the state (Information = normal activity)"
+        return "Drive: its level sets the state (Information = normal activity)"
     return ""

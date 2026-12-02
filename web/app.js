@@ -30,6 +30,8 @@ const ICON = {
   x: '<svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>',
   flask: '<svg viewBox="0 0 24 24"><path d="M9 3h6M10 3v6L4 20a1 1 0 0 0 .9 1.5h14.2A1 1 0 0 0 20 20l-6-11V3"/></svg>',
   check: '<svg viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>',
+  grow: '<svg viewBox="0 0 24 24"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>',
+  shrink: '<svg viewBox="0 0 24 24"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/></svg>',
 };
 
 /* v: search / filter inputs by element id, kept while the case is open */
@@ -386,12 +388,7 @@ function renderCase() {
           <span>${ICON.clock}analyzed ${fmt(c.generated, false)}</span>
         </div></div>
       <div class="row">
-        <div class="menu" id="expMenu"><button class="btn">${ICON.dl} Export</button>
-          <div class="menu-pop">
-            ${[["html", "HTML report", "to read / share"], ["xlsx", "Excel workbook", "attach to claim"], ["csv", "CSV", "power cycles"], ["json", "JSON", "full result"]]
-              .map(([f, l, s]) => `<a data-f="${f}" download>${l}<small>${s}</small></a>`).join("")}
-            <label class="exp-names" title="The accounts of the people who shut the PC down. Hidden by default: a report leaves this PC, and a claim needs to know that a user did it, not who. Windows' own accounts are always shown."><input type="checkbox" id="expNames"> Include account names</label>
-          </div></div>
+        <button class="btn" id="expBtn" title="PDF, HTML, Excel, CSV or JSON - all power cycles or the ones you choose">${ICON.dl} Export</button>
         <button class="btn danger" id="delBtn" title="Delete case">${ICON.trash}</button>
       </div>
     </div>
@@ -399,16 +396,7 @@ function renderCase() {
     <div id="tabBody"></div>`;
   $("#main").classList.replace("homebg", "pulsebg") || $("#main").classList.add("pulsebg");   // the faint pulse right of the tabs, on every tab
   $$(".tab").forEach((t) => (t.onclick = () => { S.tab = t.dataset.tab; renderCase(); }));
-  const menu = $("#expMenu"), names = $("#expNames");
-  menu.querySelector(".btn").onclick = (e) => {
-    e.stopPropagation();
-    if (menu.classList.toggle("open")) document.addEventListener("click", () => menu.classList.remove("open"), { once: true });
-  };
-  /* exports leave people's account names out unless asked for; the choice is kept in this browser */
-  const exportLinks = () => $$("a[data-f]", menu).forEach((a) => (a.href = `/api/cases/${encodeURIComponent(c.id)}/export.${a.dataset.f}?tz=${tzOffset()}${names.checked ? "&names=1" : ""}`));
-  names.checked = store.get("expNames", false); exportLinks();
-  names.onchange = () => { store.set("expNames", names.checked); exportLinks(); };
-  menu.querySelector(".exp-names").onclick = (e) => e.stopPropagation();   // ticking it keeps the menu open
+  $("#expBtn").onclick = () => openExport();
   const del = $("#delBtn");
   del.onclick = async () => {
     if (!del.dataset.armed) { del.dataset.armed = "1"; del.innerHTML = `${ICON.trash} Confirm delete`; setTimeout(() => { if (del.isConnected) { delete del.dataset.armed; del.innerHTML = ICON.trash; } }, 3000); return; }
@@ -520,12 +508,13 @@ function filtered() {
 }
 function tabCycles() {
   const n = S.c.counts;
+  /* the row: the kinds of power cycle; the rest - the Samsung drive's among them - sit under More, so the row stays
+     short; the button names the one in use */
   const main = [["all", "All", S.c.items.length], ["shutdown", "Shutdown", n.shutdown], ["restart", "Restart", n.restart],
     ["hard", "Hard", n.hard], ["sleep", "Sleep", n.sleep + n.hibernate + n.modern_standby]];
-  if (n.hl_cycles !== undefined) main.push(["samsung", `${HV()} drive`, n.hl_cycles]);
-  /* the rest sit under More, so the row stays short; the button names the one in use */
   const more = [["unknown", "Undetermined", n.unknown], ["review", "Needs review", n.needs_review],
-    ["drive", "Drive suspected", (n.drive_likely ?? 0) + (n.drive_possible ?? 0)], ["effect", "Drive errors after", n.drive_effect ?? 0]];
+    ["drive", "Drive suspected", (n.drive_likely ?? 0) + (n.drive_possible ?? 0)],
+    ...(n.hl_cycles !== undefined ? [["samsung", `${HV()} drive`, n.hl_cycles]] : []), ["effect", "Drive errors after", n.drive_effect ?? 0]];
   if (n.software !== undefined) more.push(["software", "Triggered by software", n.software]);
   if (S.filter.startsWith("sw:")) more.push([S.filter, `Trigger: ${swLabel(S.filter.slice(3))}`, (S.c.software_breakdown || {})[S.filter.slice(3)] || 0]);
   const on = more.find(([k]) => k === S.filter);
@@ -534,8 +523,8 @@ function tabCycles() {
       ${main.map(([k, l, c]) => `<button class="fchip ${S.filter === k ? "on" : ""}" data-f="${k}">${l}<span class="badge">${c}</span></button>`).join("")}
       <div class="menu" id="cyMore"><button class="fchip ${on ? "on" : ""}">${on ? `${esc(on[1])}<span class="badge">${on[2]}</span>` : "More"} ▾</button>
         <div class="menu-pop">${more.map(([k, l, c]) => `<a data-f="${k}" class="${S.filter === k ? "on" : ""}">${esc(l)}<small>${c}</small></a>`).join("")}</div></div>
-      <div class="spacer"></div><span class="muted small" id="cyN"></span>
-      <label class="muted small">Sort <select id="cySort">${CY_SORT.map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select></label>${searchBox("cyQ")}
+      <div class="row tools"><span class="muted small" id="cyN"></span>
+        <label class="muted small">Sort <select id="cySort">${CY_SORT.map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select></label>${searchBox("cyQ")}</div>
     </div>
     <div class="card"><div class="tbl-wrap" style="max-height:calc(100vh - 290px)"><table class="t" id="cyc"></table></div></div>`;
   $$(".fchip[data-f], #cyMore a").forEach((b) => (b.onclick = () => { S.filter = b.dataset.f; tabCycles(); }));
@@ -692,6 +681,7 @@ function openDetail(id) {
         <div class="row" style="gap:6px">${chip(it.type, TYPES[it.type].label)}${it.needs_review ? chip("review", "Needs review") : ""}<span class="muted small mono">${it.id}</span></div>
         <h2>${esc(it.subtype)}</h2><div class="muted small">${fmt(it.time)} ${tzLabel()}</div></div>
       ${wins.length ? searchBox("drQ", "dr-q") : ""}
+      <button class="icon-btn" id="drExp" title="Export this ${isSleep ? "sleep" : "power cycle"}" aria-label="Export this power cycle">${ICON.dl}</button>
       <button class="icon-btn dr-close" aria-label="Close">${ICON.x}</button></div>
     <div class="dr-b">
       <div class="sec"><dl class="kv">${kv.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join("")}</dl></div>
@@ -709,6 +699,7 @@ function openDetail(id) {
       <div class="sec"><h4>Raw events</h4><div id="rawBox"><button class="btn" id="rawBtn" data-idx="${anchor ?? ""}">${ICON.list} Show events around this point</button></div></div>
     </div>`);
   const drawer = $("#drawer"), cid = S.c.id, boxes = wins.map((_, i) => $(`.wev[data-w="${i}"]`, drawer));
+  $("#drExp").onclick = () => openExport({ ids: [id] });
   let q = "";
   const fill = (i, keep = false) => {   // keep: stay on the same rows after more were loaded
     const o = wins[i], box = boxes[i]; if (!box.isConnected) return;
@@ -777,6 +768,121 @@ function openContext(idx, title) {
   loadRaw(idx);
 }
 
+/* ------------------------------------------------------------------ export */
+/* what an export holds: a format, the power cycles (all, a preset, what Power cycles shows, or picked one by one) and
+   the parts. The format and parts are kept in this browser; the power cycles are chosen afresh each time */
+const EXP_FMT = [["pdf", "PDF"], ["html", "HTML"], ["xlsx", "Excel"], ["csv", "CSV"], ["json", "JSON"]];
+const EXP_NOTE = { pdf: "A report to read, print or attach to the claim.", html: "The same report as one file to open in a browser.",
+  xlsx: "A workbook to filter and sort: a sheet for each part.", csv: "One row for each power cycle chosen.",
+  json: "The full result for the power cycles chosen, for other tools." };
+const EXP_PARTS = [["summary", "Summary", "counts, hard-shutdown causes, what triggered them"],
+  ["cycles", "Power cycles", "one row each: what happened, the drive, what triggered it"],
+  ["details", "Details of each power cycle", "its evidence, and the drive and app problems around it"],
+  ["drive", "Every drive warning and error", "from the whole log, not only around the power cycles"],
+  ["apps", "Every app, update and service event", "from the whole log"],
+  ["quality", "Log coverage and data quality", ""]];
+const EXP_DEF = { summary: true, cycles: true, details: true, drive: false, apps: false, quality: true };
+function expSets() {
+  const items = S.c.items, shown = filtered();
+  const sets = [["all", "All power cycles", items]];
+  if (shown.length !== items.length) sets.push(["shown", "As shown in Power cycles", shown]);
+  sets.push(["hard", "Hard shutdowns", items.filter((x) => x.type === "hard")], ["review", "Needs review", items.filter((x) => x.needs_review)],
+    ["drive", "Drive suspected", items.filter(isSuspect)], ["samsung", `${HV()} drive`, items.filter(hlCycle)],
+    ["software", "Triggered by software", items.filter(isSoftware)]);
+  return sets.filter(([k, , l]) => k === "all" || l.length);
+}
+/* ids: open on just these power cycles (the detail panel's Export) */
+function openExport({ ids } = {}) {
+  const c = S.c; if (!c) return;
+  const saved = store.get("exp", {}), sets = expSets();
+  const X = { fmt: EXP_FMT.some(([k]) => k === saved.fmt) ? saved.fmt : "pdf", inc: { ...EXP_DEF, ...(saved.inc || {}) },
+    names: store.get("expNames", false), set: ids ? "pick" : S.tab === "cycles" && sets.some(([k]) => k === "shown") ? "shown" : "all" };
+  X.ids = new Set(ids || sets.find(([k]) => k === X.set)[2].map((x) => x.id));
+  const d = $("#dlg");
+  d.innerHTML = `<div class="dlg-h"><h2>Export</h2><span class="muted small">${esc(c.case_name)}</span><button class="icon-btn" id="xpX" aria-label="Close">${ICON.x}</button></div>
+    <div class="dlg-b">
+      <div class="xp-row"><span class="xp-l">Format</span><div class="seg">${EXP_FMT.map(([k, l]) => `<button data-fmt="${k}">${l}</button>`).join("")}</div></div>
+      <div class="xp-note muted small" id="xpNote"></div>
+      <div class="xp-row"><span class="xp-l">Power cycles</span><select id="xpSet">${sets.map(([k, l, list]) => `<option value="${k}">${esc(l)} · ${list.length.toLocaleString()}</option>`).join("")}<option value="pick">Choose…</option></select></div>
+      <div class="xp-pick" id="xpPick"><div class="xp-pick-h"><span id="xpPickN"></span><span class="spacer"></span><a data-all="1">All</a>·<a data-all="0">None</a></div>
+        <div class="xp-list scrl">${c.items.map((it) => `<label class="xp-it"><input type="checkbox" value="${esc(it.id)}"><b class="mono">${esc(it.id)}</b>${chip(it.type)}<span class="xp-t">${fmt(it.time, false)}</span><span class="muted" title="${esc(it.subtype)}">${esc(it.subtype)}</span></label>`).join("")}</div></div>
+      <div class="xp-row top" id="xpPartsRow"><span class="xp-l">Include</span><div class="xp-parts">${EXP_PARTS.map(([k, l, s]) => `<label><input type="checkbox" data-part="${k}"><span>${l}${s ? `<small>${s}</small>` : ""}</span></label>`).join("")}</div></div>
+      <label class="xp-names" title="The accounts of the people who shut the PC down. Left out by default: an export leaves this PC, and a claim needs to know that a user did it, not who. Windows' own accounts are always shown."><input type="checkbox" id="xpNames"> Include people's account names</label>
+      <div class="err" id="xpErr"></div>
+    </div>
+    <div class="dlg-f"><span class="muted small" id="xpSum"></span><span class="spacer"></span><button class="btn ghost" id="xpCancel">Cancel</button><button class="btn primary" id="xpGo"></button></div>`;
+  const go = $("#xpGo"), boxes = $$(".xp-it input", d), err = $("#xpErr");
+  $("#xpSet").value = X.set; $("#xpNames").checked = X.names;
+  $$("[data-part]", d).forEach((b) => (b.checked = !!X.inc[b.dataset.part]));
+  const update = () => {
+    const parts = ["pdf", "html", "xlsx"].includes(X.fmt), n = X.ids.size, all = c.items.length;
+    $$("[data-fmt]", d).forEach((b) => b.classList.toggle("on", b.dataset.fmt === X.fmt));
+    $("#xpNote").textContent = EXP_NOTE[X.fmt];
+    $("#xpPartsRow").hidden = !parts;   // CSV and JSON have no parts: a table, the result
+    $("#xpPick").hidden = X.set !== "pick";
+    $("#xpPickN").textContent = `${n.toLocaleString()} of ${all.toLocaleString()} chosen`;
+    const long = parts && X.fmt !== "xlsx" && X.inc.details && n > 200 ? " · a long report: choose fewer, or leave Details out" : "";
+    $("#xpSum").textContent = `${n === all ? "All" : `${n.toLocaleString()} of`} ${all.toLocaleString()} power cycles${long}`;
+    go.disabled = (parts && !Object.values(X.inc).some(Boolean)) || (n === 0 && (!parts || X.inc.cycles || X.inc.details));
+    go.textContent = `Export ${EXP_FMT.find(([k]) => k === X.fmt)[1]}`;
+  };
+  const tick = () => boxes.forEach((b) => (b.checked = X.ids.has(b.value)));
+  $$("[data-fmt]", d).forEach((b) => (b.onclick = () => { X.fmt = b.dataset.fmt; update(); }));
+  $("#xpSet").onchange = (e) => {   // a preset sets the ticks; Choose… keeps them, to change one by one
+    X.set = e.target.value;
+    if (X.set !== "pick") X.ids = new Set(sets.find(([k]) => k === X.set)[2].map((x) => x.id));
+    tick(); update();
+  };
+  boxes.forEach((b) => (b.onchange = () => { X.ids[b.checked ? "add" : "delete"](b.value); update(); }));
+  $$("[data-all]", d).forEach((a) => (a.onclick = () => { X.ids = new Set(a.dataset.all === "1" ? c.items.map((x) => x.id) : []); tick(); update(); }));
+  $$("[data-part]", d).forEach((b) => (b.onchange = () => { X.inc[b.dataset.part] = b.checked; update(); }));
+  $("#xpNames").onchange = (e) => (X.names = e.target.checked);
+  $("#xpX").onclick = $("#xpCancel").onclick = closeExport;
+  go.onclick = async () => {
+    store.set("exp", { fmt: X.fmt, inc: X.inc }); store.set("expNames", X.names);
+    const all = X.ids.size === c.items.length;
+    const body = { format: X.fmt, ids: all ? null : c.items.filter((x) => X.ids.has(x.id)).map((x) => x.id), include: X.inc, names: X.names, tz: tzOffset() };
+    err.style.display = "none"; go.disabled = true; go.textContent = X.fmt === "pdf" ? "Making the PDF…" : "Preparing…";
+    try {
+      const r = await exportFetch(c.id, body);
+      if (r.print) {   // no Edge or Chrome to make the PDF: the browser prints the report (Save as PDF)
+        await printHtml(await (await exportFetch(c.id, { ...body, format: "html" })).blob.text());
+        closeExport(); return toast("Choose “Save as PDF” in the print window");
+      }
+      saveBlob(r.blob, r.name); closeExport(); toast(`Exported ${r.name}`);
+    } catch (e) { err.textContent = e.message; err.style.display = "block"; }
+    finally { if (go.isConnected) update(); }
+  };
+  tick(); update();
+  d.classList.add("open"); $("#dlgBack").classList.add("open"); go.focus();
+  const first = ids && boxes.find((b) => b.checked)?.closest(".xp-it"), list = $(".xp-list", d);   // the one from the panel, in view
+  if (first) list.scrollTop = first.offsetTop - list.offsetTop - list.clientHeight / 2;
+}
+function closeExport() { $("#dlg").classList.remove("open"); $("#dlgBack").classList.remove("open"); }
+async function exportFetch(cid, body) {
+  const r = await fetch(`/api/cases/${encodeURIComponent(cid)}/export`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (!r.ok) {
+    const j = await r.json().catch(() => ({}));
+    if (j.print) return { print: true };
+    throw new Error(j.error || `Export failed (${r.status})`);
+  }
+  const name = /filename="([^"]+)"/.exec(r.headers.get("Content-Disposition") || "")?.[1] || `LENS.${body.format}`;
+  return { blob: await r.blob(), name };
+}
+function saveBlob(blob, name) {
+  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+/* the report in a hidden frame, printed: the browser's own Save as PDF */
+async function printHtml(html) {
+  const f = document.createElement("iframe");
+  f.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0";
+  document.body.appendChild(f);
+  await new Promise((ok) => { f.onload = ok; f.srcdoc = html; });
+  f.contentWindow.focus(); f.contentWindow.print();
+  setTimeout(() => f.remove(), 60000);
+}
+
 /* ------------------------------------------------------------------ timeline */
 function tabTimeline() {
   const c = S.c;
@@ -801,11 +907,12 @@ function tabTimeline() {
         <div class="tl-cur" id="tlcur"><div class="grab"></div><span class="lbl" title="Drag to move through time"></span></div>
         <div class="tl-cur" id="tlA" data-end="a"><div class="grab"></div><span class="lbl" title="Start of the range: drag to move it"></span></div>
         <div class="tl-cur" id="tlB" data-end="b"><div class="grab"></div><span class="lbl" title="End of the range: drag to move it"></span></div></div>
+      <div class="lc-slot" id="lcSlot"><div class="lc-back" id="lcBack"></div><div class="lc-box" id="lcBox">
       <div class="lc-bar"><h3 id="lcH">Logs at the line</h3><span class="muted small" id="lcT"></span><span class="spacer"></span>
         <button class="btn" id="lcPrev">‹</button><button class="btn" id="lcNext">›</button>
         <select id="lcW" title="How far either side of the line">${[1, 5, 10, 30, 60].map((v) => `<option value="${v}" ${v === S.tl.win ? "selected" : ""}>± ${v} s</option>`).join("")}</select>
-        <button class="btn" id="lcR" title="Every log between a start and an end line">Range</button></div>
-      <div class="lc-grid" id="lcGrid">${LOGS.map(([k, n]) => `<div class="lc"><div class="lc-h"><b>${n}</b><span class="muted small" id="lcn-${k}"></span></div><div class="lc-b" id="lc-${k}"></div></div>`).join("")}</div></div></div>`;
+        <button class="btn" id="lcR" title="Every log between a start and an end line">Range</button><button class="btn ico" id="lcMax"></button></div>
+      <div class="lc-grid" id="lcGrid">${LOGS.map(([k, n]) => `<div class="lc"><div class="lc-h"><b>${n}</b><span class="muted small" id="lcn-${k}"></span></div><div class="lc-b" id="lc-${k}"></div></div>`).join("")}</div></div></div></div></div>`;
   drawTimeline();
   const svg = $("#tlsvg");
   svg.addEventListener("wheel", (e) => {
@@ -858,6 +965,13 @@ function tabTimeline() {
   $("#lcPrev").onclick = (e) => stepCursor(-1, e.shiftKey); $("#lcNext").onclick = (e) => stepCursor(1, e.shiftKey);
   $("#lcW").onchange = (e) => { S.tl.win = +e.target.value; store.set("tlwin", S.tl.win); placeCursor(); renderLogs(); };
   $("#lcR").onclick = () => setRange(S.tl.range ? null : startRange());
+  /* the bigger view: the button, a click outside or Esc puts it back; the wheel scrolls the lists, never the page behind */
+  const box = $("#lcBox");
+  $("#lcMax").onclick = () => logsMax(!box.classList.contains("max"));
+  $("#lcBack").onclick = () => logsMax(false);
+  [box, $("#lcBack")].forEach((el) => el.addEventListener("wheel", (e) => {
+    if (box.classList.contains("max") && !e.target.closest(".lc-b")) e.preventDefault();
+  }, { passive: false }));
   /* a range lists from its start: the next rows come as a list is scrolled to its end */
   $$(".lc-b").forEach((box) => box.addEventListener("scroll", () => {
     if (!S.tl.range || box._more || !box.querySelector(".lshow") || box.scrollTop + box.clientHeight < box.scrollHeight - 80) return;
@@ -872,7 +986,7 @@ function tabTimeline() {
     renderLogs();
   };
   window.onresize = () => { if (S.tab === "timeline") { drawTimeline(); sizeLogs(); } };
-  rangeBar(); sizeLogs(); renderLogs();
+  rangeBar(); logsMax(false); renderLogs();
   loadIndex().then(renderLogs).catch((e) => LOGS.forEach(([k]) => { const b = $(`#lc-${k}`); if (b) b.innerHTML = `<div class="lempty">${esc(e.message)}</div>`; }));
 }
 function zoomAt(frac, k) {
@@ -1119,6 +1233,20 @@ function sizeLogs() {
   const below = g.getBoundingClientRect().top - card.getBoundingClientRect().top;
   g.style.setProperty("--lch", `${Math.max(200, Math.min(520, innerHeight - 58 - below - 64))}px`);
 }
+/* the bigger view: the three logs side by side in a panel over most of the window (not all of it), to compare them at
+   full height; ‹ › and ← → still move the line. The card keeps its place behind, and each list keeps the line's time
+   in its middle */
+function logsMax(on) {
+  const box = $("#lcBox"), slot = $("#lcSlot"), b = $("#lcMax"); if (!box) return;
+  if (on && !box.classList.contains("max")) slot.style.minHeight = `${slot.offsetHeight}px`;
+  box.classList.toggle("max", on); $("#lcBack").classList.toggle("on", on);
+  if (!on) { slot.style.minHeight = ""; sizeLogs(); }
+  b.innerHTML = on ? ICON.shrink : ICON.grow;
+  b.title = on ? "Back to the timeline (Esc)" : "Bigger view: the three logs side by side";
+  b.setAttribute("aria-label", b.title);
+  $("#tooltip").style.opacity = 0;
+  $$(".lc-b").forEach((x) => { const n = $(".lnow", x); if (n) x.scrollTop = n.offsetTop - x.clientHeight / 2; });
+}
 function rangeText(r) {
   const a = fmtMs(r.a, true), b = fmtMs(r.b, true), d = r.b - r.a;
   return `${a} → ${a.slice(0, 10) === b.slice(0, 10) ? b.slice(11) : b} ${tzLabel()} · ${d < 10 ? `${d.toFixed(2)}s` : fmtDur(d)}`;
@@ -1312,7 +1440,7 @@ const plural = (n, w) => `${n.toLocaleString()} ${w}${n === 1 ? "" : "s"}`;
 function refBody(r, s) {
   const use = r?.use || s?.u;
   return `${r ? `<p class="rtext">${esc(r.text)}</p>` : `<p class="rtext muted">Not in LENS's reference yet${s?.m ? " — Windows' own words for it are below." : ", and Windows gave no message for it here: open one of these events to see its fields."}</p>`}
-    ${use ? `<div class="rline"><b>In LENS</b><span>${esc(use)}</span></div>` : ""}
+    ${use ? `<div class="rline"><b title="What LENS uses it for: the tab it feeds and what it counts as there">Used for</b><span>${esc(use)}</span></div>` : ""}
     ${s ? `<div class="rline"><b>In this case</b><span>${plural(s.n, "event")}${s.er ? ` · <em class="bad">${plural(s.er, "error")}</em>` : ""}${s.wa ? ` · <em class="warn">${plural(s.wa, "warning")}</em>` : ""}<br>
       <span class="nw">${s.n > 1 ? "first" : "at"} <a class="rjump" data-t="${esc(s.ft)}" title="Show it on the timeline">${fmt(s.ft)}</a></span>${s.n > 1 ? ` · <span class="nw">last <a class="rjump" data-t="${esc(s.lt)}" title="Show it on the timeline">${fmt(s.lt)}</a></span>` : ""}</span></div>`
       : S.c ? '<div class="rline"><b>In this case</b><span class="muted">not logged</span></div>' : ""}
@@ -1356,13 +1484,14 @@ function tabRefs() {
   $("#tabBody").innerHTML = `
     <div class="row" style="margin-bottom:12px">
       ${REF_LOGS.map(([k, l]) => `<button class="fchip ${lg === k ? "on" : ""}" data-k="${k}">${l}<span class="badge" id="refN-${k}"></span></button>`).join("")}
-      <div class="spacer"></div><span class="muted small" id="refC"></span>${searchBox("refQ")}
+      <div class="row tools"><span class="muted small" id="refC"></span>${searchBox("refQ")}</div>
     </div>
     <div class="card"><div class="tbl-wrap" style="max-height:calc(100vh - 290px)"><table class="t" id="refT"><tbody><tr><td class="empty">Loading the reference…</td></tr></tbody></table></div></div>`;
   $$(".fchip[data-k]").forEach((b) => (b.onclick = () => { S.v.refLog = b.dataset.k; tabRefs(); }));
   let data = null;
   bind(["refQ"], () => data && drawRefs(...data));
   $("#refT").onclick = (ev) => {
+    if (ev.target.closest("tr.rfold")) { S.v.refMore = !S.v.refMore; return data && drawRefs(...data); }
     const j = ev.target.closest(".rjump"); if (j) return showOnTimeline(tsOf(j.dataset.t));
     const tr = ev.target.closest("tr.click"); if (!tr) return;
     const next = tr.nextElementSibling;
@@ -1375,7 +1504,7 @@ function tabRefs() {
     .catch((e) => { if ($("#refT")) $("#refT").innerHTML = `<tr><td class="empty">${esc(e.message)}</td></tr>`; });
 }
 /* one log at a time: the IDs in this case first - errors, then warnings, then the most frequent - then the reference's
-   other IDs for that log. A search looks through all three logs; their counts say where the matches are */
+   other IDs for that log, folded. A search looks through all three logs; their counts say where the matches are */
 function drawRefs(ref, ids) {
   const lg = S.v.refLog || "s", m = matcher(S.v.refQ);
   const mine = ids.rows.map((s) => { const r = ref.by.get(refKey(s.p, s.e)); return { s, r, k: s.k === "o" ? r?.k || "p" : s.k, key: `${s.k}|${refKey(s.p, s.e)}` }; });
@@ -1387,7 +1516,10 @@ function drawRefs(ref, ids) {
   const sev = (s) => (s.er ? 2 : s.wa ? 1 : 0);
   const a = all.filter((x) => x.k === lg && x.s).sort((p, q) => sev(q.s) - sev(p.s) || q.s.n - p.s.n);
   const b = all.filter((x) => x.k === lg && !x.s).sort((p, q) => p.r.ids[0] - q.r.ids[0]);
-  const rows = [...a, ...(b.length ? [{ sep: `${a.length ? "Not in this case" : "Known IDs"} · ${b.length}` }] : []), ...b];
+  /* the reference's other IDs are folded into one row at the end, opened on a click; a search shows its matches in them */
+  const fold = !m && b.length > 0, open = !fold || S.v.refMore;
+  const sep = b.length ? [{ sep: a.length ? `Not in this case · ${b.length}` : `None in this case · ${b.length} known`, fold }] : [];
+  const rows = [...a, ...sep, ...(open ? b : [])];
   S.refRows = new Map(rows.filter((x) => !x.sep).map((x) => [x.key, x]));
   $("#refC").textContent = m ? `${all.length} found` : `${a.length} in this case · ${b.length} more known`;
   const else_ = m && all.length ? ` — ${REF_LOGS.filter(([k]) => k !== lg && all.some((x) => x.k === k)).map(([, l]) => l).join(", ")} has some` : "";
@@ -1405,7 +1537,7 @@ function refCount(s) {
   return n === s.n ? chip : `${s.n.toLocaleString()}${chip ? " " + chip : ""}`;
 }
 function refRow(x) {
-  if (x.sep) return `<tr class="rsep"><td colspan="4">${esc(x.sep)}</td></tr>`;
+  if (x.sep) return `<tr class="rsep${x.fold ? " rfold" : ""}"><td colspan="4">${esc(x.sep)}${x.fold ? `<span class="rtog">${S.v.refMore ? "Hide ▴" : "Show ▾"}</span>` : ""}</td></tr>`;
   const { r, s } = x, prov = (s ? s.p : r.provs.join(" / ")).replace(/Microsoft-Windows-/g, "");
   const what = r ? `<div>${esc(r.title)}</div><div class="muted small">${esc(r.text)}</div>`
     : `<div>${s.m ? esc(s.m.split("\n")[0]) : '<span class="muted">No description yet</span>'}</div><div class="muted small">${s.m ? "What Windows says — not in the reference yet" : "Open one of these events to see its fields"}</div>`;
@@ -1460,7 +1592,11 @@ async function init() {
   $("#tzSelect").onchange = () => { store.set("tz", $("#tzSelect").value); S.c ? renderCase() : renderHome(); };
   $("#brandHome").onclick = renderHome; $("#newBtn").onclick = renderHome;
   $("#drawerBack").onclick = closeDrawer;
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") { if ($("#refPop.open")) closeRefPop(); else closeDrawer(); } });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    if ($("#refPop.open")) closeRefPop(); else if ($("#dlg.open")) closeExport(); else if ($("#lcBox.max")) logsMax(false); else closeDrawer();
+  });
+  $("#dlgBack").onclick = closeExport;
   /* an event ID anywhere: a click shows what it means (and does not open its row); a click elsewhere closes it */
   document.addEventListener("click", (ev) => {
     const el = ev.target.closest(".eid");

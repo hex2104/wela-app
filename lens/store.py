@@ -1,4 +1,6 @@
-"""Case storage on local disk: cases/<id>/result.json, events.jsonl.gz, index.json and events.idx.json.
+"""Case storage on local disk: cases/<id>/result.json, events.jsonl.gz, index.json, events.idx.json and summary.json.
+
+summary.json is the case's line in Recent cases (name, host, counts), so the list never reads a whole result.
 
 events.jsonl.gz holds the events in time order, one per line, compressed as blocks of BLOCK lines - each block a gzip
 member, so the file is still one ordinary gzip file to any reader. events.idx.json says where each block starts and
@@ -46,8 +48,10 @@ def save(case_id: str, result: dict, events: List[Event], tick=None) -> None:
     """tick(fraction of the events written), now and then, for a progress view."""
     d = _dir(case_id)
     os.makedirs(d, exist_ok=True)
-    with open(os.path.join(d, "result.json"), "w", encoding="utf-8") as fh:
+    p = os.path.join(d, "result.json")
+    with open(p, "w", encoding="utf-8") as fh:
         json.dump(result, fh, ensure_ascii=False)
+    _write_summary(d, os.path.getsize(p), _summary_of(case_id, result))
     with no_gc():
         case = _write(d, (e.to_dict() for e in events),   # one event at a time: never a second copy of them all
                       tick and (lambda n: tick(min(1.0, n / max(1, len(events))))))
@@ -347,22 +351,75 @@ def _row(e: dict) -> dict:
     return row
 
 
+# ------------------------------------------------------------------ Recent cases
+def _summary_of(case_id: str, r: dict) -> dict:
+    return {"id": case_id, "name": r.get("case_name") or case_id, "computer": r.get("computer"),
+            "generated": r.get("generated"), "counts": r.get("counts"), "coverage": r.get("coverage"),
+            "demo": _is_demo(r.get("input_paths"))}
+
+
+def _is_demo(paths) -> bool:
+    """Made by "Try demo data": every input is one of the demo logs LENS writes under cases/_demo_logs."""
+    demo = os.path.normcase(os.path.abspath(os.path.join(ROOT, "_demo_logs")))
+    return bool(paths) and all(os.path.normcase(os.path.dirname(os.path.abspath(str(p)))) == demo for p in paths)
+
+
+def _write_summary(d: str, size: int, s: dict) -> None:
+    """size: the result.json it was made from - a summary for another size is out of date."""
+    tmp = os.path.join(d, f"summary.json.{threading.get_ident()}.tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"size": size, "case": s}, fh, ensure_ascii=False)
+        os.replace(tmp, os.path.join(d, "summary.json"))
+    except OSError:   # read-only folder, or another request wrote it first: the list reads the result instead
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
+def _case_summary(case_id: str) -> Optional[dict]:
+    d = os.path.join(ROOT, case_id)
+    p = os.path.join(d, "result.json")
+    try:
+        size = os.path.getsize(p)
+    except OSError:
+        return None
+    try:
+        with open(os.path.join(d, "summary.json"), "r", encoding="utf-8") as fh:
+            s = json.load(fh)
+        if s["size"] == size:
+            return s["case"]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    try:   # a case saved before summaries, or one whose result changed: read it once and keep its summary
+        with open(p, "r", encoding="utf-8") as fh:
+            r = json.load(fh)
+    except Exception:
+        return None
+    s = _summary_of(case_id, r)
+    _write_summary(d, size, s)
+    return s
+
+
 def list_cases() -> List[dict]:
+    """Recent cases, newest first: one small summary.json per case, not its whole result."""
     if not os.path.isdir(ROOT):
         return []
-    out = []
-    for cid in sorted(os.listdir(ROOT), reverse=True):
-        p = os.path.join(ROOT, cid, "result.json")
-        if not os.path.isfile(p):
-            continue
-        try:
-            with open(p, "r", encoding="utf-8") as fh:
-                r = json.load(fh)
-        except Exception:
-            continue
-        out.append({"id": cid, "name": r.get("case_name") or cid, "computer": r.get("computer"),
-                    "generated": r.get("generated"), "counts": r.get("counts"), "coverage": r.get("coverage")})
-    return out
+    return [s for s in (_case_summary(cid) for cid in sorted(os.listdir(ROOT), reverse=True)) if s]
+
+
+def drop_demos(keep: str) -> List[str]:
+    """The demo cases other than `keep` are deleted: running the demo again replaces it, so Recent cases holds one."""
+    gone = []
+    for s in list_cases():
+        if s.get("demo") and s["id"] != keep:
+            try:
+                delete(s["id"])
+                gone.append(s["id"])
+            except (OSError, ValueError):   # a file in use (Windows): it stays, and goes next time
+                pass
+    return gone
 
 
 def delete(case_id: str) -> None:

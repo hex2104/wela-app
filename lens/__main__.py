@@ -1,7 +1,7 @@
 """Command line:
     python -m lens                      start the UI (default)
     python -m lens serve [--port 8765] [--no-browser]
-    python -m lens analyze <path> [<path> ...] [--out report.html|.xlsx|.csv|.json] [--tz 330] [--names]
+    python -m lens analyze <path> [<path> ...] [--out report.pdf|.html|.xlsx|.csv|.json] [--tz 330] [--names]
     python -m lens demo [folder]        write demo logs
 """
 from __future__ import annotations
@@ -9,7 +9,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from . import catalog, demo, engine, parser, report
+from . import catalog, demo, engine, parser, pdf, report
 
 
 def main(argv=None):
@@ -20,7 +20,7 @@ def main(argv=None):
     s.add_argument("--no-browser", action="store_true")
     a = sub.add_parser("analyze", help="analyse logs from the command line")
     a.add_argument("paths", nargs="+")
-    a.add_argument("--out", help="write report (.html, .xlsx, .csv or .json)")
+    a.add_argument("--out", help="write report (.pdf, .html, .xlsx, .csv or .json)")
     a.add_argument("--tz", type=int, default=0, help="display offset in minutes, e.g. 330 for IST")
     a.add_argument("--names", action="store_true",
                    help="keep people's account names in the report (hidden by default: a report leaves the PC)")
@@ -68,7 +68,13 @@ def main(argv=None):
         fmt = args.out.rsplit(".", 1)[-1].lower()
         fn = {"html": report.to_html, "xlsx": report.to_xlsx, "csv": report.to_csv}.get(fmt)
         out = r if args.names else report.redact(r)
-        data = fn(out, args.tz) if fn else report.to_json(out)
+        if fmt == "pdf":   # printed by Edge or Chrome, headless
+            try:
+                data = pdf.html_to_pdf(report.to_html(out, args.tz))
+            except pdf.Unavailable as exc:
+                sys.exit(f"  {exc} Write --out report.html and print it to PDF from a browser.")
+        else:
+            data = fn(out, args.tz) if fn else report.to_json(out)
         with open(args.out, "wb") as fh:
             fh.write(data)
         print(f"\n  report written to {args.out}")
