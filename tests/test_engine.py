@@ -1,15 +1,17 @@
 """Run with:  python -m unittest discover -s tests -v"""
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
 import zipfile
+from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from wela import catalog, demo, engine, parser, report  # noqa: E402
-from wela.models import Event, parse_time  # noqa: E402
+from lens import catalog, demo, engine, parser, reference, report, store  # noqa: E402
+from lens.models import Event, parse_time  # noqa: E402
 
 
 def ev(t, prov, eid, chan="System", rid=None, level=4, **data):
@@ -77,6 +79,10 @@ class DemoScenario(unittest.TestCase):
     def test_files_parsed(self):
         self.assertTrue(all(s["error"] is None for s in self.sources))
         self.assertEqual(len(self.sources), 4)
+        # Event Viewer's XML export carries each message; the demo has none for Storport and Partition events
+        got = {s["file"]: (s["messages"], s["events"]) for s in self.sources}
+        self.assertEqual(got["System.xml"][0], got["System.xml"][1])
+        self.assertEqual((got["Storport-Operational.xml"][0], got["Partition-Diagnostic.xml"][0]), (0, 0))
 
     def test_every_transition_classified_as_expected(self):
         got = {t["id"]: t for t in transitions(self.r)}
@@ -136,6 +142,9 @@ class DemoScenario(unittest.TestCase):
         bases = {(e["hl"], e["dev_basis"].split(" - ")[0]) for e in self.r["storage_events"]}
         self.assertTrue({("yes", "named in the event"), ("yes", "Disk 0 in the Partition inventory"),
                          ("probably", "only drive in this boot"), ("no", "Disk 1 in the Partition inventory")} <= bases)
+        # its normal activity is kept too: the Storport events naming it and the healthy-volume checks at boot
+        normal = {(e["eid"], e["hl"]) for e in self.r["storage_events"] if e["state"] == "info"}
+        self.assertTrue({(505, "yes"), (1006, "yes"), (98, "probably")} <= normal)
 
     def test_software_triggers(self):
         sw = {x["id"]: x["software"] for x in self.r["items"]}
@@ -164,9 +173,9 @@ class DemoScenario(unittest.TestCase):
 
     def test_exports(self):
         html = report.to_html(self.r, 330)
-        self.assertIn(b"WELA power-cycle report", html)
-        self.assertIn(b"Drive around each power cycle", html)
-        self.assertIn(b"Software around each power cycle", html)
+        self.assertIn(b"LENS power-cycle report", html)
+        self.assertIn(b"Power cycle details", html)
+        self.assertIn(b"What triggered it?", html)
         self.assertIn(b"class='sam'", html)
         x = report.to_xlsx(self.r)
         with zipfile.ZipFile(__import__("io").BytesIO(x)) as z:
@@ -177,6 +186,21 @@ class DemoScenario(unittest.TestCase):
             self.assertIn('s="2"', z.read("xl/worksheets/sheet3.xml").decode())   # Samsung rows filled
         self.assertTrue(report.to_csv(self.r).startswith("﻿ID".encode("utf-8")))
         json.loads(report.to_json(self.r))
+
+    def test_exports_leave_account_names_out(self):
+        acc = {x["id"]: x["software"]["initiator"] for x in self.r["items"] if (x.get("software") or {}).get("initiator")}
+        self.assertEqual((acc["T2"]["user"], acc["T2"]["account_kind"]), ("DEMO\\engineer", "user"))
+        self.assertEqual((acc["T3"]["user"], acc["T3"]["account_kind"]), ("NT AUTHORITY\\SYSTEM", "system"))
+        hidden = report.redact(self.r)
+        with zipfile.ZipFile(__import__("io").BytesIO(report.to_xlsx(hidden))) as z:
+            xlsx = "".join(z.read(n).decode() for n in z.namelist() if n.startswith("xl/worksheets/"))
+        for text in (report.to_csv(hidden).decode("utf-8"), report.to_html(hidden).decode("utf-8"), xlsx,
+                     json.dumps(json.loads(report.to_json(hidden)))):
+            self.assertNotIn("engineer", text)              # the person's account: hidden everywhere
+            self.assertIn("[user account]", text)
+            self.assertIn("SYSTEM", text)                   # Windows' own account is no person: kept
+        self.assertIn("DEMO\\engineer · user account", report.to_csv(self.r).decode("utf-8"))   # kept when asked for
+        self.assertEqual(acc["T2"]["user"], "DEMO\\engineer")                                     # the case is untouched
 
 
 class Rules(unittest.TestCase):
@@ -286,6 +310,51 @@ class Rules(unittest.TestCase):
         self.assertEqual(evs[0].data["param1"], "10:00:00")
         self.assertEqual(evs[0].eid, 6008)
         self.assertEqual(evs[1].data["SubjectUserName"], "admin")
+
+    def test_message_read_with_each_event(self):
+        """RenderedXml / Event Viewer's "Save as XML" carry what the General tab says; it travels with the event."""
+        def xml(rid, extra=""):
+            return ('<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event"><System>'
+                    '<Provider Name="Microsoft-Windows-TerminalServices-Printers"/><EventID>1111</EventID><Level>2</Level>'
+                    f'<TimeCreated SystemTime="2019-06-20T17:00:45Z"/><EventRecordID>{rid}</EventRecordID>'
+                    '<Channel>Microsoft-Windows-TerminalServices-Printers/Admin</Channel></System>'
+                    f'<UserData><EventXML xmlns="x"><Param1>hpfax1</Param1></EventXML></UserData>{extra}</Event>')
+        words = ("Driver hpfax1 required for printer HP LJ300-400 color MFP M375-M475 Series Fax is unknown. \r\n"
+                 "Contact the administrator to install the driver before you log in again.\r\n\r\n\r\n")
+        e = parser.parse_xml_text(xml(1, f'<RenderingInfo Culture="en-US"><Message>{words}</Message><Level>Error</Level>'
+                                         '</RenderingInfo>') + xml(2, '<RenderingInfo Culture="en-US"><Level>Error</Level>'
+                                                                       '</RenderingInfo>') + xml(3), "t.xml")
+        self.assertEqual(e[0].msg, "Driver hpfax1 required for printer HP LJ300-400 color MFP M375-M475 Series Fax is "
+                                   "unknown.\nContact the administrator to install the driver before you log in again.")
+        self.assertEqual((e[0].data, e[1].msg, e[2].msg), ({"Param1": "hpfax1"}, "", ""))   # no message: none made up
+        self.assertEqual(Event.from_dict(e[0].to_dict()).msg, e[0].msg)
+        self.assertNotIn("msg", e[1].to_dict())
+        self.assertEqual(parser._message("started at system time ‎2026-01-01T08:00:00Z."),
+                         "started at system time 2026-01-01T08:00:00Z.")
+        # wevtutil stopped part way: the events read before it are kept
+        cut = "<Events>" + xml(1, f"<RenderingInfo><Message>{words}</Message></RenderingInfo>") + xml(2)[:120]
+        self.assertEqual([x.rid for x in parser.parse_xml_text(cut, "t.xml", partial=True)], [1])
+        with self.assertRaises(Exception):
+            parser.parse_xml_text(cut, "t.xml")
+
+    def test_volume_healthy_is_normal_activity(self):
+        """Ntfs 98 is logged as Information when a volume mounts healthy, and as an error when it needs repair."""
+        e = hard_cycle(after=[ev("2026-01-01T10:05:05Z", "Microsoft-Windows-Ntfs", 98, level=4, DriveName="C:")])
+        r = run(e)
+        d = transitions(r)[1]["drive"]
+        self.assertEqual((d["after"]["state"], d["after"]["info_count"], d["effect"]), ("healthy", 1, "none"))
+        self.assertEqual([(x["label"], x["state"]) for x in r["storage_events"]], [("Volume checked - healthy", "info")])
+        bad = transitions(run(hard_cycle(after=[ev("2026-01-01T10:05:05Z", "Microsoft-Windows-Ntfs", 98, level=2)])))[1]
+        self.assertEqual(bad["drive"]["after"]["state"], "error")
+
+    def test_storage_providers_normal_activity_is_kept(self):
+        """Information events of storage drivers are the drive's normal activity: listed, never a problem."""
+        r = run(hard_cycle([storport("2026-01-01T09:59:30Z", eid=505, level=4, VendorId="NVMe", ProductId="Samsung SSD 980 PRO"),
+                            ev("2026-01-01T09:59:40Z", "stornvme", 1, level=4)]))
+        self.assertEqual([(x["eid"], x["state"], x["hl"]) for x in r["storage_events"]], [(505, "info", "yes"), (1, "info", "probably")])
+        t = transitions(r)[1]
+        self.assertEqual((t["drive"]["before"]["state"], t["drive"]["cause"]), ("healthy", "no_evidence"))
+        self.assertEqual(r["counts"]["hl_events"], 0)
 
 
 class WhichDrive(unittest.TestCase):
@@ -413,6 +482,18 @@ class SoftwareTrigger(unittest.TestCase):
         s = self.sw(clean_cycle())
         self.assertEqual((s["trigger"], s["strength"], s["confidence"]), ("not_logged", "unknown", None))
 
+    def test_whose_account_asked(self):
+        kinds = {u: engine.account_kind(u) for u in ("DEMO\\engineer", "engineer@corp.example", "NT AUTHORITY\\SYSTEM",
+                                                     "NT-AUTORITÄT\\SYSTEM", "AUTORITE NT\\Système", "NT AUTHORITY\\LOCAL SERVICE",
+                                                     "NT SERVICE\\TrustedInstaller", "CORP\\PC01$", "")}
+        self.assertEqual(list(kinds.values()), ["user", "user", "system", "system", "system", "service", "service", "computer", ""])
+        s = self.sw(clean_cycle([req("2026-01-01T18:00:00Z", "C:\\Users\\jdoe\\Downloads\\setup.exe", 0x80040002)]))
+        self.assertEqual((s["initiator"]["user"], s["initiator"]["account_label"]), ("PC\\user", "user account"))
+        r = report.redact(engine.analyze(clean_cycle([req("2026-01-01T18:00:00Z", "C:\\Users\\jdoe\\Downloads\\setup.exe", 0x80040002)]),
+                                         catalog.load_config()))
+        init = transitions(r)[1]["software"]["initiator"]
+        self.assertEqual((init["user"], init["path"]), ("[user account]", "C:\\Users\\[user account]\\Downloads\\setup.exe"))
+
     def test_pending_update_makes_a_bare_restart_possible(self):
         s = self.sw(clean_cycle([ev("2026-01-01T12:00:00Z", "Microsoft-Windows-WindowsUpdateClient", 21, updateTitle="KB5000001")]))
         self.assertEqual((s["trigger"], s["strength"]), ("update", "possible"))
@@ -515,6 +596,449 @@ class Folders(unittest.TestCase):
         _, sources, skipped = parser.load([tmp])
         self.assertEqual(sorted(s["file"] for s in sources), ["Application.xml", "Storport-Operational.xml", "System.xml"])
         self.assertEqual([os.path.basename(x) for x in skipped], ["Partition-Diagnostic.xml"])
+
+
+class TimelineLogs(unittest.TestCase):
+    """The timeline line: every event's time and log, in order, and short rows for any stretch of them."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.root, store.ROOT = store.ROOT, tempfile.mkdtemp()
+        cls.events, sources, _ = parser.load(demo.build(tempfile.mkdtemp()))
+        store.save("tl", engine.analyze(cls.events, catalog.load_config(), sources), cls.events)
+
+    @classmethod
+    def tearDownClass(cls):
+        store.ROOT = cls.root
+
+    def test_index_gives_every_event_its_time_and_log(self):
+        warm = store.event_index("tl")   # kept from the analysis
+        with store._lock:
+            store._cache.clear()
+        ix = store.event_index("tl")     # read back from disk, as after a restart
+        self.assertEqual(ix, warm)
+        ms, t = [], ix["t0"]
+        for d in ix["d"]:
+            t += d
+            ms.append(t)
+        epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+        self.assertEqual(ms, [(e.time - epoch) // timedelta(milliseconds=1) for e in self.events])
+        kinds = {"system": "s", "application": "a", "storport": "p"}
+        self.assertEqual(ix["k"], "".join(kinds.get(engine.channel_kind(e.channel), "o") for e in self.events))
+
+    def test_rows_say_what_each_event_is(self):
+        rows = store.event_rows("tl", 0, 5)
+        self.assertEqual([r["idx"] for r in rows], [0, 1, 2, 3, 4])
+        i41 = next(e.idx for e in self.events if e.eid == 41)
+        r41 = store.event_rows("tl", i41, i41 + 1)[0]
+        self.assertEqual((r41["label"], r41["eid"]), ("Unclean shutdown reported", 41))   # the ID is not repeated
+        self.assertTrue(r41["text"].startswith("The system has rebooted without cleanly shutting down first"))   # its message
+        self.assertEqual(r41["msg"], next(e.msg for e in self.events if e.eid == 41))
+        i505 = next(e.idx for e in self.events if e.eid == 505)   # no message: its key fields
+        r505 = store.event_rows("tl", i505, i505 + 1)[0]
+        self.assertIn("MiniportName=stornvme", r505["text"])
+        self.assertNotIn("msg", r505)
+        sw = next(e for e in self.events if e.software and e.software["subject"])
+        self.assertIn(sw.software["subject"], store.event_rows("tl", sw.idx, sw.idx + 1)[0]["text"])
+        self.assertEqual(store.event_rows("tl", len(self.events), len(self.events) + 9), [])
+        # a range's lists: rows by index, wherever they are
+        self.assertEqual([r["idx"] for r in store.event_rows_at("tl", [i505, 3, len(self.events), -1])], [i505, 3])
+        # an event LENS has no rule for is named by what its ID means; a driver's own event by what the driver said
+        i7036 = next(e.idx for e in self.events if e.eid == 7036)
+        self.assertEqual(store.event_rows("tl", i7036, i7036 + 1)[0]["label"], "Service started or stopped")
+        i527 = next(e.idx for e in self.events if e.eid == 527)
+        r527 = store.event_rows("tl", i527, i527 + 1)[0]
+        self.assertEqual((r527["label"], r527["text"]), ("Miniport event (warning)", "Command timed out (demo)"))
+
+    def test_blocks_give_back_every_event_as_saved(self):
+        n = len(self.events)
+        for i in sorted({0, store.BLOCK - 1, store.BLOCK, store.BLOCK + 1, n // 2, n - 1}):
+            self.assertEqual(store.events_around("tl", i, 0), [json.loads(json.dumps(self.events[i].to_dict()))])
+        whole = store.events_around("tl", n // 2, n)     # across every block, clipped at both ends
+        self.assertEqual([e["idx"] for e in whole], list(range(n)))
+
+    def test_find_events_by_time_and_tag(self):
+        sw = [e for e in self.events if e.software]
+        a, b = sw[1], sw[-2]
+        got = store.find_events("tl", a.to_dict()["time"], b.to_dict()["time"], "software", limit=5000)
+        self.assertEqual([e["idx"] for e in got], [e.idx for e in sw if a.ts <= e.ts <= b.ts])
+        self.assertEqual(got[0]["label"], a.software["label"])             # short: the tag, without the data
+        last = store.find_events("tl", None, None, "software", limit=3, last=True)
+        self.assertEqual([e["idx"] for e in last], [e.idx for e in sw[-3:]])
+        self.assertTrue(all("demo.exe" in json.dumps(e) for e in store.find_events("tl", text="DEMO.EXE")))
+
+    def test_event_ids_count_each_id_once(self):
+        ids = {(s["k"], s["p"], s["e"]): s for s in store.event_ids("tl")}
+        kinds = {"system": "s", "application": "a", "storport": "p"}
+        want = {}
+        for e in self.events:
+            want.setdefault((kinds.get(engine.channel_kind(e.channel), "o"), e.provider, e.eid), []).append(e)
+        self.assertEqual(set(ids), set(want))
+        for key, evs in want.items():
+            s = ids[key]
+            self.assertEqual((s["n"], s["er"], s["wa"], s["f"], s["l"]),
+                             (len(evs), sum(e.level in (1, 2) for e in evs), sum(e.level == 3 for e in evs), evs[0].idx, evs[-1].idx))
+        # what the worst of them says: an unexpected shutdown's own words; the driver's description, counted
+        self.assertTrue(ids[("s", "EventLog", 6008)]["m"].startswith("The previous system shutdown at"))
+        self.assertEqual(ids[("p", "Microsoft-Windows-StorPort", 527)]["said"], [["Command timed out (demo)", 1]])
+        self.assertNotIn("said", ids[("p", "Microsoft-Windows-StorPort", 505)])
+
+    def test_case_saved_by_an_earlier_version_is_read(self):
+        """One gzip stream and no index: rewritten as blocks with its index the first time it is opened."""
+        d = os.path.join(store.ROOT, "old")
+        os.makedirs(d)
+        rows = [e.to_dict() for e in self.events]
+        import gzip
+        with gzip.open(os.path.join(d, "events.jsonl.gz"), "wt", encoding="utf-8") as fh:
+            for r in rows:
+                fh.write(json.dumps(r, ensure_ascii=False) + "\n")
+        self.assertEqual(store.event_index("old"), store.event_index("tl"))
+        self.assertTrue(os.path.isfile(os.path.join(d, "events.idx.json")))
+        self.assertEqual(store.event_ids("old"), store.event_ids("tl"))
+        self.assertEqual(store.event_rows("old", 0, 300), store.event_rows("tl", 0, 300))
+        with gzip.open(os.path.join(d, "events.jsonl.gz"), "rt", encoding="utf-8") as fh:   # still one gzip file to any reader
+            self.assertEqual([json.loads(line) for line in fh], json.loads(json.dumps(rows)))
+        with store._lock:
+            store._cache.clear()
+        self.assertEqual(store.event_rows("old", 290, 300), store.event_rows("tl", 290, 300))   # its index, read back
+
+
+class References(unittest.TestCase):
+    """What each event ID means: the References tab, and the meaning shown when an ID is clicked."""
+
+    def test_every_event_id_lens_uses_has_a_meaning(self):
+        cfg = catalog.load_config()
+        named = reference.titles(cfg)
+        ids = [(p, e) for pairs in cfg["signals"].values() for p, e in pairs]
+        ids += [(p, e) for p, e, *_ in cfg["storage_events"] if e != "*"] + [(p, e) for p, e, *_ in cfg["software_events"]]
+        self.assertEqual([x for x in ids if (x[0].lower(), int(x[1])) not in named], [])
+        for k, provs, eid, title, text in reference.REFERENCE:
+            self.assertIn(k, "sap")
+            self.assertTrue(title and len(title) <= 40 and text.endswith((".", ")")), (provs, eid))
+
+    def test_runs_of_ids_and_several_drivers(self):
+        named = reference.titles()
+        self.assertEqual(named[("microsoft-windows-storport", 527)], "Miniport event (warning)")
+        self.assertEqual(named[("microsoft-windows-storport", 567)], "Miniport event (information)")
+        self.assertEqual(named[("storahci", 129)], named[("stornvme", 129)])
+        self.assertNotIn(("microsoft-windows-storport", 566), named)
+
+    def test_team_adds_and_replaces_lines(self):
+        cfg = {**catalog.load_config(), "references": [["s", "EventLog", 6005, "Log service up", "Ours."],
+                                                       ["a", "Our App", "10-11", "Our event", "Ours too."], ["bad"]]}
+        rows = reference.table(cfg)
+        self.assertEqual([r[3] for r in rows if r[1] == "EventLog" and r[2] == 6005], ["Log service up"])
+        self.assertEqual(reference.titles(cfg)[("our app", 11)], "Our event")
+        self.assertEqual(len(rows), len(reference.REFERENCE) + 1)
+
+    def test_what_lens_uses_an_id_for(self):
+        cfg = catalog.load_config()
+        self.assertEqual(reference.use_of(KP, 41, cfg), "Power cycles: Unclean shutdown reported")
+        self.assertIn("Reset to device (reset)", reference.use_of("storahci", 129, cfg))
+        self.assertIn("normal activity", reference.use_of("Microsoft-Windows-Ntfs", 98, cfg))
+        self.assertTrue(reference.use_of("Microsoft-Windows-StorPort", 999, cfg).startswith("Drive: "))
+        self.assertEqual(reference.use_of("Service Control Manager", 7036, cfg), "")
+
+    def test_storage_event_without_a_rule_is_named_by_its_meaning(self):
+        r = run(hard_cycle([storport("2026-01-01T09:59:30Z", eid=527), storport("2026-01-01T09:59:31Z", eid=999)]))
+        self.assertEqual([x["label"] for x in r["storage_events"]], ["Miniport event (warning)", "Storport event 999"])
+
+
+class XmlInPieces(unittest.TestCase):
+    """XML is read a piece at a time: the events must not depend on where the pieces break."""
+
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.mkdtemp()
+        demo.build(folder)
+        with open(os.path.join(folder, "System.xml"), encoding="utf-8") as fh:
+            cls.text = fh.read()
+
+    def test_same_events_whatever_the_piece_size(self):
+        whole = [e.to_dict() for e in parser.parse_xml_text(self.text, "System.xml")]
+        for size in (1, 97, 4096):
+            pieces = (self.text[i:i + size] for i in range(0, len(self.text), size))
+            self.assertEqual([e.to_dict() for e in parser._parse_pieces(pieces, "x/System.xml")], whole)
+
+    def test_byte_order_mark_declaration_and_no_root(self):
+        body = self.text.split("<Events>", 1)[1].rsplit("</Events>", 1)[0]
+        n = len(parser.parse_xml_text(self.text, "a"))
+        self.assertEqual(len(parser.parse_xml_text("\ufeff<?xml version='1.0' encoding='utf-8'?>\n" + body, "a")), n)
+        path = os.path.join(tempfile.mkdtemp(), "Saved.xml")
+        with open(path, "w", encoding="utf-8-sig") as fh:
+            fh.write('<?xml version="1.0" encoding="utf-8"?>' + self.text)
+        self.assertEqual(len(parser.parse_xml_file(path)), n)
+        self.assertEqual(parser.parse_xml_text("", "a"), [])
+
+    def test_text_that_stops_part_way(self):
+        cut = self.text[:self.text.index("</Event>", 20000) + 300]
+        got = parser.parse_xml_text(cut, "a", partial=True)
+        self.assertEqual(len(got), cut.count("</Event>"))
+        with self.assertRaises(Exception):
+            parser.parse_xml_text(cut, "a")
+
+    def test_times_read_without_strptime_match(self):
+        for t in ("2026-09-03T09:02:17.5000000Z", "2026-09-03T09:02:17Z", "2026-09-03 09:02:17.123Z", "2026-12-31T23:59:59.9999999Z"):
+            slow = datetime.strptime(t.replace(" ", "T")[:26].rstrip("Z").ljust(26, "0") if "." in t else t.rstrip("Z"),
+                                     "%Y-%m-%dT%H:%M:%S.%f" if "." in t else "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+            self.assertEqual(parse_time(t), slow)
+        self.assertEqual(parse_time("2026-09-03T09:02:17.500+05:30"), datetime(2026, 9, 3, 3, 32, 17, 500000, tzinfo=timezone.utc))
+        with self.assertRaises(ValueError):
+            parse_time("2026-13-03T09:02:17Z")
+
+
+class Progress(unittest.TestCase):
+    """What the progress view shows while LENS analyzes: the log it reads, its steps, and Cancel."""
+
+    def setUp(self):
+        self.root, store.ROOT = store.ROOT, tempfile.mkdtemp()
+        self.calls = []
+
+    def tearDown(self):
+        store.ROOT = self.root
+
+    def record(self, step, **info):
+        self.calls.append((step, info))
+
+    def test_reading_says_which_log_and_how_far(self):
+        files = demo.build(tempfile.mkdtemp())
+        events, _, _ = parser.load(files, self.record)
+        self.assertEqual({s for s, _ in self.calls}, {"read"})
+        self.assertEqual([i["file"] for _, i in self.calls if i["frac"] == 0.0],
+                         [os.path.basename(f) for f in files])   # each log as it starts, in order
+        self.assertTrue(all(i["n"] == len(files) for _, i in self.calls))
+        done = [i["all"] for _, i in self.calls]                 # through all of them, by size: only forward
+        self.assertEqual(done, sorted(done))
+        self.assertEqual(done[-1], 1.0)
+        self.assertEqual(self.calls[-1][1]["events"], len(events))
+
+    def test_analysis_says_each_step_in_turn(self):
+        events, sources, _ = parser.load(demo.build(tempfile.mkdtemp()))
+        r = engine.analyze(events, catalog.load_config(), sources, self.record)
+        steps = [s for k, (s, _) in enumerate(self.calls) if k == 0 or self.calls[k - 1][0] != s]
+        self.assertEqual(steps, ["merge", "classify", "correlate", "review"])
+        found = self.calls[-1][1]
+        self.assertEqual((found["power_cycles"], found["sleeps"]), (16, 5))
+        self.assertEqual(found["power_cycles"] + found["sleeps"], len(r["items"]))
+        self.assertEqual(run(list(events))["counts"], r["counts"])   # the same verdicts with or without it
+
+    def test_cancel_stops_before_the_case_is_saved(self):
+        from lens import server
+        job, files = server.Job(), demo.build(tempfile.mkdtemp())
+
+        def stop_on_second_log(step, **info):
+            if step == "read" and info["i"] == 1:
+                job.cancel()
+            job(step, **info)
+        with self.assertRaises(server.Cancelled):   # not taken for a broken log by the readers' error handling
+            server.run_analysis(files, "stopped", None, stop_on_second_log)
+        self.assertEqual(job.state["file"], os.path.basename(files[0]))
+        self.assertEqual(store.list_cases(), [])
+        r = server.run_analysis(files, "whole", None, server.Job())   # and a job that is not stopped saves its case
+        self.assertEqual([c["id"] for c in store.list_cases()], [r["id"]])
+
+    def test_progress_and_cancel_over_the_local_api(self):
+        import threading
+        import urllib.error
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+        from lens import server
+        reached, release = threading.Event(), threading.Event()
+
+        class Held(server.Job):   # waits at the classify step until the test has looked
+            def __call__(self, step, **info):
+                super().__call__(step, **info)
+                if step == "classify":
+                    reached.set()
+                    release.wait(10)
+        class Quiet(server.Handler):
+            def log_message(self, *args):
+                pass
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), Quiet)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        url, job_class, server.Job = f"http://127.0.0.1:{httpd.server_address[1]}", server.Job, Held
+
+        def call(path, body=None):
+            req = urllib.request.Request(url + path, data=None if body is None else json.dumps(body).encode(),
+                                         headers={"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=20) as resp:
+                    return resp.status, json.loads(resp.read())
+            except urllib.error.HTTPError as err:
+                return err.code, json.loads(err.read())
+        try:
+            out = {}
+            t = threading.Thread(target=lambda: out.update(r=call("/api/demo", {"job": "job-1"})))
+            t.start()
+            self.assertTrue(reached.wait(20))
+            self.assertEqual(call("/api/progress/job-1"), (200, {"step": "classify", "events": 509}))
+            self.assertEqual(call("/api/progress/job-1/cancel", {}), (200, {"ok": True}))
+            release.set()
+            t.join(20)
+            self.assertEqual(out["r"], (409, {"error": "Analysis stopped", "cancelled": True}))
+            self.assertEqual(call("/api/progress/job-1")[0], 404)   # forgotten once it ended
+            self.assertEqual(call("/api/progress/job-1/cancel", {}), (200, {"ok": False}))
+            self.assertEqual(store.list_cases(), [])
+            status, r = call("/api/demo", {"job": "job-2"})   # held, then let through: a case like any other
+            self.assertEqual((status, r["counts"]["power_cycles"]), (200, 16))
+            self.assertEqual(call("/api/demo", {"job": "../../x"})[0], 200)   # an id that is not one is ignored
+            self.assertEqual(len(store.list_cases()), 1)   # the demo run again replaced its earlier case
+        finally:
+            server.Job = job_class
+            release.set()
+            httpd.shutdown()
+            httpd.server_close()
+
+
+class ChosenExports(unittest.TestCase):
+    """An export of some power cycles and some parts: PDF, HTML, Excel, CSV, JSON - from the report code and the API."""
+
+    @classmethod
+    def setUpClass(cls):
+        events, sources, _ = parser.load(demo.build(tempfile.mkdtemp()))
+        cls.r = json.loads(json.dumps(engine.analyze(events, catalog.load_config(), sources)))   # as saved
+
+    def sheets(self, xlsx):
+        with zipfile.ZipFile(__import__("io").BytesIO(xlsx)) as z:
+            return re.findall(r'<sheet name="([^"]+)"', z.read("xl/workbook.xml").decode())
+
+    def test_some_power_cycles(self):
+        two = report.select(self.r, ["T8", "T5", "nope"])
+        self.assertEqual([x["id"] for x in two["items"]], ["T5", "T8"])                  # the case's order
+        self.assertEqual((two["counts"], len(self.r["items"])), (self.r["counts"], 21))   # the case itself untouched
+        self.assertEqual(report.scope_text(two), "2 of 21 power cycles: T5, T8")
+        self.assertIs(report.select(self.r, None), self.r)
+        html = report.to_html(two).decode()
+        self.assertIn("This report: 2 of 21 power cycles: T5, T8", html)
+        self.assertEqual(re.findall(r"class='cid'>(\w+)<", html), ["T5", "T8"] * 2)   # table, then details
+        self.assertEqual(len(report.to_csv(two).decode("utf-8-sig").strip().splitlines()), 3)
+        self.assertEqual([x["id"] for x in json.loads(report.to_json(two))["items"]], ["T5", "T8"])
+        with zipfile.ZipFile(__import__("io").BytesIO(report.to_xlsx(two))) as z:
+            self.assertIn("2 of 21 power cycles: T5, T8", z.read("xl/worksheets/sheet1.xml").decode())
+
+    def test_some_parts(self):
+        self.assertEqual(self.sheets(report.to_xlsx(self.r)), ["Summary", "Power cycles", "Drive windows", "Software windows",
+                                                               "Storage events", "Software events", "Coverage"])   # all, as before
+        self.assertEqual(self.sheets(report.to_xlsx(self.r, include={"cycles": 1, "details": 1})),
+                         ["Power cycles", "Drive windows", "Software windows"])
+        self.assertEqual(self.sheets(report.to_xlsx(self.r, include={})), ["Summary"])   # a workbook needs a sheet
+        html = report.to_html(self.r, include={"summary": True}).decode()
+        self.assertIn("Hard shutdown causes", html)
+        for part in ("Power cycle details", "Log coverage", "Every drive warning"):
+            self.assertNotIn(part, html)
+        html = report.to_html(self.r).decode()   # the report's usual parts: no whole-log lists
+        self.assertNotIn("Every drive warning and error", html)
+        self.assertIn("Every drive warning and error", report.to_html(self.r, include={"drive": 1}).decode())
+        self.assertIn("Every app, update and service event", report.to_html(self.r, include={"apps": 1}).decode())
+
+    def test_details_list_problems_and_count_normal_activity(self):
+        t5 = report.to_html(report.select(self.r, ["T5"]), include={"details": 1}).decode()
+        self.assertIn("129 Reset to device", t5)
+        self.assertIn("Not listed: 2 normal-activity events.", t5)   # Disk inventory and "volume healthy" after the boot
+        self.assertNotIn("1006 Disk inventory", t5)
+        t3 = report.to_html(report.select(self.r, ["T3"]), include={"details": 1}).decode()   # an orderly restart
+        self.assertIn("No drive warnings or errors in the 60 s before power-off or after boot - 2 normal-activity events.", t3)
+        self.assertIn("Requested by</i> TrustedInstaller.exe", t3)
+
+    def test_pdf_from_a_browser_on_the_pc(self):
+        from lens import pdf
+        real = pdf.browser
+        try:
+            pdf.browser = lambda: None
+            with self.assertRaises(pdf.Unavailable):
+                pdf.html_to_pdf(b"<p>x</p>")
+        finally:
+            pdf.browser = real
+        if not pdf.browser():
+            self.skipTest("no Edge or Chrome here")
+        out = pdf.html_to_pdf(report.to_html(report.select(self.r, ["T5"])))
+        self.assertTrue(out.startswith(b"%PDF"))
+
+    def test_export_over_the_local_api(self):
+        import threading
+        import urllib.error
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+        from lens import pdf, server
+        root, store.ROOT = store.ROOT, tempfile.mkdtemp()
+        store.save("c1", self.r, [])
+
+        class Quiet(server.Handler):
+            def log_message(self, *args):
+                pass
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), Quiet)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+        def post(body):
+            req = urllib.request.Request(f"http://127.0.0.1:{httpd.server_address[1]}/api/cases/c1/export",
+                                         data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    return resp.status, resp.headers.get("Content-Disposition"), resp.read()
+            except urllib.error.HTTPError as err:
+                return err.code, None, json.loads(err.read())
+        real = pdf.browser
+        try:
+            code, name, body = post({"format": "csv", "ids": ["T5"], "tz": 330})
+            self.assertEqual((code, name), (200, 'attachment; filename="LENS_c1_T5.csv"'))
+            self.assertEqual(len(body.decode("utf-8-sig").strip().splitlines()), 2)
+            code, name, body = post({"format": "xlsx", "ids": ["T5", "T8"], "include": {"cycles": True}})
+            self.assertEqual((code, name, self.sheets(body)), (200, 'attachment; filename="LENS_c1_2-of-21.xlsx"', ["Power cycles"]))
+            self.assertEqual(post({"format": "html"})[1], 'attachment; filename="LENS_c1.html"')   # all of them
+            self.assertEqual(post({"format": "pdf", "ids": "T5"})[0], 400)
+            self.assertEqual(post({"format": "doc"})[0], 400)
+            pdf.browser = lambda: None   # no Edge or Chrome: the page is told to print the report itself
+            code, _, body = post({"format": "pdf", "ids": ["T5"]})
+            self.assertEqual((code, body["print"]), (501, True))
+        finally:
+            pdf.browser = real
+            store.ROOT = root
+            httpd.shutdown()
+            httpd.server_close()
+
+
+class RecentCases(unittest.TestCase):
+    """The sidebar's list: each case's small summary, never its whole result; the demo run again replaces its case."""
+
+    def setUp(self):
+        self.root, store.ROOT = store.ROOT, tempfile.mkdtemp()
+
+    def tearDown(self):
+        store.ROOT = self.root
+
+    def test_the_list_reads_summaries_and_follows_the_result(self):
+        from lens import server
+        r = server.run_analysis(demo.build(tempfile.mkdtemp()), "Mine")
+        d, summary = os.path.join(store.ROOT, r["id"]), os.path.join(store.ROOT, r["id"], "summary.json")
+        want = json.loads(json.dumps([{"id": r["id"], "name": "Mine", "computer": r["computer"], "generated": r["generated"],
+                                       "counts": r["counts"], "coverage": r["coverage"], "demo": False}]))
+        self.assertTrue(os.path.isfile(summary))        # written with the case
+        self.assertEqual(store.list_cases(), want)
+        os.remove(summary)                              # a case saved before summaries: read once, then kept
+        self.assertEqual(store.list_cases(), want)
+        self.assertTrue(os.path.isfile(summary))
+        res = store.load_result(r["id"])
+        res["case_name"] = "Renamed"                    # a result that changed: its summary follows
+        with open(os.path.join(d, "result.json"), "w", encoding="utf-8") as fh:
+            json.dump(res, fh)
+        self.assertEqual(store.list_cases()[0]["name"], "Renamed")
+        with open(summary, "w", encoding="utf-8") as fh:   # a broken summary is not an error
+            fh.write("{")
+        self.assertEqual(store.list_cases()[0]["name"], "Renamed")
+        os.makedirs(os.path.join(store.ROOT, "empty-folder"))
+        self.assertEqual([c["id"] for c in store.list_cases()], [r["id"]])
+
+    def test_running_the_demo_again_replaces_only_the_demo(self):
+        from lens import server
+        demo_dir = os.path.join(store.ROOT, "_demo_logs")   # where "Try demo data" writes its logs
+        first = server.run_analysis(demo.build(demo_dir), "Demo one")["id"]
+        mine = server.run_analysis(demo.build(tempfile.mkdtemp()), "Mine")["id"]   # the same logs elsewhere: a user's case
+        again = server.run_analysis(demo.build(demo_dir), "Demo two")["id"]
+        self.assertEqual({c["id"]: c["demo"] for c in store.list_cases()}, {first: True, mine: False, again: True})
+        self.assertEqual(store.drop_demos(again), [first])
+        self.assertEqual(sorted(c["id"] for c in store.list_cases()), sorted([mine, again]))
+        self.assertFalse(os.path.exists(os.path.join(store.ROOT, first)))
+        self.assertEqual(store.drop_demos(again), [])
 
 
 class Robustness(unittest.TestCase):

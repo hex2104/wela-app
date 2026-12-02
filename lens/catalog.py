@@ -2,7 +2,8 @@
 
 Everything the engine "knows" about Windows events lives here, so rules can be
 reviewed and tuned by the team without touching the engine logic. Any key can
-be overridden by a `wela_config.json` file next to run_wela.py (same shape).
+be overridden by a `lens_config.json` file next to run_lens.py (same shape; a `wela_config.json` from before
+the rename to LENS is still read).
 """
 from __future__ import annotations
 
@@ -85,8 +86,9 @@ DEFAULTS = {
         },
     },
 
-    # ---- storage events: [provider (case-insensitive), event id or "*", label, state]
-    # state precedence: missing > reset > error > slow > warning > info
+    # ---- storage events: [provider (case-insensitive), event id or "*", label, state, (label when logged as information)]
+    # state precedence: missing > reset > error > slow > warning > info. An event ID Windows also logs as Information for
+    # normal activity has a fifth item: logged at that level it is the drive's normal activity, not a problem.
     "storage_events": [
         ["disk", 7, "Bad block", "error"],
         ["disk", 11, "Controller error", "error"],
@@ -103,7 +105,7 @@ DEFAULTS = {
         ["iaStorVD", 129, "Reset to device (Intel VMD)", "reset"],
         ["Microsoft-Windows-Ntfs", 55, "File system corruption", "error"],
         ["Ntfs", 55, "File system corruption", "error"],
-        ["Microsoft-Windows-Ntfs", 98, "Volume needs repair", "error"],
+        ["Microsoft-Windows-Ntfs", 98, "Volume needs repair", "error", "Volume checked - healthy"],
         ["Microsoft-Windows-Ntfs", 140, "Failed to flush log", "error"],
         ["Microsoft-Windows-Ntfs", 50, "Delayed write failed", "error"],
         ["volmgr", 161, "Dump file creation failed", "error"],
@@ -116,7 +118,8 @@ DEFAULTS = {
         ["Microsoft-Windows-Partition", 1006, "Disk inventory", "info"],
         ["Microsoft-Windows-StorPort", "*", "Storport event", "auto"],
     ],
-    # any other provider whose name contains one of these is treated as storage
+    # any other provider whose name contains one of these is treated as storage, at every level: its Information
+    # events are the drive's normal activity
     "storage_provider_hints": ["stornvme", "storahci", "storport", "nvme", "iastor", "disk"],
     # providers that describe the platform (CPU / PCIe / memory) rather than the drive itself:
     # on their own they can make "did the drive cause it?" a *possibly*, never a *likely*
@@ -227,6 +230,15 @@ DEFAULTS = {
         ["shellexperiencehost.exe", "user"], ["shellhost.exe", "user"], ["winlogon.exe", "user"],
         ["logonui.exe", "user"],
     ],
+    # whose account a shutdown request ran under (1074 "on behalf of"): Windows' own accounts, in several languages -
+    # matched on the whole name, on the part after "\", or on a domain ending in "\". None of them is a person;
+    # any other account is a user account (whether it is an administrator is not in these logs)
+    "windows_accounts": {
+        "system": ["system", "système", "sistema", "systeem", "s-1-5-18"],
+        "service": ["local service", "network service", "lokaler dienst", "netzwerkdienst", "service local",
+                    "service réseau", "servicio local", "servicio de red", "s-1-5-19", "s-1-5-20",
+                    "nt service\\", "iis apppool\\", "window manager\\", "font driver host\\"],
+    },
 
     # ---- timing / thresholds (seconds) ---------------------------------------
     "settings": {
@@ -266,7 +278,8 @@ def load_config(path: str | None = None) -> dict:
     cfg = copy.deepcopy(DEFAULTS)
     if path is None:
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        path = os.path.join(here, "wela_config.json")
+        names = ("lens_config.json", "wela_config.json")   # the second: its name before the rename to LENS
+        path = next((os.path.join(here, n) for n in names if os.path.isfile(os.path.join(here, n))), None)
     if path and os.path.isfile(path):
         with open(path, "r", encoding="utf-8") as fh:
             user = json.load(fh)
