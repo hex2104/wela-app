@@ -39,7 +39,7 @@ svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-lin
 .brand-sub{font-size:11.5px;color:var(--muted);line-height:1.2}
 .top-actions{display:flex;gap:12px;align-items:center}
 .tz{display:flex;gap:8px;align-items:center;color:var(--muted);font-size:12.5px}
-select,input[type=number],input[type=text],input[type=search],textarea{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:6px 10px;outline:none;transition:border-color .15s,box-shadow .15s}
+select,input[type=number],input[type=text],input[type=search],input[type=email],input[type=password],textarea{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:6px 10px;outline:none;transition:border-color .15s,box-shadow .15s}
 select:focus,input:focus,textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
 input[type=search]{width:190px}
 .icon-btn{width:34px;height:34px;border-radius:8px;border:1px solid var(--line);background:var(--panel);display:grid;place-items:center;cursor:pointer;color:var(--ink-2)}
@@ -63,6 +63,10 @@ main.pulsebg{background:radial-gradient(440px 190px at 100% 0%,var(--glow),trans
 /* the home screen's card fills that strip: there the pulse sits at the bottom right, level with the sidebar's */
 main.homebg{background:var(--pulse) no-repeat right 28px bottom 15px / 420px 136px,radial-gradient(440px 190px at 100% 100%,var(--glow),transparent 70%);padding-bottom:90px}
 .sidebar{background:var(--pulse-side) no-repeat left 0 bottom 14px / 100% auto,var(--panel)}
+/* the page right of the sidebar: the tab's content, and the footer over the bottom of its padding */
+.page{position:relative;display:flex;flex-direction:column;min-width:0}
+.page>main{flex:1}
+.foot{position:absolute;left:0;right:0;bottom:0;padding:0 28px 16px;text-align:center;font-size:12px;color:var(--muted);pointer-events:none}
 
 /* ---------- buttons ---------- */
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;border:1px solid var(--line);background:var(--panel);border-radius:9px;padding:8px 14px;font-weight:600;font-size:13.5px;cursor:pointer;color:var(--ink-2);transition:all .15s;white-space:nowrap}
@@ -325,7 +329,7 @@ pre.lpre{margin:0 10px 8px;max-height:220px;overflow:auto}
 /* ---------- drawer ---------- */
 .drawer-back{position:fixed;inset:0;background:rgba(10,15,30,.28);opacity:0;pointer-events:none;transition:opacity .2s;z-index:40}
 .drawer-back.open{opacity:1;pointer-events:auto}
-.drawer{position:fixed;top:0;right:0;height:100vh;width:min(620px,96vw);background:var(--panel);border-left:1px solid var(--line);box-shadow:-10px 0 40px rgba(10,20,50,.18);transform:translateX(102%);transition:transform .22s ease;z-index:41;display:flex;flex-direction:column}
+.drawer{position:fixed;top:0;right:0;height:100vh;width:min(620px,96vw);background:var(--panel);border-left:1px solid var(--line);box-shadow:-10px 0 40px rgba(10,20,50,.18);transform:translateX(calc(100% + 60px));transition:transform .22s ease;z-index:41;display:flex;flex-direction:column}
 .drawer.open{transform:none}
 .dr-h{padding:18px 22px;border-bottom:1px solid var(--line);display:flex;gap:12px;align-items:flex-start}
 .dr-h h2{font-size:18px;margin:6px 0 2px}
@@ -444,6 +448,48 @@ table.t tr.rfold:hover td{color:var(--accent)}
 .rtog{float:right;color:var(--accent)}
 table.t tr.rdet td{background:var(--panel-2);padding:10px 16px 14px;font-size:12.5px;line-height:1.5}
 tr.rdet .rtext{max-width:880px}
+
+/* ---------- sign-in (a demo: no account server) and the account menu ---------- */
+body.out .topbar,body.out .layout{display:none}
+.auth{min-height:100vh;display:flex;flex-direction:column;align-items:center;padding:9vh 16px 0;
+  background:var(--pulse) no-repeat right 4vw bottom 70px / 420px 136px,radial-gradient(700px 320px at 50% 0%,var(--glow),transparent 70%)}
+.auth-card{width:min(410px,100%);padding:28px 30px 20px}
+.auth-brand{display:flex;align-items:center;gap:13px;margin-bottom:22px}
+.auth-brand .logo{width:46px;height:46px}
+.auth-brand h1{font-size:21px;letter-spacing:.06em;line-height:1.15}
+.auth-brand .muted{font-size:12.5px}
+.auth-seg{display:flex;width:100%;margin-bottom:18px}
+.auth-seg button{flex:1}
+.fld{display:flex;flex-direction:column;gap:5px;font-size:12.5px;font-weight:600;color:var(--ink-2);margin-bottom:13px}
+.fld input{width:100%;padding:9px 12px;font-weight:400}
+.fld input.bad{border-color:var(--bad);box-shadow:0 0 0 3px var(--bad-soft)}
+.pw{position:relative;display:block}
+.pw input{padding-right:60px}
+.pw-eye{position:absolute;right:5px;top:50%;transform:translateY(-50%);border:none;background:none;color:var(--accent);font-weight:600;font-size:12px;cursor:pointer;padding:4px 8px;border-radius:6px}
+.pw-eye:hover{background:var(--accent-soft)}
+.rules{display:grid;grid-template-columns:1fr 1fr;gap:5px 12px;margin:-4px 0 14px;padding:0;list-style:none;font-size:12px;color:var(--muted)}
+.rules li{display:flex;gap:7px;align-items:center;transition:color .15s}
+.rules i{width:15px;height:15px;border-radius:50%;border:1.5px solid var(--line);display:grid;place-items:center;flex:none;transition:all .15s}
+.rules i svg{width:10px;height:10px;stroke-width:3.4;stroke:#fff;opacity:0}
+.rules li.ok{color:var(--ok)}.rules li.ok i{background:var(--ok);border-color:var(--ok)}.rules li.ok i svg{opacity:1}
+:root[data-theme="dark"] .rules i svg{stroke:#0f1320}
+.keep{display:flex;gap:8px;align-items:center;font-size:12.5px;color:var(--ink-2);margin:-2px 0 16px;cursor:pointer;width:max-content}
+.keep input{margin:0;width:15px;height:15px;accent-color:var(--accent)}
+.auth .err{margin:0 0 14px}
+#auGo{padding:10px 14px;font-size:14px}
+.spin.sm{width:15px;height:15px;border-width:2px;border-color:rgba(255,255,255,.4);border-top-color:#fff}
+.auth-alt{text-align:center;font-size:12.5px;color:var(--muted);margin-top:16px}
+.auth-alt a{color:var(--accent);font-weight:600;cursor:pointer}.auth-alt a:hover{text-decoration:underline}
+.auth-note{margin-top:16px;font-size:11.5px;color:var(--muted);text-align:center}
+.auth .foot{position:static;margin-top:auto;padding:28px 0 18px}
+.avatar{width:34px;height:34px;border-radius:50%;border:none;cursor:pointer;font-weight:700;font-size:12.5px;letter-spacing:.02em;color:#fff;background:linear-gradient(135deg,#5c6ad0,#187682)}
+.avatar:hover,.menu.open .avatar{box-shadow:0 0 0 3px var(--accent-soft)}
+.menu-pop.um{min-width:230px}
+.um-h{display:flex;flex-direction:column;padding:8px 10px 10px;border-bottom:1px solid var(--line-2);margin-bottom:4px;line-height:1.35}
+.um-h b{font-size:13.5px}.um-h span{font-size:12px;color:var(--muted)}
+.menu-pop a svg{width:15px;height:15px}
+.hello{color:var(--accent);font-weight:600;font-size:13px;margin-bottom:4px}
+.hint{cursor:help;color:var(--accent);white-space:nowrap;text-decoration:underline dotted;text-underline-offset:3px;text-decoration-thickness:1px}
 
 /* ---------- misc ---------- */
 .tooltip{position:fixed;pointer-events:none;background:var(--ink);color:var(--bg);padding:7px 10px;border-radius:8px;font-size:12px;max-width:300px;opacity:0;transition:opacity .1s;z-index:60;line-height:1.4}

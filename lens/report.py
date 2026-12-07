@@ -557,7 +557,7 @@ def _detail_html(it: dict, result: dict, offset_min: int, tz: str) -> str:
         f"<li><b>{x['eid']}</b> {e(x['label'])} <span class='small'>&middot; {e(x['provider'])} &middot; {f(x['time'])}"
         f"{' &middot; ' + e(x['note']) if x.get('note') else ''}</span></li>" for x in it.get("evidence_found", []))
         + "".join(f"<li class='small'>expected, not logged: {e(m)}</li>" for m in it.get("evidence_missing", []))
-        + ("" if it.get("evidence_found") or it.get("evidence_missing") else "<li class='small'>No direct evidence - the verdict is inferred.</li>")
+        + ("" if it.get("evidence_found") or it.get("evidence_missing") else "<li class='small'>No direct evidence - the verdict rests on what is missing.</li>")
         + "</ul>")
     if it.get("flags"):
         out.append("<h4>Flags</h4><ul>" + "".join(f"<li class='{'flag' if x.get('severity') == 'warn' else ''}'>{e(x['text'])}</li>"

@@ -287,6 +287,7 @@ class Handler(BaseHTTPRequestHandler):
         r = store.load_result(cid)
         if not r:
             return self._err("case not found", 404)
+        r = engine.upgrade(r)   # a case analysed before a rename reads as a new one would
         if not names:   # a report leaves the PC: people's account names stay behind unless asked for
             r = report.redact(r)
         r = report.select(r, ids)

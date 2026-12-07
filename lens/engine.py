@@ -39,6 +39,15 @@ BOOT_SIGNALS = {"BOOT_OS_START", "BOOT_LOG_START", "BOOT_OS_VERSION", "BOOT_TYPE
 CLEAN_SIGNALS = ["SHUTDOWN_REQUEST", "OS_STOP", "LOG_STOP", "KP_SHUTDOWN_INIT", "USER_LOGOFF"]
 HARD_SIGNALS = ["KP_UNEXPECTED", "UNEXPECTED_PREV", "BUGCHECK"]
 BOOT_TYPE_NAMES = {0: "Cold boot", 1: "Hybrid boot (Fast Startup)", 2: "Resume from hibernate"}
+# a hard shutdown with nothing logged around it, named for what happened (until 2026-12-07 these read "Inferred ...")
+SILENT_END = "Unexpected shutdown (no stop events)"
+SILENT_SLEEP = "Power lost during sleep/hibernate"
+SILENT_END_FLAG = "Judged from what is missing: the session ends with no stop events, and the boot logged no 41/6008"
+SILENT_SLEEP_FLAG = ("Judged from what is missing: the machine was asleep and the next event is a fresh boot, "
+                     "with no stop events and no 41/6008")
+RENAMED = {"Inferred: no stop events before boot": SILENT_END, "Power lost during sleep (inferred)": SILENT_SLEEP,
+           "Inferred: log ends with no stop events and no 41/6008 on boot": SILENT_END_FLAG,
+           "Inferred: machine was asleep and next event is a fresh boot, with no stop or 41/6008 events": SILENT_SLEEP_FLAG}
 CAUSE_LABELS = {"likely": "Likely", "possible": "Possibly", "no_evidence": "No drive evidence", "unknown": "Can't tell"}
 EFFECT_LABELS = {"missing": "Drive missing after {on}", "errors": "Errors after {on}", "warnings": "Warnings after {on}",
                  "none": "Healthy after {on}", "unknown": "No data after {on}"}
@@ -873,15 +882,15 @@ class Analyzer:
                 elif integrity_issue:
                     t.update(type="unknown", subtype="Log gap at boundary")
                     score = 0.2
+                # named for what happened; that nothing was logged is in the flag and the low confidence
                 elif sleep_open:
-                    t.update(type="hard", subtype="Power lost during sleep (inferred)")
+                    t.update(type="hard", subtype=SILENT_SLEEP)
                     score = W["silent_end"]
-                    flags.append(_flag("warn", "Inferred: machine was asleep and next event is a fresh boot, "
-                                               "with no stop or 41/6008 events"))
+                    flags.append(_flag("warn", SILENT_SLEEP_FLAG))
                 else:
-                    t.update(type="hard", subtype="Inferred: no stop events before boot")
+                    t.update(type="hard", subtype=SILENT_END)
                     score = W["silent_end"]
-                    flags.append(_flag("warn", "Inferred: log ends with no stop events and no 41/6008 on boot"))
+                    flags.append(_flag("warn", SILENT_END_FLAG))
 
             if integrity_issue and t["type"] != "unknown":
                 score -= W["integrity_penalty"]
@@ -1482,8 +1491,6 @@ class Analyzer:
         hl_set = ("yes", "probably")
         triggers = Counter(t["software"]["trigger"] for t in self.transitions)
         bad_storage = [e for e in self.storage if e.storage["state"] != "info"]
-        # every storage event, normal activity too; problems first if the cap is hit, then back in time order
-        kept = sorted(sorted(self.storage, key=lambda e: e.storage["state"] == "info")[:5000], key=lambda e: e.idx)
         return {
             "lens_version": __version__,
             "generated": iso(datetime.now(timezone.utc)),
@@ -1521,16 +1528,28 @@ class Analyzer:
             "highlight_vendor": self.hl_vendor,
             "items": items,
             "sessions": self.sessions,
+            # every storage and app / update / service event, normal activity too, in time order: no cap
             "storage_events": [{"idx": e.idx, "time": iso(e.time), "provider": e.provider, "eid": e.eid,
                                 "channel": e.channel, "label": e.storage["label"], "state": e.storage["state"],
-                                "level": e.level, **self._dev_fields(e)} for e in kept],
-            # problems first if the cap is hit, then back in time order
-            "software_events": [self._sw_ev(e) for e in sorted(
-                sorted(self.software, key=lambda e: e.software["state"] == "info")[:5000], key=lambda e: e.idx)],
+                                "level": e.level, **self._dev_fields(e)} for e in sorted(self.storage, key=lambda e: e.idx)],
+            "software_events": [self._sw_ev(e) for e in sorted(self.software, key=lambda e: e.idx)],
             "disks": self.disks,
             "integrity": self.integrity_out,
             "settings": self.s,
         }
+
+
+def upgrade(result: dict) -> dict:
+    """A case analysed before the renames shows today's words (the page does the same when it opens one)."""
+    for x in result.get("items", []):
+        x["subtype"] = RENAMED.get(x.get("subtype"), x.get("subtype"))
+        for f in x.get("flags", []):
+            f["text"] = RENAMED.get(f.get("text"), f.get("text"))
+    hb = Counter()
+    for k, v in (result.get("hard_breakdown") or {}).items():
+        hb[RENAMED.get(k, k)] += v
+    result["hard_breakdown"] = dict(hb)
+    return result
 
 
 def analyze(events: List[Event], cfg: dict = None, sources: List[dict] = None, progress=None) -> dict:

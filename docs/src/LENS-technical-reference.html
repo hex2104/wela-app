@@ -126,7 +126,7 @@ svg.dia { width: 100%; height: auto; display: block; margin: 6px 0 10px; font-fa
   <a href="#quality"><span>11</span><div>Data-quality checks<small>Gaps, cleared logs, clock changes</small></div></a>
   <a href="#tour"><span>12</span><div>Tour of the application<small>Every screen, with what to point out</small></div></a>
   <a href="#exports"><span>13</span><div>Exports and command line<small>PDF, HTML, Excel, CSV, JSON, CLI</small></div></a>
-  <a href="#testing"><span>14</span><div>Quality, testing and performance<small>83 tests, robustness, speed</small></div></a>
+  <a href="#testing"><span>14</span><div>Quality, testing and performance<small>85 tests, robustness, speed</small></div></a>
   <a href="#config"><span>15</span><div>Configuration and tuning<small>catalog.py and lens_config.json</small></div></a>
   <a href="#limits"><span>16</span><div>Limitations — and what to say<small>Honest caveats with mitigations</small></div></a>
   <a href="#demo"><span>17</span><div>Demo script and likely questions<small>15-minute run-through, Q&amp;A</small></div></a>
@@ -162,7 +162,7 @@ svg.dia { width: 100%; height: auto; display: block; margin: 6px 0 10px; font-fa
   <div class="tile"><b>0 installs</b><span>Python standard library only; <code>.evtx</code> read with Windows' own <code>wevtutil</code></span></div>
   <div class="tile" style="--c:var(--ok)"><b>100 % local</b><span>UI served on 127.0.0.1 only; no internet; no data leaves the PC</span></div>
   <div class="tile" style="--c:var(--purple)"><b>~1.7 s</b><span>to analyse ~200,000 events (6,400 power cycles) — analysis step, measured on a laptop</span></div>
-  <div class="tile" style="--c:var(--sam)"><b>83 tests</b><span>rule tests, a full demo scenario with known answers, and a random-input robustness test</span></div>
+  <div class="tile" style="--c:var(--sam)"><b>85 tests</b><span>rule tests, a full demo scenario with known answers, and a random-input robustness test</span></div>
   <div class="tile" style="--c:var(--warn)"><b>Every verdict</b><span>lists the events found, the expected events not logged, its reasons and a confidence score</span></div>
   <div class="tile" style="--c:var(--bad)"><b>5 export formats</b><span>PDF and HTML report, Excel (7 sheets), CSV, JSON — of the power cycles chosen</span></div>
 </div>
@@ -249,13 +249,13 @@ Was it even our drive — or another disk, a USB stick, the platform? Or was the
   <thead><tr><th style="width:24%">File</th><th>Responsibility</th><th style="width:9%">Lines</th></tr></thead><tbody>
   <tr><td class="mono">lens/parser.py</td><td>Reads <code>.evtx</code> (wevtutil, then PowerShell, then the optional python-evtx package on non-Windows) and XML exports into one normalised event record: UTC time, log, provider, event ID, record ID, level, data fields, message. From a folder it picks only System, Application and Storport (Operational, Health).</td><td>344</td></tr>
   <tr><td class="mono">lens/catalog.py<br>lens/reference.py</td><td>The knowledge base: every power signal, storage and software event ID, evidence weight, threshold, crash code, vendor rule and shutdown-initiator pattern · what each event ID means, in plain words.</td><td>295<br>446</td></tr>
-  <tr><td class="mono">lens/engine.py</td><td>The analysis pipeline (chapter 5): from timeline to verdicts, confidence, drive identity, software trigger and the app / update lists.</td><td>1,540</td></tr>
+  <tr><td class="mono">lens/engine.py</td><td>The analysis pipeline (chapter 5): from timeline to verdicts, confidence, drive identity, software trigger and the app / update lists.</td><td>1,566</td></tr>
   <tr><td class="mono">lens/report.py<br>lens/pdf.py</td><td>The report as HTML or PDF (printed by Edge or Chrome on the PC), Excel as Office Open XML (no library), CSV, JSON — of the power cycles chosen.</td><td>652<br>70</td></tr>
-  <tr><td class="mono">lens/server.py</td><td>Local HTTP server and JSON API, with analysis progress; native file / folder picker.</td><td>335</td></tr>
+  <tr><td class="mono">lens/server.py</td><td>Local HTTP server and JSON API, with analysis progress; native file / folder picker.</td><td>336</td></tr>
   <tr><td class="mono">lens/store.py</td><td>Saves each case under <code>./cases/&lt;id&gt;</code>: result JSON and a summary, events in compressed blocks with an index; an open case decodes only the blocks it needs.</td><td>430</td></tr>
   <tr><td class="mono">lens/demo.py</td><td>Synthetic demo logs covering every tricky scenario, with the expected answers the tests check.</td><td>389</td></tr>
-  <tr><td class="mono">web/ (app.js, app.css, index.html)</td><td>The UI — vanilla JavaScript and CSS, no frameworks or CDN, works offline; light and dark themes.</td><td>2,138</td></tr>
-  <tr><td class="mono">tests/test_engine.py</td><td>83 automated tests (chapter 14).</td><td>1,071</td></tr>
+  <tr><td class="mono">web/ (app.js, app.css, auth.js, index.html)</td><td>The UI — vanilla JavaScript and CSS, no frameworks or CDN, works offline; light and dark themes; the demo sign-in.</td><td>2,340</td></tr>
+  <tr><td class="mono">tests/test_engine.py</td><td>85 automated tests (chapter 14).</td><td>1,094</td></tr>
 </tbody></table>
 
 <h2>Technology choices — and why</h2>
@@ -355,7 +355,7 @@ Was it even our drive — or another disk, a USB stick, the platform? Or was the
   <tr><td>Kernel-Boot 27 with BootType = 1 on the next boot</td><td>The shutdown was <b>Fast Startup</b> (kernel hibernated)</td></tr>
   <tr><td>Kernel-Power 41 and/or EventLog 6008 after the boot (+ 1001)</td><td><span class="chip c-bad">Hard shutdown</span> — subtype from the 41 fields below</td></tr>
   <tr><td>Stop started (1074) but then 41</td><td>Shutdown <b>hung</b> and did not complete</td></tr>
-  <tr><td>No stop events, no 41 / 6008</td><td><b>Inferred</b> hard shutdown — low confidence, flagged for review</td></tr>
+  <tr><td>No stop events, no 41 / 6008</td><td>Hard: <b>Unexpected shutdown</b> — low confidence, flagged for review</td></tr>
   <tr><td>Record gap at the boundary, or the log starts at this boot</td><td><span class="chip c-nd">Undetermined</span> — not guessed</td></tr>
 </tbody></table>
 <div class="grid2">
@@ -414,7 +414,7 @@ Was it even our drive — or another disk, a USB stick, the platform? Or was the
   <tr><td>T2</td><td>Normal shutdown</td><td>1074 0.35 + 13 0.30 + 6006 0.30 + 109 0.20 + 7002 0.05 = 1.20, capped at 1.0; + 0.10 for the stated type → capped again</td><td><b>100 %</b></td></tr>
   <tr><td>T13</td><td>Restart, no 1074</td><td>13 0.30 + 6006 0.30 + 109 0.20 + 7002 0.05 = 0.85; restart inferred from a 1-min gap (info flag)</td><td><b>85 %</b></td></tr>
   <tr><td>T5</td><td>Hard shutdown, power loss</td><td>41 0.50 + 6008 0.40 + no stop signal 0.30 = 1.20 → capped</td><td><b>100 %</b></td></tr>
-  <tr><td>T10</td><td>Session just ends, nothing logged</td><td>no stop signal 0.30 only — "Inferred" + warning</td><td><b>30 %</b> · review</td></tr>
+  <tr><td>T10</td><td>Session just ends, nothing logged</td><td>no stop signal 0.30 only — unexpected shutdown + warning</td><td><b>30 %</b> · review</td></tr>
   <tr><td>T11</td><td>37 System records missing at the boundary</td><td>Undetermined, fixed 0.20 — the stop events may be in the gap</td><td><b>20 %</b> · review</td></tr>
 </tbody></table>
 <p><b>Sleep episodes</b> score by how many of the three sleep signals (42 / 107 / Power-Troubleshooter 1, or 27 for hibernate) were found:
@@ -670,11 +670,11 @@ Was it even our drive — or another disk, a USB stick, the platform? Or was the
     <div class="callout"><b>Point out in the demo:</b> retries, Storport warnings and two resets (32 s and 17 s before power-off). The Storport warnings are <i>named in the event</i>, the retries are mapped through <i>Disk 0</i>, and the resets — which name no drive — show as <span class="chip c-samp">Samsung?</span>: the app is honest about which links are certain.</div>
   </div>
 </div>
-<figure class="pb"><img src="img/s_drive.jpg"><figcaption><b>Drive tab.</b> Disk cards from the inventory (Samsung outlined in teal, other vendors labelled), a per-drive summary (named or mapped / probably / other drive / not identified), drive and <i>Show</i> filters (all activity, warnings &amp; errors, normal activity, or one state), and every storage event with the drive and how it was identified — normal activity in grey, the tab's count is the warnings and errors. <b>Near</b> shows the time since the power cycle before and to the one after (click either to open it); search by event ID or text.</figcaption></figure>
+<figure class="pb"><img src="img/s_drive.jpg"><figcaption><b>Drive tab.</b> Disk cards from the inventory (Samsung outlined in teal, other vendors labelled), a per-drive summary (named or mapped / probably / other drive / not identified), drive and <i>Show</i> filters (all activity, warnings &amp; errors, normal activity, or one state), and every storage event, latest first, with the drive and how it was identified — normal activity in grey, the tab's count is the warnings and errors. <b>Near</b> shows the time since the power cycle before and to the one after (click either to open it); search by event ID or text.</figcaption></figure>
 <figure><img src="img/s_software.jpg"><figcaption><b>Apps &amp; updates tab.</b> Every crash, hang, Windows Update, installer and service event, latest first, filterable by kind and searchable by event ID, with the app / update / service named; <b>Near</b> gives the time since the power cycle before and to the one after.</figcaption></figure>
 <figure><img src="img/s_timeline.jpg"><figcaption><b>Timeline.</b> Zoom and pan across the log period: powered-on sessions, transitions, sleeps, a <b>Samsung drive</b> lane, other storage events, the <b>Apps &amp; updates</b> lane, and log coverage per channel; record gaps shaded. <b>The line</b> — drag it, click anywhere, or step with ← → (Shift: a power cycle at a time) — lists below it every <b>System</b>, <b>Application</b> and <b>Storport</b> event within ± 5 s (1–60 s to choose), each with its offset from the line and its log time to the millisecond. <b>Range</b> (or Shift-drag on the timeline) gives a start and an end line to drag; the three logs list every event between them, 200 more as a list is scrolled, a heading for each day; ← → move it by its own length. <b>Expand</b> shows the three logs over most of the window (Esc closes). Here a range covers T5: I/O retries, NVMe resets, Storport warnings, then the boot. Each row says what the event says — its message, as on Event Viewer's <i>General</i> tab — and a click opens the whole message above its fields. Thin green ticks on the drive lanes are the drive's normal activity; a power-cycle marker opens its details. With hundreds of marks in view (thousands of power cycles, zoomed out), each lane shows its most important mark per slot; the tooltip says how many more.</figcaption></figure>
 <figure><img src="img/s_refs.jpg" style="max-height:46mm;object-fit:cover;object-position:top"><figcaption><b>References.</b> What each event ID means, by log: the case's IDs, then the other known IDs folded into one row; a search by ID or words looks through both. A row adds what it is <i>used for</i>, how often it was logged (first / last open the timeline), Windows' message and, for Storport miniport events, <i>what the driver said</i>. <b>Any ID in the app</b> shows this when clicked.</figcaption></figure>
-<p class="small">Also: <b>Data quality</b> tab (chapter 11), a case list in the sidebar (cases are saved locally), time-zone selector, dark mode, and analysis settings on the home screen (drive window, software trigger window, restart gap, review threshold, quiet-gap length). While it analyzes: each step, the log being read and <b>Cancel</b>.</p>
+<p class="small">Also: a <b>sign-in page</b> (a demo for now: any <b>@samsung.com</b> email; Sign out under the initials, top right), <b>Data quality</b> tab (chapter 11), a case list in the sidebar (cases are saved locally), time-zone selector, dark mode, and analysis settings on the home screen (drive window, software trigger window, restart gap, review threshold, quiet-gap length). While it analyzes: each step, the log being read and <b>Cancel</b>.</p>
 
 <!-- ============================================================ 13 EXPORTS -->
 <h1 id="exports"><span class="n">13</span>Exports and command line</h1>
@@ -723,11 +723,11 @@ python -m unittest discover -s tests -v</pre>
 
 <!-- ============================================================ 14 TESTING -->
 <h1 id="testing"><span class="n">14</span>Quality, testing and performance</h1>
-<div class="lead">83 automated tests pin down every rule; a demo case with known answers checks the whole pipeline; a random-input test checks it never crashes.</div>
+<div class="lead">85 automated tests pin down every rule; a demo case with known answers checks the whole pipeline; a random-input test checks it never crashes.</div>
 <table class="t">
   <thead><tr><th style="width:24%">Test group</th><th style="width:9%">Tests</th><th>What it proves</th></tr></thead><tbody>
   <tr><td class="k">Demo scenario</td><td>16</td><td>All 4 demo logs parse; all 16 power cycles and 5 sleeps get the expected verdict; drive cause/effect, Samsung attribution, software triggers, the app / update lists from one power cycle to the next, data-quality findings and all four exports are as expected; exports leave the user's account name out; chosen power cycles and parts; PDF.</td></tr>
-  <tr><td class="k">Power-cycle rules</td><td>13</td><td>Clean shutdown with 6006 missing, restart inferred from gap, Fast Startup, every 41 subtype, hang during shutdown, silent end with low confidence, sleep rebuilt from Power-Troubleshooter 1 only, drive verdicts, XML parsing.</td></tr>
+  <tr><td class="k">Power-cycle rules</td><td>18</td><td>Clean shutdown with 6006 missing, restart inferred from gap, Fast Startup, every 41 subtype, hang during shutdown, silent end with low confidence, sleep rebuilt from Power-Troubleshooter 1 only, drive verdicts, XML parsing.</td></tr>
   <tr><td class="k">Which drive</td><td>10</td><td>Storport naming, Samsung part number without the name, other vendors, disk-number mapping, <b>disk numbers that swap between boots</b>, "only drive" inference, no-inventory rule, WHEA never guessed, serial formats merged, configurable vendor.</td></tr>
   <tr><td class="k">Software trigger</td><td>17</td><td>Reason-code decoding, user / Windows Update / "Update and restart" / vendor tools / installer, service-recovery restart, no-1074 cases, system-process crash, hang as symptom, update still installing, shutdown requested but hung, battery note, named and unnamed event fields; lists keep the nearest events and sum up older problems; the verdict stops at the power cycle before; whose account asked, in several Windows languages.</td></tr>
   <tr><td class="k">Folder selection</td><td>2</td><td>Only System, Application and Storport (Operational, Health) are read from a folder — by winevt\Logs and by exported file names; other logs are skipped and counted; a file given by itself is always read; the demo folder skips its Partition log.</td></tr>
@@ -738,7 +738,7 @@ python -m unittest discover -s tests -v</pre>
 <table class="t compact">
   <thead><tr><th style="width:7%">ID</th><th>Scenario</th><th style="width:7%">ID</th><th>Scenario</th></tr></thead><tbody>
   <tr><td>T1</td><td>Log starts at a boot → undetermined</td><td>T9</td><td>Power lost while asleep</td></tr>
-  <tr><td>T2</td><td>Normal shutdown by the user</td><td>T10</td><td>Session just ends → inferred, 30 %</td></tr>
+  <tr><td>T2</td><td>Normal shutdown by the user</td><td>T10</td><td>Session just ends → unexpected shutdown, 30 %</td></tr>
   <tr><td>T3</td><td>Windows Update restart</td><td>T11</td><td>37 records missing → undetermined</td></tr>
   <tr><td>T4</td><td>Fast Startup shutdown</td><td>T12/T14</td><td>Normal shutdowns</td></tr>
   <tr><td>T5</td><td>Power loss after Samsung drive resets</td><td>T13</td><td>Restart without 1074 — installer restarted the PC</td></tr>
@@ -823,13 +823,13 @@ python -m unittest discover -s tests -v</pre>
   <tr><td class="k">One PC per case</td><td>No cross-claim view yet (roadmap: trends by model / firmware).</td></tr>
   <tr><td class="k">Windows event logs only</td><td>No minidumps, drive telemetry or SMART import yet (roadmap).</td></tr>
   <tr><td class="k">Folder logs are picked by file name</td><td>A log exported under an unrelated name (e.g. <code>logs1.evtx</code>) is skipped when it sits in a folder — add it as a file. The number of skipped logs is shown after every analysis.</td></tr>
-  <tr><td class="k">Display caps</td><td>Each drive window lists up to 300 events. Each app / update list shows the 100 nearest the power cycle and loads the rest of the stretch on request, up to 5,000. Case-wide lists hold up to 5,000 (problems kept first). Counts always cover everything.</td></tr>
+  <tr><td class="k">Display caps</td><td>Each drive window lists up to 300 events. Each app / update list shows the 100 nearest the power cycle and loads the rest of the stretch on request, up to 5,000. Case-wide lists keep up to 5,000: problems, then the latest. Counts cover all.</td></tr>
 </tbody></table>
 
 <!-- ============================================================ 17 DEMO -->
 <h1 id="demo" class="pg"><span class="n">17</span>Demo script and likely questions</h1>
 <div class="lead">About 15 minutes: problem → one click → four questions answered with evidence → exports → what's next.</div>
-<div class="callout"><b>Before the meeting.</b> Check out <code>main</code> · run <code>python run_lens.py</code> · set Time to <b>IST</b> · click <b>Try demo data</b> once to warm up ·
+<div class="callout"><b>Before the meeting.</b> Check out <code>main</code> · run <code>python run_lens.py</code> · sign in with any <b>@samsung.com</b> email · set Time to <b>IST</b> · click <b>Try demo data</b> once to warm up ·
   have a real (closed) claim's logs ready as a backup · keep this document open on chapter 16.</div>
 <div class="step"><div class="tm">0:00<br>1 min</div><div><b>The problem.</b> "When an SSD comes back after crashes or sudden shutdowns, we need to know what happened to the PC, whether our drive was involved, and whether something else — Windows Update, an app, the user — triggered it. That evidence is in the Windows logs, but reading them by hand takes hours."</div></div>
 <div class="step"><div class="tm">1:00<br>1 min</div><div><b>One click.</b> Home → <i>Try demo data</i>. <b class="say">Say:</b> "Four logs, 509 events, analysed in under a second, on this PC — nothing installed, nothing sent anywhere."</div></div>
@@ -845,7 +845,7 @@ python -m unittest discover -s tests -v</pre>
 <h2>Likely questions</h2>
 <table class="t">
   <thead><tr><th style="width:31%">Question</th><th>Answer</th></tr></thead><tbody>
-  <tr><td class="k">How accurate is it?</td><td>The rules use standard Windows event IDs and are pinned by 83 tests. Accuracy on real claims will be measured next on 20–30 closed claims with known outcomes. Meanwhile, confidence scores and "needs review" flags show where it is unsure.</td></tr>
+  <tr><td class="k">How accurate is it?</td><td>The rules use standard Windows event IDs and are pinned by 85 tests. Accuracy on real claims will be measured next on 20–30 closed claims with known outcomes. Meanwhile, confidence scores and "needs review" flags show where it is unsure.</td></tr>
   <tr><td class="k">Can it prove the drive is fine?</td><td>No — and it says so. The logs are stored on the drive itself; a sudden freeze can lose the last events. It points to SMART and drive-side logs for that.</td></tr>
   <tr><td class="k">How does it know it's our drive?</td><td>Storport events usually name the drive; disk events are mapped through the boot's disk inventory; anything else is "probably" (only one drive) or "not identified". The basis is shown on every event.</td></tr>
   <tr><td class="k">What if the PC has two drives or a USB stick?</td><td>Disk numbers are mapped per boot; unnamed events are not guessed when there are two drives (demo S3).</td></tr>
@@ -854,7 +854,7 @@ python -m unittest discover -s tests -v</pre>
   <tr><td class="k">Which logs do we need from the customer?</td><td>System (required); Application and Storport (strongly recommended) — or simply a copy of the whole <code>winevt\Logs</code> folder: LENS reads only those from a folder. Partition (optional) as a file of its own. One <code>wevtutil</code> command each — a collection script is on the roadmap.</td></tr>
   <tr><td class="k">Why not let AI decide?</td><td>Claim decisions must be reproducible and auditable. Rules give the same answer every time with the evidence. AI is best used on top: summarising, answering questions, triaging, spotting patterns.</td></tr>
   <tr><td class="k">Can the rules be changed?</td><td>Yes — all in <code>catalog.py</code>, or a JSON override file; no engine changes.</td></tr>
-  <tr><td class="k">What does it take to run?</td><td>Python 3.9+ on Windows; no packages. ~4,900 lines of code, standard library only.</td></tr>
+  <tr><td class="k">What does it take to run?</td><td>Python 3.9+ on Windows; no packages. ~8,200 lines of code, standard library only.</td></tr>
 </tbody></table>
 
 <!-- ============================================================ 18 ROADMAP -->
@@ -872,6 +872,7 @@ python -m unittest discover -s tests -v</pre>
   <tr><td class="k">Crash-dump summary</td><td>Read minidump bugcheck parameters and the faulting driver next to the crash verdict</td><td>M</td></tr>
   <tr><td class="k">Drive-tool and OEM logs</td><td>Firmware-update history and tool events (e.g. Samsung Magician, OEM updaters) on the timeline</td><td>M</td></tr>
   <tr><td colspan="3" style="background:var(--accent-soft);font-weight:700;color:var(--accent)">Later — scale</td></tr>
+  <tr><td class="k">Company sign-in</td><td>Replace the demo sign-in with Samsung single sign-on and per-team access</td><td>M</td></tr>
   <tr><td class="k">Batch mode</td><td>Analyse a folder of claims at once; one summary row per claim</td><td>S</td></tr>
   <tr><td class="k">Claims dashboard</td><td>Trends by drive model, firmware, OEM platform and Windows build (e.g. reset storms after a firmware release)</td><td>L</td></tr>
   <tr><td class="k">Claim-system integration</td><td>Attach LENS results to the claim record automatically through an API</td><td>M</td></tr>
@@ -1045,7 +1046,7 @@ python run_lens.py                                    <span class="c"># UI at ht
 python -m lens serve --port 8765 --no-browser
 python -m lens analyze &lt;folder or files&gt; --out report.html --tz 330
 python -m lens demo demo_logs
-python -m unittest discover -s tests -v              <span class="c"># 83 tests</span></pre>
+python -m unittest discover -s tests -v              <span class="c"># 85 tests</span></pre>
 <h2>Collect logs on the customer PC (administrator command prompt)</h2>
 <pre class="code">wevtutil epl System System.evtx
 wevtutil epl Application Application.evtx
@@ -1069,11 +1070,11 @@ web/                   UI (vanilla HTML/CSS/JS, works offline)
 tests/                 unittest suite (demo scenario, rule tests, robustness test)
 docs/                  team walkthrough (.pptx / .pdf), this reference and its source (src/)</pre>
 <h2>This release (main)</h2>
-<h3>Update of 3 December 2026</h3>
+<h3>Update of 7 December 2026</h3>
 <ul>
-  <li><b>PDF export</b>, of the power cycles and parts chosen; <b>bigger view of the timeline's logs</b>; Recent cases at once; one demo case; tidier References; 7 new tests (83 total).</li>
+  <li><b>Sign-in</b> with a Samsung email (a demo); <b>Unexpected shutdown</b>, not "Inferred"; Drive latest first; 2 new tests (85 total).</li>
 </ul>
 <h3>Earlier releases</h3>
-<p class="small"><b>27 November 2026:</b> <b>Power cycles sort</b> (latest, earliest, longest off); <b>shutdowns and restarts say who asked</b> (1074) and why; <b>a progress view</b> with Cancel; 4 new tests (76 total). <b>26 November 2026:</b> <b>A softer look</b> (Soft indigo, a new icon, the report to match); <b>Power cycles in 6 columns</b>, filters on one row; <b>a shorter Overview</b>; <b>what each event ID means</b> — click any ID, or the References tab; <b>faster, leaner</b>: analysis 3× faster on 200,000 events, an open case 7 MB not 727 MB; <b>the timeline line and a range</b> list the three logs at a moment or between two lines; <b>what each event says</b> (Event Viewer's <i>General</i> text) is read and searched; the drive's normal activity is kept; NTFS 98 "healthy" is no longer an error; Apps &amp; updates latest first; big cases stay quick; <b>whose account</b> asked for a shutdown, left out of exports; 20 new tests (72 total). <b>2 November 2026:</b> <b>The trigger verdict stops at the power cycle before</b> — power cycles minutes apart no longer share crashes; no stray scroll bar next to the tabs on Windows; 1 new test (52 total). <b>1 November 2026:</b> <b>App / update lists run cycle to cycle</b> — 100 nearest first, the rest on request, "Earlier, since …" in the reasons; <b>search by event ID</b> everywhere, a clickable <b>Near</b> column; folders read only System, Application and Storport; the SMART check tab removed; 4 new tests (51 total). <b>October 2026:</b> <b>Which drive</b> — storage events tied to a drive, Samsung highlighted everywhere; <b>what triggered it</b> — 1074 decoding, updates, installers, OEM / IT tools, crashes and hangs, with confidence and the symptom-vs-cause check; the Apps &amp; updates tab and Excel software sheets; 27 new tests (47 total), a 16-power-cycle demo case.</p>
+<p class="small"><b>3 December 2026:</b> <b>PDF export</b> of the power cycles and parts chosen; <b>bigger view of the timeline's logs</b>; Recent cases at once; one demo case; tidier References; 7 new tests (83 total). <b>27 November 2026:</b> <b>Power cycles sort</b> (latest, earliest, longest off); <b>shutdowns and restarts say who asked</b> (1074) and why; <b>a progress view</b> with Cancel; 4 new tests (76 total). <b>26 November 2026:</b> <b>A softer look</b> (Soft indigo, a new icon, the report to match); <b>Power cycles in 6 columns</b>, filters on one row; <b>a shorter Overview</b>; <b>what each event ID means</b> — click any ID, or the References tab; <b>faster, leaner</b>: analysis 3× faster on 200,000 events, an open case 7 MB not 727 MB; <b>the timeline line and a range</b> list the three logs at a moment or between two lines; <b>what each event says</b> (Event Viewer's <i>General</i> text) is read and searched; the drive's normal activity is kept; NTFS 98 "healthy" is no longer an error; Apps &amp; updates latest first; big cases stay quick; <b>whose account</b> asked for a shutdown, left out of exports; 20 new tests (72 total). <b>2 November 2026:</b> <b>The trigger verdict stops at the power cycle before</b> — power cycles minutes apart no longer share crashes; no stray scroll bar next to the tabs on Windows; 1 new test (52 total). <b>1 November 2026:</b> <b>App / update lists run cycle to cycle</b> — 100 nearest first, the rest on request, "Earlier, since …" in the reasons; <b>search by event ID</b> everywhere, a clickable <b>Near</b> column; folders read only System, Application and Storport; the SMART check tab removed; 4 new tests (51 total). <b>October 2026:</b> <b>Which drive</b> — storage events tied to a drive, Samsung highlighted everywhere; <b>what triggered it</b> — 1074 decoding, updates, installers, OEM / IT tools, crashes and hangs, with confidence and the symptom-vs-cause check; the Apps &amp; updates tab and Excel software sheets; 27 new tests (47 total), a 16-power-cycle demo case.</p>
 </body>
 </html>

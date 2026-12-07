@@ -17,7 +17,9 @@ Needs Python 3.9+ (python.org installer, "Add to PATH").
 python run_lens.py
 ```
 
-Your browser opens at `http://127.0.0.1:8765`. Paste a folder or `.evtx` paths (or use **Browse**), then click **Analyze**.
+Your browser opens at `http://127.0.0.1:8765` on a sign-in page: sign in with any `@samsung.com` email, or create an account
+(a name and a password with 8+ characters, upper and lower case, a number and a symbol). It is a demo of how access will
+work: nothing is checked against a server, and only the name and email are kept, in the browser. Then paste a folder or `.evtx` paths (or use **Browse**), then click **Analyze**.
 From a folder (e.g. a copy of `C:\Windows\System32\winevt\Logs`) LENS reads only **System**, **Application** and
 **Storport** (Operational and Health) and skips every other log; a file you add by itself is always read.
 Click **Try demo data** to see a synthetic case with every tricky scenario.
@@ -59,7 +61,7 @@ Partition and Setup are not read from a folder: add them as files of their own.
 | Kernel-Boot 27 BootType=1 on next boot | Shutdown was **Fast Startup** (kernel hibernated) |
 | 41 and/or 6008 after the boot (+1001) | **Hard shutdown**. Event 41 fields give the cause: `BugcheckCode`≠0 → crash, `PowerButtonTimestamp`≠0 → long-press, `SleepInProgress`≠0 → power lost while asleep, otherwise power loss / hang |
 | Stop started (1074) but then 41 | Shutdown **hung** and did not complete |
-| No stop events, no 41/6008 | **Inferred** hard shutdown, low confidence, flagged |
+| No stop events, no 41/6008 | Hard shutdown: **Unexpected shutdown**, low confidence, flagged |
 | Record gap at the boundary / log starts at the boot | **Undetermined** — not guessed |
 
 4. **Sleep** inside a session: 42 → 107 → Power-Troubleshooter 1. Any one of them is enough to rebuild the episode,
