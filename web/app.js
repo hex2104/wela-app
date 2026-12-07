@@ -733,7 +733,7 @@ function openDetail(id) {
   const loadAll = async (i) => {   // the whole stretch, not just the events nearest the power cycle
     const o = wins[i], w = o.w;
     if (!o.sw || w.loaded || w.events.length >= w.total) return;
-    const evs = await api(`/api/cases/${encodeURIComponent(cid)}/events?tag=software&limit=5000${o.before ? "&last=1" : ""}&from=${encodeURIComponent(w.from)}&to=${encodeURIComponent(w.to)}`);
+    const evs = await api(`/api/cases/${encodeURIComponent(cid)}/events?tag=software&limit=0${o.before ? "&last=1" : ""}&from=${encodeURIComponent(w.from)}&to=${encodeURIComponent(w.to)}`);
     const a = tsOf(w.anchor);
     w.events = evs.map((e) => ({ ...e, offset_s: Math.round((tsOf(e.time) - a) * 10) / 10 }));
     w.loaded = true;

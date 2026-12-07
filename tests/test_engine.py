@@ -284,6 +284,13 @@ class Rules(unittest.TestCase):
         self.assertIn("Opcode=42 (WRITE(10))", pre["events"][0]["fields"])
         self.assertEqual((t["drive"]["cause"], t["drive"]["cause_label"]), ("no_evidence", "No drive evidence"))
 
+    def test_drive_window_lists_every_event(self):
+        """No cap on a power cycle's drive lists (they once stopped at 300)."""
+        t = transitions(run(hard_cycle([storport(f"2026-01-01T09:59:{s:02d}Z", eid=505, level=4) for s in range(10, 59)
+                                         for _ in range(8)])))[1]
+        pre = t["drive"]["before"]
+        self.assertEqual((pre["total"], len(pre["events"])), (392, 392))
+
     def test_drive_and_app_lists_keep_every_event(self):
         """No cap: the Drive and Apps & updates tabs list all of them (a case once kept at most 5,000 of each)."""
         t0 = datetime(2026, 1, 1, 8, 10, tzinfo=timezone.utc)
@@ -689,6 +696,8 @@ class TimelineLogs(unittest.TestCase):
         self.assertEqual(got[0]["label"], a.software["label"])             # short: the tag, without the data
         last = store.find_events("tl", None, None, "software", limit=3, last=True)
         self.assertEqual([e["idx"] for e in last], [e.idx for e in sw[-3:]])
+        for end in (False, True):   # limit 0: all of them, as the panel's "Show earlier / later events" asks
+            self.assertEqual(len(store.find_events("tl", None, None, "software", limit=0, last=end)), len(sw))
         self.assertTrue(all("demo.exe" in json.dumps(e) for e in store.find_events("tl", text="DEMO.EXE")))
 
     def test_event_ids_count_each_id_once(self):

@@ -311,7 +311,7 @@ def events_around(case_id: str, i: int, n: int) -> List[dict]:
 def find_events(case_id: str, start: str = None, end: str = None, tag: str = None, text: str = "",
                 limit: int = 500, last: bool = False) -> List[dict]:
     """Events from start to end (ISO times), only those with this tag (software / storage: then short, without their
-    data), or whose text has these words; the first `limit` of them, or the last ones."""
+    data), or whose text has these words; the first `limit` of them, or the last ones (limit 0: all of them)."""
     text = (text or "").lower()
     with _lock:
         c, days = _case(case_id), {}
@@ -325,9 +325,9 @@ def find_events(case_id: str, start: str = None, end: str = None, tag: str = Non
                 if text and text not in f"{e['provider']} {e['eid']} {e['channel']} {e.get('msg', '')} {json.dumps(e.get('data', {}))}".lower():
                     continue
                 out.append({**{k: e[k] for k in ("idx", "time", "provider", "eid", "channel")}, **e[tag]} if tag else e)
-                if not last and len(out) >= limit:
+                if limit and not last and len(out) >= limit:
                     return out
-        return out[max(0, len(out) - limit):]
+        return out[max(0, len(out) - limit):] if limit else out
 
 
 def _row(e: dict) -> dict:

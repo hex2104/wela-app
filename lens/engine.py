@@ -962,7 +962,7 @@ class Analyzer:
                 "events": [{"idx": e.idx, "time": iso(e.time), "offset_s": round(e.ts - anchor, 1),
                             "provider": e.provider, "eid": e.eid, "channel": e.channel,
                             "label": e.storage["label"], "state": e.storage["state"], "level": e.level,
-                            "fields": _fields(e.data), **self._dev_fields(e)} for e in evs[:300]]}
+                            "fields": _fields(e.data), **self._dev_fields(e)} for e in evs]}   # every one: no cap
 
     @staticmethod
     def _dev_fields(e: Event) -> dict:
