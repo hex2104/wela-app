@@ -252,8 +252,20 @@ class Rules(unittest.TestCase):
             boot("2026-01-01T10:30:00Z")
         t = transitions(run(e))[1]
         self.assertEqual(t["type"], "hard")
+        self.assertEqual(t["subtype"], "Unexpected shutdown (no stop events)")   # named for what happened, not "Inferred"
         self.assertLess(t["confidence"], 0.6)
         self.assertTrue(t["needs_review"])
+
+    def test_older_case_reads_with_todays_words(self):
+        old = {"items": [{"type": "hard", "subtype": "Inferred: no stop events before boot",
+                          "flags": [{"severity": "warn", "text": "Inferred: log ends with no stop events and no 41/6008 on boot"}]},
+                         {"type": "hard", "subtype": "Power lost during sleep (inferred)", "flags": []}],
+               "hard_breakdown": {"Inferred: no stop events before boot": 1, "Power lost during sleep (inferred)": 1,
+                                  "Power lost during sleep/hibernate": 2}}
+        r = engine.upgrade(old)
+        self.assertEqual([x["subtype"] for x in r["items"]], [engine.SILENT_END, engine.SILENT_SLEEP])
+        self.assertEqual(r["items"][0]["flags"][0]["text"], engine.SILENT_END_FLAG)
+        self.assertEqual(r["hard_breakdown"], {engine.SILENT_END: 1, engine.SILENT_SLEEP: 3})
 
     def test_sleep_rebuilt_from_pt1_only(self):
         e = boot("2026-01-01T08:00:00Z") + [ev("2026-01-01T13:00:12Z", "Microsoft-Windows-Power-Troubleshooter", 1,
@@ -271,6 +283,25 @@ class Rules(unittest.TestCase):
         self.assertEqual(pre["events"][0]["offset_s"], -30.0)
         self.assertIn("Opcode=42 (WRITE(10))", pre["events"][0]["fields"])
         self.assertEqual((t["drive"]["cause"], t["drive"]["cause_label"]), ("no_evidence", "No drive evidence"))
+
+    def test_drive_window_lists_every_event(self):
+        """No cap on a power cycle's drive lists (they once stopped at 300)."""
+        t = transitions(run(hard_cycle([storport(f"2026-01-01T09:59:{s:02d}Z", eid=505, level=4) for s in range(10, 59)
+                                         for _ in range(8)])))[1]
+        pre = t["drive"]["before"]
+        self.assertEqual((pre["total"], len(pre["events"])), (392, 392))
+
+    def test_drive_and_app_lists_keep_every_event(self):
+        """No cap: the Drive and Apps & updates tabs list all of them (a case once kept at most 5,000 of each)."""
+        t0 = datetime(2026, 1, 1, 8, 10, tzinfo=timezone.utc)
+        at = lambda i: (t0 + timedelta(seconds=i)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        n = 5100   # 08:10 to 09:35, before the power-off at 10:00
+        r = run(hard_cycle([storport(at(i), eid=505, level=4) for i in range(n)] + [storport(at(i)) for i in range(0, n, 51)]
+                           + [app(at(i), "Application Error", 1000, AppName="demo.exe") for i in range(n)]))
+        self.assertEqual(len(r["storage_events"]), n + 100)
+        self.assertEqual(sum(e["state"] != "info" for e in r["storage_events"]), 100)
+        self.assertEqual(sum(e["eid"] == 1000 for e in r["software_events"]), n)
+        self.assertEqual([e["idx"] for e in r["storage_events"]], sorted(e["idx"] for e in r["storage_events"]))
 
     def test_drive_reset_before_hard_shutdown_is_likely_cause(self):
         t = transitions(run(hard_cycle([ev("2026-01-01T09:59:40Z", "stornvme", 129, level=3)])))[1]
@@ -665,6 +696,8 @@ class TimelineLogs(unittest.TestCase):
         self.assertEqual(got[0]["label"], a.software["label"])             # short: the tag, without the data
         last = store.find_events("tl", None, None, "software", limit=3, last=True)
         self.assertEqual([e["idx"] for e in last], [e.idx for e in sw[-3:]])
+        for end in (False, True):   # limit 0: all of them, as the panel's "Show earlier / later events" asks
+            self.assertEqual(len(store.find_events("tl", None, None, "software", limit=0, last=end)), len(sw))
         self.assertTrue(all("demo.exe" in json.dumps(e) for e in store.find_events("tl", text="DEMO.EXE")))
 
     def test_event_ids_count_each_id_once(self):

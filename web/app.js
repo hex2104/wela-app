@@ -197,23 +197,24 @@ async function loadCases() {
     <div class="case-item ${S.c && S.c.id === c.id ? "active" : ""}" data-id="${esc(c.id)}">
       <div class="t">${esc(c.name)}</div>
       <div class="m"><span>${esc(fmt(c.generated, false))}</span>
-        <span class="dotc"><i style="background:var(--bad)"></i>${c.counts?.hard ?? 0}</span>
-        <span class="dotc"><i style="background:var(--warn)"></i>${c.counts?.needs_review ?? 0}</span></div>
+        <span class="dotc" title="Hard shutdowns"><i style="background:var(--bad)"></i>${c.counts?.hard ?? 0}</span>
+        <span class="dotc" title="Need review"><i style="background:var(--warn)"></i>${c.counts?.needs_review ?? 0}</span></div>
     </div>`).join("");
   $$(".case-item", el).forEach((n) => n.addEventListener("click", () => openCase(n.dataset.id)));
 }
 
 /* ------------------------------------------------------------------ home */
 function renderHome() {
-  S.c = null; closeDrawer(); loadCases(); $("#main").classList.replace("pulsebg", "homebg") || $("#main").classList.add("homebg");
+  S.c = null; closeDrawer(); loadCases(); document.title = "LENS"; $("#main").classList.replace("pulsebg", "homebg") || $("#main").classList.add("homebg");
   const st = S.settings || {};
   $("#main").innerHTML = `
   <div class="home">
     <div class="card hero">
+      ${Auth.user() ? `<div class="hello">Welcome, ${esc(firstName(Auth.user()))}</div>` : ""}
       <h1>Analyze Windows event logs</h1>
-      <p>Point LENS at a claim's log folder or <b>.evtx</b> files. From a folder it reads only <b>System</b>, <b>Application</b>
-         and <b>Storport</b> (Operational, Health). It rebuilds every power cycle, checks what the drive was doing around each one,
-         and flags anything uncertain.</p>
+      <p>Point LENS at a claim's log folder or <b>.evtx</b> files: it rebuilds every power cycle and shows what the drive
+         and the apps were doing around each one.
+         <span class="hint" title="From a folder LENS reads only System, Application and Storport (Operational, Health); a file you add by itself is always read.">Which logs?</span></p>
       <div class="dropzone">
         <textarea id="paths" spellcheck="false" autocomplete="off" placeholder="One file or folder per line, e.g.&#10;D:\\Claims\\DELL-12345\\Logs&#10;D:\\Claims\\DELL-12345\\System.evtx"></textarea>
       </div>
@@ -238,10 +239,10 @@ function renderHome() {
       </details>
     </div>
     <div class="steps">
-      ${[["Merge", "All logs become one timeline in UTC, with coverage and gap checks per log."],
-         ["Classify", "Each boot closes a session: clean stop, hard shutdown or undetermined — from redundant evidence."],
-         ["Correlate", "Storport, disk, NVMe and PCIe events around every power cycle, tied to the drive they belong to — and the app crashes, updates and installs that led up to it."],
-         ["Review", "Confidence per verdict, missing evidence listed, uncertain items flagged."]]
+      ${[["Merge", "All logs become one timeline, checked for gaps."],
+         ["Classify", "Each boot tells how the session before it ended."],
+         ["Correlate", "The drive's events and the apps' crashes and updates around every power cycle."],
+         ["Review", "A confidence for every verdict; anything uncertain is flagged."]]
         .map(([b, s], i) => `<div class="card step"><div class="n"><i>${i + 1}</i>${ICON.check}</div><b>${b}</b><span>${s}</span></div>`).join("")}
     </div>
   </div>`;
@@ -365,18 +366,31 @@ function progressView(job) {
 }
 
 /* ------------------------------------------------------------------ case view */
+/* a case analysed before the renames reads as a new one would (lens/engine.py RENAMED, used for exports) */
+const RENAMED = { "Inferred: no stop events before boot": "Unexpected shutdown (no stop events)",
+  "Power lost during sleep (inferred)": "Power lost during sleep/hibernate",
+  "Inferred: log ends with no stop events and no 41/6008 on boot": "Judged from what is missing: the session ends with no stop events, and the boot logged no 41/6008",
+  "Inferred: machine was asleep and next event is a fresh boot, with no stop or 41/6008 events": "Judged from what is missing: the machine was asleep and the next event is a fresh boot, with no stop events and no 41/6008" };
+function upgrade(c) {
+  const nw = (k) => RENAMED[k] ?? k, hb = {};
+  c.items.forEach((x) => { x.subtype = nw(x.subtype); x.flags.forEach((f) => (f.text = nw(f.text))); });
+  Object.entries(c.hard_breakdown || {}).forEach(([k, v]) => (hb[nw(k)] = (hb[nw(k)] || 0) + v));
+  c.hard_breakdown = hb;
+  return c;
+}
 async function openCase(id) {
   $("#main").innerHTML = '<div class="loading"><div class="spin"></div>Loading case…</div>';
-  try { S.c = await api(`/api/cases/${encodeURIComponent(id)}`); S.tab = "overview"; S.filter = "all"; S.v = {}; S.tl = null; renderCase(); loadCases(); }
+  try { S.c = upgrade(await api(`/api/cases/${encodeURIComponent(id)}`)); S.tab = "overview"; S.filter = "all"; S.v = {}; S.tl = null; renderCase(); loadCases(); }
   catch (e) { toast(e.message); renderHome(); }
 }
 function renderCase() {
   const c = S.c; if (!c) return renderHome();
+  document.title = `${c.case_name} · LENS`;
   const n = c.counts, integ = c.integrity;
   const dq = integ.missing_channels.length + integ.record_gaps.length + integ.clears.length + integ.time_changes.length +
     integ.unreadable_files.length + integ.clock_backwards.length;
   const tabs = [["overview", "Overview"], ["timeline", "Timeline"], ["cycles", "Power cycles", c.items.length],
-    ["drive", "Drive", c.storage_events.filter((e) => e.state !== "info").length], ["software", "Apps & updates", n.software_events],
+    ["drive", "Drive", stProblems(c)], ["software", "Apps & updates", n.software_events],
     ["quality", "Data quality", dq, dq > 0], ["refs", "References"]];
   $("#main").innerHTML = `
     <div class="case-head">
@@ -421,7 +435,7 @@ function tabOverview() {
   const maxHb = Math.max(1, ...hb.map((x) => x[1]));
   const t0 = c.coverage.start_ts, t1 = c.coverage.end_ts, span = Math.max(1, t1 - t0);
   const st = Object.entries(c.storage_counts).sort((a, b) => b[1] - a[1]).slice(0, 6);
-  const maxSt = Math.max(1, ...st.map((x) => x[1])), nSt = c.storage_events.filter((e) => e.state !== "info").length;
+  const maxSt = Math.max(1, ...st.map((x) => x[1])), nSt = stProblems(c), nStAll = c.storage_events.length;
   const sb = Object.entries(c.software_breakdown || {}).sort((a, b) => b[1] - a[1]);
   const maxSb = Math.max(1, ...sb.map((x) => x[1]));
   const swc = Object.entries(c.software_counts || {}).sort((a, b) => b[1] - a[1]).slice(0, 6);
@@ -440,7 +454,7 @@ function tabOverview() {
       <div class="card"><div class="card-h"><h3>What triggered it?</h3><span class="muted small">${n.software === undefined ? "" : `${n.software} triggered by software, not the user`}</span></div>
         <div class="card-b">${c.software_breakdown === undefined ? rerun : sb.length ? `<div class="scrl">${sb.map(([k, v]) => `<div class="hbar trig" data-sw="${esc(k)}" title="Show these power cycles"><span>${esc(swLabel(k))}</span><div class="track"><b style="width:${(v / maxSb) * 100}%;background:${["none", "unknown", "not_logged"].includes(k) ? "var(--grey)" : k === "user" ? "var(--ok)" : "var(--accent)"}"></b></div><span class="n">${v}</span></div>`).join("")}</div>`
           : '<div class="muted">No power cycles found.</div>'}</div></div>
-      <div class="card"><div class="card-h"><h3>Storage events</h3><span class="muted small">${nSt} warning/error events${nSt < c.storage_events.length ? ` · ${(c.storage_events.length - nSt).toLocaleString()} normal activity` : ""}</span></div>
+      <div class="card"><div class="card-h"><h3>Storage events</h3><span class="muted small">${nSt} warning/error events${nSt < nStAll ? ` · ${(nStAll - nSt).toLocaleString()} normal activity` : ""}</span></div>
         <div class="card-b">${st.length ? st.map(([k, v]) => `<div class="hbar"><span>${esc(k)}</span><div class="track"><b style="width:${(v / maxSt) * 100}%;background:var(--warn)"></b></div><span class="n">${v}</span></div>`).join("")
           : '<div class="muted">No storage warnings or errors logged.</div>'}
           ${n.hl_events !== undefined && nSt ? `<div class="muted small" style="margin-top:10px"><span class="chip sam">${esc(HV())}</span> ${n.hl_events} of ${nSt} warning / error events are on the ${esc(HV())} drive</div>` : ""}
@@ -481,6 +495,9 @@ function shortChan(ch) {
 
 /* ------------------------------------------------------------------ power cycles */
 const winEvents = (x) => [...(x?.before?.events || []), ...(x?.after?.events || [])];
+/* drive warnings and errors in the whole case: storage_counts counts every one (a case analysed before 7 Dec 2026 kept
+   at most 5,000 storage events) */
+const stProblems = (c) => (c.storage_counts ? Object.values(c.storage_counts).reduce((a, b) => a + b, 0) : c.storage_events.filter((e) => e.state !== "info").length);
 /* what a search looks through, worked out once per power cycle */
 function cycleQ(it) {
   if (!it._q) {
@@ -694,7 +711,7 @@ function openDetail(id) {
       ${it.flags.length ? `<div class="sec"><h4>Flags</h4>${it.flags.map((f) => `<div class="flagbox ${f.severity}">${f.severity === "warn" ? ICON.warn : ICON.info}<span>${esc(f.text)}</span></div>`).join("")}</div>` : ""}
       <div class="sec"><h4>Evidence found</h4>${it.evidence_found.length ? it.evidence_found.map((e) => `
         <div class="evi"><span class="id eid" data-p="${esc(e.provider)}" title="What does ${e.eid} mean?">${e.eid}</span><div class="x"><b>${esc(e.label)}</b><div>${fmt(e.time)} · ${esc(e.provider)}${e.note ? `<br>${esc(e.note)}` : ""}</div></div>
-        <button class="btn ghost small ctx" data-idx="${e.idx}" style="padding:3px 8px">context</button></div>`).join("") : '<div class="muted small">No direct evidence — verdict is inferred.</div>'}
+        <button class="btn ghost small ctx" data-idx="${e.idx}" style="padding:3px 8px">context</button></div>`).join("") : '<div class="muted small">No direct evidence — the verdict rests on what is missing.</div>'}
         ${it.evidence_missing.map((m) => `<div class="evi miss"><span class="id">—</span><div class="x"><b>${esc(m)}</b><div>expected, not logged</div></div></div>`).join("")}</div>
       <div class="sec"><h4>Raw events</h4><div id="rawBox"><button class="btn" id="rawBtn" data-idx="${anchor ?? ""}">${ICON.list} Show events around this point</button></div></div>
     </div>`);
@@ -716,7 +733,7 @@ function openDetail(id) {
   const loadAll = async (i) => {   // the whole stretch, not just the events nearest the power cycle
     const o = wins[i], w = o.w;
     if (!o.sw || w.loaded || w.events.length >= w.total) return;
-    const evs = await api(`/api/cases/${encodeURIComponent(cid)}/events?tag=software&limit=5000${o.before ? "&last=1" : ""}&from=${encodeURIComponent(w.from)}&to=${encodeURIComponent(w.to)}`);
+    const evs = await api(`/api/cases/${encodeURIComponent(cid)}/events?tag=software&limit=0${o.before ? "&last=1" : ""}&from=${encodeURIComponent(w.from)}&to=${encodeURIComponent(w.to)}`);
     const a = tsOf(w.anchor);
     w.events = evs.map((e) => ({ ...e, offset_s: Math.round((tsOf(e.time) - a) * 10) / 10 }));
     w.loaded = true;
@@ -1358,9 +1375,9 @@ function tabDrive() {
     const f = $("#stF").value, w = $("#stW")?.value || "all", m = matcher(S.v.stQ);
     const rows = c.storage_events.filter((e) => (f === "all" || (f === "problems" ? e.state !== "info" : e.state === f)) &&
       (w === "all" || (w === "hl" ? isHl(e.hl) : w === "no" ? e.hl === "no" : !e.hl)) &&
-      (!m || m([e.eid], `${e.label} ${e.provider} ${e.dev || ""} ${e.dev_basis || ""} ${e.channel}`)));
+      (!m || m([e.eid], `${e.label} ${e.provider} ${e.dev || ""} ${e.dev_basis || ""} ${e.channel}`))).reverse();   // latest first
     $("#stN").textContent = rows.length < c.storage_events.length ? `${rows.length.toLocaleString()} of ${c.storage_events.length.toLocaleString()}` : "";
-    pageRows($("#stT"), `<thead><tr><th>Time (${tzLabel()})</th><th>ID</th><th>Meaning</th><th>Provider</th><th>Drive</th><th>Log</th><th>State</th><th>Near</th></tr></thead>`, rows, (e) => `
+    pageRows($("#stT"), `<thead><tr><th title="Latest first">Time (${tzLabel()}) ↓</th><th>ID</th><th>Meaning</th><th>Provider</th><th>Drive</th><th>Log</th><th>State</th><th>Near</th></tr></thead>`, rows, (e) => `
       <tr class="click ${e.state === "info" ? "info" : isHl(e.hl) ? "sam" : ""}" data-idx="${e.idx}"><td style="white-space:nowrap">${fmt(e.time)}</td><td class="mono">${eidTag(e.eid, e.provider)}</td><td>${esc(e.label)}</td>
         <td>${esc(e.provider.replace("Microsoft-Windows-", ""))}</td>
         <td>${known ? `<span class="chips">${devBadge(e)}<span class="small">${esc(e.dev || "not identified")}</span></span><div class="muted small">${esc(e.dev_basis || "")}</div>` : '<span class="muted small">re-run to identify</span>'}</td>
@@ -1617,6 +1634,11 @@ async function init() {
     e.preventDefault(); stepCursor(e.key === "ArrowRight" ? 1 : -1, e.shiftKey);
   });
   try { S.settings = (await api("/api/config")).settings; } catch { /* defaults */ }
-  renderHome();
+  /* sign in first (a demo: auth.js); "in" / "up" = just signed in / just made an account, null = signed in already */
+  Auth.gate((u, how) => {
+    renderHome();
+    if (how) toast(how === "up" ? `Account created · welcome to LENS, ${firstName(u)}` : `Signed in as ${u.email}`);
+  });
 }
+const firstName = (u) => (u?.name || "").split(" ")[0];
 init();

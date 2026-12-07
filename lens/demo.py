@@ -28,7 +28,7 @@ EXPECTED_TRANSITIONS = [
     ("T7", "hard", "Crash"),
     ("T8", "hard", "long-press"),
     ("T9", "hard", "during sleep"),
-    ("T10", "hard", "Inferred"),
+    ("T10", "hard", "Unexpected shutdown"),      # nothing logged: no stop events, no 41/6008
     ("T11", "unknown", "Log gap"),
     ("T12", "shutdown", "Full shutdown"),
     ("T13", "restart", "Restart"),                # no 1074, inferred from gap
@@ -344,7 +344,7 @@ def build(folder: str) -> list:
     L.k41(_t(5, "09:00", 20), sleep=1)
     L.e6008(_t(5, "09:00", 16), _t(4, "22:00"))
     L.filler(_t(5, "09:00"), _t(5, "12:00"))
-    L.boot(_t(5, "12:20"))                                                  # -> T10 silent end (inferred)
+    L.boot(_t(5, "12:20"))                                                  # -> T10 silent end: unexpected shutdown
     L.filler(_t(5, "12:20"), _t(5, "17:00"))
     L.skip(SYS, 37, at=_t(5, "17:24"))                                                         # records lost
     L.boot(_t(5, "17:25"))                                                  # -> T11 log gap

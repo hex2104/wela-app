@@ -261,7 +261,7 @@ class Handler(BaseHTTPRequestHandler):
     def _events(self, cid, q):
         if "around" in q:
             return self._json(store.events_around(cid, int(q["around"]), int(q.get("n", 25))))
-        # tag=software|storage: only events with that tag, without their data; last=1: the last `limit` of them
+        # tag=software|storage: only events with that tag, without their data; last=1: the last `limit` of them; limit=0: all
         tag = q.get("tag") if q.get("tag") in ("software", "storage") else None
         return self._json(store.find_events(cid, q.get("from"), q.get("to"), tag, q.get("q") or "",
                                             int(q.get("limit", 500)), bool(q.get("last"))))
@@ -287,6 +287,7 @@ class Handler(BaseHTTPRequestHandler):
         r = store.load_result(cid)
         if not r:
             return self._err("case not found", 404)
+        r = engine.upgrade(r)   # a case analysed before a rename reads as a new one would
         if not names:   # a report leaves the PC: people's account names stay behind unless asked for
             r = report.redact(r)
         r = report.select(r, ids)
