@@ -32,6 +32,7 @@ const ICON = {
   check: '<svg viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>',
   grow: '<svg viewBox="0 0 24 24"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>',
   shrink: '<svg viewBox="0 0 24 24"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/></svg>',
+  ai: '<svg viewBox="0 0 24 24"><path d="M11 3.5l1.7 4.6 4.6 1.7-4.6 1.7L11 16.1l-1.7-4.6-4.6-1.7 4.6-1.7z"/><path d="M18.5 14.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/></svg>',
 };
 
 /* v: search / filter inputs by element id, kept while the case is open */
@@ -698,6 +699,7 @@ function openDetail(id) {
         <div class="row" style="gap:6px">${chip(it.type, TYPES[it.type].label)}${it.needs_review ? chip("review", "Needs review") : ""}<span class="muted small mono">${it.id}</span></div>
         <h2>${esc(it.subtype)}</h2><div class="muted small">${fmt(it.time)} ${tzLabel()}</div></div>
       ${wins.length ? searchBox("drQ", "dr-q") : ""}
+      <button class="icon-btn" id="drAI" title="Ask the AI to review this ${isSleep ? "sleep" : "power cycle"}" aria-label="Ask the AI">${ICON.ai}</button>
       <button class="icon-btn" id="drExp" title="Export this ${isSleep ? "sleep" : "power cycle"}" aria-label="Export this power cycle">${ICON.dl}</button>
       <button class="icon-btn dr-close" aria-label="Close">${ICON.x}</button></div>
     <div class="dr-b">
@@ -717,6 +719,7 @@ function openDetail(id) {
     </div>`);
   const drawer = $("#drawer"), cid = S.c.id, boxes = wins.map((_, i) => $(`.wev[data-w="${i}"]`, drawer));
   $("#drExp").onclick = () => openExport({ ids: [id] });
+  $("#drAI").onclick = () => (typeof openAI === "function" ? openAI({ task: "review", cycle: id }) : toast("The AI panel did not load"));
   let q = "";
   const fill = (i, keep = false) => {   // keep: stay on the same rows after more were loaded
     const o = wins[i], box = boxes[i]; if (!box.isConnected) return;

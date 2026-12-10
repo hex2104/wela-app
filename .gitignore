@@ -3,4 +3,5 @@ __pycache__/
 cases/
 demo_logs/
 /report.*
+/lens_ai.json
 .venv/

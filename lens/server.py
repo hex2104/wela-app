@@ -18,7 +18,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import __version__, catalog, demo, engine, parser, pdf, reference, report, store
+from . import __version__, ai, ai_tasks, catalog, demo, engine, parser, pdf, reference, report, store
 
 WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
 _lock = threading.Lock()
@@ -48,6 +48,7 @@ class Job:
 
 _jobs: dict = {}                 # job id (made by the page) -> Job, while its analysis runs
 _JOB_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_ai_steps: dict = {}             # job id -> the AI connection test's steps so far, for the panel's checklist
 
 
 def run_analysis(paths, name=None, settings=None, progress=None):
@@ -120,10 +121,24 @@ def _pick(kind: str):
 class Handler(BaseHTTPRequestHandler):
     server_version = f"LENS/{__version__}"
 
-    def log_message(self, fmt, *args):  # quieter console: API calls only, not the progress view's polls
+    def log_message(self, fmt, *args):  # quieter console: API calls only, not the progress views' polls
         line = str(args[0]) if args else ""
-        if "/api/" in line and "/api/progress/" not in line:
+        if "/api/" in line and "/progress/" not in line:
             sys.stderr.write("  " + (fmt % args) + "\n")
+
+    def _trusted(self) -> bool:
+        """A request from LENS's own page: sent to this server by its own name (not one another site points here), from
+        no other origin, and a POST carries JSON - which a page elsewhere cannot send here without asking first. The AI
+        routes start OpenCode, so they take nothing else."""
+        port = self.server.server_address[1]
+        hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        if (self.headers.get("Host") or "").lower() not in hosts:
+            return False
+        origin = (self.headers.get("Origin") or "").lower()
+        if origin and origin not in {f"http://{h}" for h in hosts}:
+            return False
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        return self.command != "POST" or ctype == "application/json"
 
     # ------------------------------------------------------------ helpers
     def _send(self, code, body: bytes, ctype="application/json; charset=utf-8", headers=None):
@@ -159,6 +174,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._static(u.path)
             if parts[1:] == ["health"]:
                 return self._json({"ok": True, "version": __version__})
+            if parts[1:2] == ["ai"]:
+                if not self._trusted():
+                    return self._err("Refused: the AI answers LENS's own page only", 403)
+                if parts[2:] == []:
+                    return self._json(ai.status())
+                if len(parts) == 4 and parts[2] == "progress":   # the connection test's checklist so far
+                    return self._json({"steps": _ai_steps.get(parts[3], [])})
+                return self._err("not found", 404)
             if len(parts) == 3 and parts[1] == "progress":   # what a running analysis is doing
                 job = _jobs.get(parts[2])
                 return self._json(job.state) if job else self._err("no analysis running with this id", 404)
@@ -227,9 +250,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": bool(job)})
             if parts == ["api", "pick"]:
                 return self._json({"paths": _pick(body.get("kind", "folder"))})
+            if parts[:2] == ["api", "ai"]:
+                return self._ai(parts[2:], body)
             return self._err("not found", 404)
         except Cancelled:
             return self._json({"error": "Analysis stopped", "cancelled": True}, 409)
+        except ai.Cancelled:
+            return self._json({"error": "Stopped", "cancelled": True}, 409)
+        except ai.Busy as exc:
+            return self._json({"error": str(exc), "busy": True}, 409)
         except (ValueError, FileNotFoundError) as exc:
             return self._err(str(exc), 400)
         except Exception as exc:
@@ -245,6 +274,69 @@ class Handler(BaseHTTPRequestHandler):
             store.delete(parts[2])
             return self._json({"ok": True})
         return self._err("not found", 404)
+
+    # ------------------------------------------------------------ AI (OpenCode on this PC: lens/ai.py, lens/ai_tasks.py)
+    def _ai(self, rest, body):
+        if not self._trusted():
+            return self._err("Refused: the AI answers LENS's own page only", 403)
+        jid = body.get("job") if isinstance(body.get("job"), str) and _JOB_ID.fullmatch(body["job"]) else None
+        if rest == ["settings"]:
+            ai.save_settings(body)
+            return self._json(ai.status())
+        if len(rest) == 2 and rest[0] == "cancel":
+            return self._json({"ok": ai.cancel(rest[1])})
+        if rest == ["test"]:
+            try:
+                out = ai.check(jid, (lambda steps: _ai_steps.__setitem__(jid, steps)) if jid else None)
+            finally:
+                _ai_steps.pop(jid, None)
+            return self._json({**out, "status": ai.status()})
+        if rest == ["ask"]:
+            return self._json(self._ai_ask(body, jid))
+        return self._err("not found", 404)
+
+    def _ai_ask(self, body, jid):
+        """One question: the user's own words, or one of the flow diagram's AI tasks on a case. Case data goes only once
+        the connection test has shown OpenCode's tools are locked."""
+        task = body.get("task")
+        if task == "ask":
+            text = str(body.get("text") or "").strip()
+            if not text:
+                raise ValueError("Type a question first")
+            q, meta = {"prompt": text[:20000], "masked": []}, {}
+        elif task in ("review", "explain", "summary"):
+            ok, why = ai.ready()
+            if not ok:
+                raise ValueError(f"{why}. LENS sends case data only after the connection test shows OpenCode's tools are locked.")
+            cid = str(body.get("case") or "")
+            r = store.load_result(cid)
+            if not r:
+                raise ValueError("Case not found")
+            r, mask, meta = engine.upgrade(r), ai.settings()["mask"], {"case": cid}
+            if task == "review":
+                q = ai_tasks.review(r, str(body.get("cycle") or ""), mask)
+                meta["cycle"] = q["cycle"]
+            elif task == "explain":
+                prov, log = str(body.get("provider") or ""), body.get("log")
+                try:
+                    eid = int(body.get("eid"))
+                except (TypeError, ValueError):
+                    raise ValueError("Choose an event ID")
+                row = next((x for x in store.event_ids(cid) if x["p"] == prov and x["e"] == eid
+                            and (not log or x["k"] == log)), None)
+                if not row:
+                    raise ValueError("That event ID is not in this case")
+                example = next(iter(store.events_around(cid, row["f"], 0)), None)
+                q = ai_tasks.explain(r, row, example, mask)
+                meta["event"] = f"{prov} {eid}"
+            else:
+                q = ai_tasks.summary(r, mask)
+        else:
+            raise ValueError("Unknown AI task")
+        out = ai.ask(q["prompt"], task=task, job=jid, meta=meta)
+        keep = ("ok", "answer", "error", "seconds", "tokens", "model", "version", "tools_ran", "agent_missing")
+        return {**{k: out.get(k) for k in keep}, "task": task, "prompt": q["prompt"], "masked": q.get("masked") or [],
+                "checked": ai_tasks.check(task, out["answer"], q) if out["ok"] else None}
 
     # ------------------------------------------------------------ handlers
     def _static(self, path):

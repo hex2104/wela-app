@@ -1,0 +1,406 @@
+"""What LENS asks the AI, and how it checks each answer: the AI boxes of LENS's flow diagram at a first size, to try
+OpenCode (lens/ai.py) on real cases.
+
+  review   the LLM reviewer: one power cycle, from its own lists only - the power signals, the drive's events and the
+           apps' around it - each event tagged E1, E2 ... The AI gives a verdict, a cause and reasons citing those tags.
+           LENS checks every citation against what it sent, then sets the AI's verdict beside its rules': agree -> the
+           verdict stands; disagree -> needs review. The AI is not told the rules' verdict: a second opinion, not an echo.
+  explain  the event learner: what an event ID in the case means, its category and severity, beside what LENS knows.
+  summary  the AI summary: the case in technical and in simple words.
+
+Before a question leaves the PC the computer's name, people's accounts, profile folders and the drives' serial numbers
+in it become [PC-1], [USER-1], [SERIAL-1] ... (Settings can turn masking off). Only the data is masked, never the task.
+"""
+from __future__ import annotations
+
+import re
+from typing import List, Optional
+
+from . import ai, catalog, reference
+from .engine import account_kind
+from .report import _PROFILE
+
+VERDICTS = ("shutdown", "restart", "hard", "sleep", "unknown")
+CAUSES = ("drive", "software", "user", "power", "unknown")
+CATEGORIES = ("power", "storage", "hardware", "driver", "app", "update", "service", "security", "other")
+SEVERITIES = ("info", "warning", "error", "critical")
+TYPE_WORDS = {"shutdown": "Normal shutdown", "restart": "Restart", "hard": "Hard shutdown", "sleep": "Sleep / resume",
+              "unknown": "Undetermined"}
+LEVEL = {1: "critical", 2: "error", 3: "warning"}
+LOG_NAMES = {"s": "System", "a": "Application", "p": "Storport", "o": "another log"}
+PER_LIST = 60          # events sent from one list: the nearest to the power cycle
+FIELDS = 260           # characters of an event's fields or message
+STATUS_LINE = re.compile(r"\s*\([^()]*\)$")
+
+
+# ------------------------------------------------------------------ masking
+class Masker:
+    """Replaces the PC's name, people's accounts and the drives' serial numbers with [PC-1], [USER-1], [SERIAL-1] ...,
+    and a profile folder (C:\\Users\\<name>) with C:\\Users\\[USER]."""
+
+    def __init__(self, result: dict, on: bool = True):
+        self.on, self.pairs = bool(on), []
+        if not self.on:
+            return
+
+        def add(value, kind):
+            v = str(value or "").strip()
+            if len(v) < 3 or any(v.lower() == r.lower() for r, _ in self.pairs):
+                return
+            n = 1 + sum(1 for _, t in self.pairs if t.startswith(f"[{kind}-"))
+            self.pairs.append((v, f"[{kind}-{n}]"))
+
+        add(result.get("computer"), "PC")
+        for d in result.get("disks") or []:
+            add(d.get("SerialNumber"), "SERIAL")
+        for it in result.get("items") or []:
+            u = ((it.get("software") or {}).get("initiator") or {}).get("user")
+            if u and account_kind(u) == "user":
+                add(u, "USER")
+        self.pairs.sort(key=lambda p: -len(p[0]))
+        self.pats = [(re.compile(r"(?<![\w-])" + re.escape(r) + r"(?![\w-])", re.I), t) for r, t in self.pairs]
+
+    def __call__(self, text: str) -> str:
+        if not self.on:
+            return text
+        for p, t in self.pats:
+            text = p.sub(t, text)
+        return _PROFILE.sub(lambda m: m.group(1) + "[USER]", text) if "\\" in text else text
+
+    def legend(self, text: str) -> List[list]:
+        """[token, what it stands for] for the tokens in a question - shown on this PC only, never sent."""
+        out = [[t, r] for r, t in self.pairs if t in text]
+        return out + ([["[USER]", "a profile folder's name"]] if self.on and "\\[USER]" in text else [])
+
+
+# ------------------------------------------------------------------ helpers
+def _t(iso: Optional[str]) -> str:
+    return f"{iso[:10]} {iso[11:19]} UTC" if iso and len(iso) >= 19 else "not logged"
+
+
+def _prov(p: str) -> str:
+    return (p or "").replace("Microsoft-Windows-", "")
+
+
+def _clip(s, n: int = FIELDS) -> str:
+    s = " ".join(str(s or "").split())
+    return s if len(s) <= n else s[:n - 1] + "…"
+
+
+def _level(e: dict) -> str:
+    return LEVEL.get(e.get("level")) or (e.get("state") if e.get("state") in ("error", "warning") else "info")
+
+
+def _off(e: dict) -> str:
+    o = e.get("offset_s")
+    return f"{o:+.1f} s" if isinstance(o, (int, float)) else _t(e.get("time"))
+
+
+def _task(text: str) -> str:
+    return "\n\nTASK\n" + text.strip()
+
+
+# ------------------------------------------------------------------ review: the LLM reviewer
+def lens_cause(it: dict) -> str:
+    """The rules' strongest lead for a power cycle, in the AI's words: drive, software, user or unknown."""
+    d, s = it.get("drive") or {}, it.get("software") or {}
+    if it.get("type") == "sleep":
+        return "unknown"
+    if d.get("cause") in ("likely", "possible"):
+        return "drive"
+    if s.get("strength") in ("confirmed", "likely", "possible"):
+        return "user" if s.get("trigger") == "user" else "software"
+    return "unknown"
+
+
+def review(result: dict, cycle_id: str, mask: bool = True) -> dict:
+    it = next((x for x in result.get("items") or [] if x.get("id") == cycle_id), None)
+    if not it:
+        raise ValueError(f"There is no power cycle {cycle_id or '(none chosen)'} in this case")
+    m, tags, by_idx, out = Masker(result, mask), {}, {}, []
+
+    def line(e: dict, cells: List[str]) -> None:
+        i = e.get("idx")
+        tag = by_idx.get(i) if i is not None else None
+        text = " | ".join(c for c in cells if c)
+        if not tag:
+            tag = f"E{len(tags) + 1}"
+            tags[tag] = text
+            if i is not None:
+                by_idx[i] = tag
+        out.append(f"{tag} | {text}")
+
+    sleep, d, sw = it.get("type") == "sleep", it.get("drive") or {}, it.get("software") or {}
+    off, on = ("it went to sleep", "it woke") if sleep else ("it went off", "boot")
+    out.append(f"POWER CYCLE {it['id']}")
+    if sleep:
+        out.append(f"Went to sleep: {_t(it.get('time'))}. Woke: {_t(it.get('end'))}. Asleep for {it.get('duration') or '?'}. "
+                   f"Wake source: {it.get('wake_source') or 'not logged'}.")
+    else:
+        out.append(f"Last event before it went off: {_t(it.get('last_alive'))}. Clean stop logged: "
+                   f"{_t(it.get('stop_time')) if it.get('stop_time') else 'none'}. Next boot: {_t(it.get('boot_time'))} "
+                   f"({it.get('boot_type') or 'boot type not logged'}). Off for {it.get('gap') or '?'}.")
+    init = sw.get("initiator") or {}
+    out.append("\nPOWER SIGNALS (times in UTC)")
+    for e in it.get("evidence_found") or []:
+        extra = ""
+        if e.get("signal") == "SHUTDOWN_REQUEST" and init and not e.get("note"):
+            extra = "; ".join(f"{k}: {_clip(v, 160)}" for k, v in (("process", init.get("process")), ("on behalf of", init.get("user")),
+                              ("type", init.get("type")), ("reason", init.get("reason_text") or init.get("reason")),
+                              ("comment", init.get("comment"))) if v)
+        line(e, [_t(e.get("time")), f"{_prov(e.get('provider'))} {e.get('eid')}", STATUS_LINE.sub("", e.get("label") or ""),
+                 _clip(e.get("note")), extra])
+    if not it.get("evidence_found"):
+        out.append("(none)")
+
+    def drive_list(w: dict, before: bool) -> None:
+        if not w:
+            return
+        evs = w.get("events") or []
+        sent = evs[-PER_LIST:] if before else evs[:PER_LIST]
+        span = f"{'last' if before else 'first'} {d.get('window_s') or '?'} s {'before ' + off if before else 'after ' + on}"
+        out.append(f"\nDRIVE EVENTS - {span}; offsets from {'the last event before ' + off if before else on}"
+                   + ("" if w.get("storport_covered", True) else " (no Storport log covers this time)")
+                   + (f"; the {len(sent)} nearest of {len(evs)}" if len(sent) < len(evs) else ""))
+        for e in sent:
+            dev = f"drive: {e['dev']}" + (f" ({e['vendor']})" if e.get("vendor") else "") if e.get("dev") else ""
+            line(e, [_off(e), _level(e), f"{_prov(e.get('provider'))} {e.get('eid')}", e.get("label") or "",
+                     _clip(e.get("fields")), dev])
+        if not sent:
+            out.append("(none)")
+
+    def app_list(w: dict, before: bool) -> None:
+        if not w:
+            return
+        evs, total = w.get("events") or [], w.get("total") or 0
+        sent = evs[-PER_LIST:] if before else evs[:PER_LIST]
+        edge = ("since the power cycle before it" if w.get("since") else "since the log starts") if before \
+            else ("until the power cycle after it" if w.get("until") else "until the log ends")
+        out.append(f"\nAPPS, UPDATES AND SERVICES - {'before ' + off if before else 'after ' + on}, {edge}"
+                   + ("" if w.get("app_covered", True) else " (no Application log covers this time)")
+                   + (f"; the {len(sent)} nearest of {total}" if len(sent) < total else ""))
+        for e in sent:
+            line(e, [_off(e), _level(e), f"{_prov(e.get('provider'))} {e.get('eid')}", e.get("label") or "",
+                     _clip(" · ".join(x for x in (e.get("subject"), e.get("detail")) if x))])
+        if not sent:
+            out.append("(none)")
+
+    drive_list(d.get("before"), True)
+    drive_list(d.get("after"), False)
+    app_list(sw.get("before"), True)
+    app_list(sw.get("after"), False)
+    data = m("\n".join(out))
+    prompt = data + _task(f"""
+You are the second opinion on power cycle {it['id']}. From the events above only, decide:
+- verdict: what kind of power cycle it was - "shutdown" (an orderly power-off), "restart", "hard" (a hard shutdown:
+  power lost, a hang, a crash or a forced reset, with no clean stop), "sleep" (sleep, hibernate or modern standby, then
+  a wake) or "unknown";
+- cause: what most likely brought it about - "drive" (the storage drive), "software" (an app, update, installer or
+  service), "user" (a person chose to shut down or restart), "power" (power lost or held down, with no sign of a drive
+  or software problem) or "unknown";
+- confidence: from 0 to 1.
+Reply with JSON only, in exactly this shape:
+{{"verdict": "hard", "cause": "unknown", "confidence": 0.5, "reasons": [{{"text": "one short sentence", "events": ["E1"]}}], "technical_summary": "two or three sentences for an engineer", "simple_summary": "one or two plain sentences for someone who is not an engineer"}}
+Give at most 5 reasons. Every reason cites at least one event by its tag, and only tags listed above.""")
+    return {"prompt": prompt, "tags": {t: m(x) for t, x in tags.items()}, "masked": m.legend(data), "cycle": it["id"],
+            "lens": {"verdict": it.get("type"), "cause": lens_cause(it), "confidence": it.get("confidence"),
+                     "subtype": it.get("subtype"), "needs_review": bool(it.get("needs_review"))}}
+
+
+_VERDICT_WORDS = [("hard", "hard"), ("crash", "hard"), ("power loss", "hard"), ("unexpected", "hard"),
+                  ("restart", "restart"), ("reboot", "restart"), ("sleep", "sleep"), ("hibernat", "sleep"),
+                  ("standby", "sleep"), ("shutdown", "shutdown"), ("shut down", "shutdown"), ("orderly", "shutdown")]
+_CAUSE_WORDS = [("drive", "drive"), ("storage", "drive"), ("ssd", "drive"), ("disk", "drive"), ("nvme", "drive"),
+                ("software", "software"), ("app", "software"), ("update", "software"), ("install", "software"),
+                ("service", "software"), ("user", "user"), ("person", "user"), ("manual", "user"), ("power", "power")]
+
+
+def _word(v, allowed, words) -> str:
+    v = str(v or "").strip().lower()
+    if v in allowed:
+        return v
+    return next((to for w, to in words if w in v), "unknown" if "unknown" in allowed else "")
+
+
+def _conf(v) -> Optional[float]:
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    f = f / 100 if 1 < f <= 100 else f
+    return round(min(1.0, max(0.0, f)), 2)
+
+
+def _tag(x) -> str:
+    s = str(x or "").strip().upper().strip("[]()")
+    return f"E{s}" if s.isdigit() else s
+
+
+def check_review(answer: str, q: dict) -> dict:
+    obj, strict = ai.extract_json(answer)
+    lens = q["lens"]
+    if not obj:
+        return {"json": False, "strict": False, "lens": lens, "decision": "review",
+                "problems": ["The answer was not the JSON asked for: LENS cannot check it"]}
+    problems = []
+    v, c = _word(obj.get("verdict"), VERDICTS, _VERDICT_WORDS), _word(obj.get("cause"), CAUSES, _CAUSE_WORDS)
+    reasons, cited, found = [], 0, 0
+    for r in obj.get("reasons") or []:
+        if isinstance(r, str):
+            r = {"text": r, "events": re.findall(r"\bE\d+\b", r)}
+        if not isinstance(r, dict):
+            continue
+        evs = r.get("events") or []
+        evs = evs if isinstance(evs, list) else [evs]
+        refs = []
+        for x in evs:
+            t = _tag(x)
+            ok = t in q["tags"]
+            refs.append({"tag": t, "ok": ok, "line": q["tags"].get(t, "")})
+            cited, found = cited + 1, found + ok
+        reasons.append({"text": str(r.get("text") or r.get("reason") or ""), "events": refs})
+    if not reasons:
+        problems.append("It gave no reasons")
+    if any(not r["events"] for r in reasons):
+        problems.append("A reason cites no event")
+    if found < cited:
+        n = cited - found
+        problems.append(f"{n} cited event{'s are' if n > 1 else ' is'} not in this power cycle's lists")
+    agree_v = v == lens["verdict"]
+    agree_c = None if "unknown" in (c, lens["cause"]) else c == lens["cause"]
+    if not agree_v:
+        problems.insert(0, f"The kinds differ: the rules say {TYPE_WORDS.get(lens['verdict'], lens['verdict'])}, "
+                           f"the AI {TYPE_WORDS.get(v, v)}")
+    if agree_c is False:
+        problems.insert(1 if not agree_v else 0, f"The causes differ: the rules point at {lens['cause']}, the AI at {c}")
+    return {"json": True, "strict": strict, "verdict": v, "cause": c, "confidence": _conf(obj.get("confidence")),
+            "reasons": reasons, "cited": cited, "found": found, "lens": lens,
+            "agree": {"verdict": agree_v, "cause": agree_c}, "decision": "agree" if not problems else "review",
+            "problems": problems, "technical": str(obj.get("technical_summary") or ""),
+            "simple": str(obj.get("simple_summary") or "")}
+
+
+# ------------------------------------------------------------------ explain: the event learner
+def lens_knows(provider: str, eid: int, cfg: dict = None) -> dict:
+    """What LENS's reference says of an event ID, and what LENS uses it for: never sent, shown beside the AI's answer."""
+    cfg = cfg or catalog.load_config()
+    p = (provider or "").lower()
+    title = text = ""
+    for _, provs, ids, t, x in reference.table(cfg):
+        if p in provs.lower().split("|") and eid in reference._ids(ids):
+            title, text = t, x
+            break
+    return {"title": title, "text": text, "use": reference.use_of(provider, eid, cfg)}
+
+
+def explain(result: dict, row: dict, example: dict = None, mask: bool = True) -> dict:
+    m = Masker(result, mask)
+    lines = [f"Log: {LOG_NAMES.get(row.get('k'), 'another log')}", f"Provider: {row['p']}", f"Event ID: {row['e']}",
+             f"Logged {row.get('n', 0):,} time{'' if row.get('n') == 1 else 's'} in this case ({row.get('er', 0):,} errors, "
+             f"{row.get('wa', 0):,} warnings), "
+             f"first {_t(row.get('ft'))}, last {_t(row.get('lt'))}."]
+    msg = row.get("m") or (example or {}).get("msg") or ""
+    lines.append(f'What Windows says (the most severe of them): "{_clip(msg, 600)}"' if msg
+                 else "Windows gave no message text for it in these logs.")
+    if row.get("said"):
+        lines.append("What the storage driver said (Storport miniport events), by count: "
+                     + "; ".join(f'"{_clip(t, 120)}" x{n}' for t, n in row["said"]))
+    data = (example or {}).get("data") or {}
+    if data:
+        lines.append("Its fields, from one of them: " + _clip("  ".join(f"{k}={v}" for k, v in list(data.items())[:14]), 700))
+    body = m("AN EVENT ID FROM A WINDOWS PC'S EVENT LOGS\n" + "\n".join(lines))
+    prompt = body + _task("""
+Explain what this event ID means, and how much it matters when judging why a PC shut down, restarted, crashed or
+slept, and whether its NVMe drive was involved. Reply with JSON only, in exactly this shape:
+{"meaning": "one or two sentences", "category": "service", "severity": "info", "drive_related": false, "use": "one sentence: how a log analyser should use this event, or 'ignore'", "confidence": 0.8}
+category is one of: power, storage, hardware, driver, app, update, service, security, other.
+severity is one of: info, warning, error, critical.""")
+    return {"prompt": prompt, "masked": m.legend(body), "event": {"log": row.get("k"), "provider": row["p"], "eid": row["e"]},
+            "lens": lens_knows(row["p"], int(row["e"]))}
+
+
+def check_explain(answer: str, q: dict) -> dict:
+    obj, strict = ai.extract_json(answer)
+    if not obj:
+        return {"json": False, "strict": False, "lens": q["lens"], "problems": ["The answer was not the JSON asked for"]}
+    problems = []
+    cat = str(obj.get("category") or "").strip().lower()
+    sev = str(obj.get("severity") or "").strip().lower()
+    if cat not in CATEGORIES:
+        problems.append(f"Category “{cat}” is not one of the ones asked for")
+    if sev not in SEVERITIES:
+        problems.append(f"Severity “{sev}” is not one of the ones asked for")
+    dr = obj.get("drive_related")
+    return {"json": True, "strict": strict, "meaning": str(obj.get("meaning") or ""), "category": cat, "severity": sev,
+            "drive_related": dr if isinstance(dr, bool) else str(dr).lower() in ("true", "yes"),
+            "use": str(obj.get("use") or ""), "confidence": _conf(obj.get("confidence")), "problems": problems,
+            "lens": q["lens"]}
+
+
+# ------------------------------------------------------------------ summary: the AI summary
+def summary(result: dict, mask: bool = True) -> dict:
+    m, c, cov = Masker(result, mask), result.get("counts") or {}, result.get("coverage") or {}
+    labels = result.get("trigger_labels") or {}
+    kinds = ", ".join(ch.get("channel", "") for ch in result.get("channels") or [] if ch.get("events")) or "?"
+    out = ["A WINDOWS PC'S EVENT LOGS, ANALYSED BY LENS",
+           f"Logs: {kinds}; {result.get('event_count', 0):,} events from {_t(cov.get('start'))} to {_t(cov.get('end'))}."]
+    for dk in (result.get("disks") or [])[:4]:
+        out.append("Drive: " + ", ".join(x for x in (dk.get("Model"), dk.get("Revision") and f"firmware {dk['Revision']}",
+                                                     dk.get("SerialNumber") and f"serial {dk['SerialNumber']}",
+                                                     dk.get("highlight") and f"the {result.get('highlight_vendor')} drive LENS highlights") if x))
+    sleeps = c.get("sleep", 0) + c.get("hibernate", 0) + c.get("modern_standby", 0)
+    out.append(f"Power cycles: {c.get('power_cycles', 0)} - {c.get('shutdown', 0)} normal shutdowns, {c.get('restart', 0)} restarts, "
+               f"{c.get('hard', 0)} hard shutdowns, {c.get('unknown', 0)} undetermined; and {sleeps} sleeps. "
+               f"{c.get('needs_review', 0)} need review.")
+    hb = sorted((result.get("hard_breakdown") or {}).items(), key=lambda x: -x[1])
+    if hb:
+        out.append("Hard shutdown kinds: " + "; ".join(f"{k} x{v}" for k, v in hb))
+    out.append(f"Did the drive cause them? likely {c.get('drive_likely', 0)}, possibly {c.get('drive_possible', 0)}, "
+               f"no drive evidence {c.get('drive_no_evidence', 0)}, cannot tell {c.get('drive_unknown', 0)}. "
+               f"Drive errors right after a boot or wake: {c.get('drive_effect', 0)}.")
+    sb = sorted((result.get("software_breakdown") or {}).items(), key=lambda x: -x[1])
+    if sb:
+        out.append("What triggered them: " + "; ".join(f"{labels.get(k, k)} x{v}" for k, v in sb))
+    st = sorted((result.get("storage_counts") or {}).items(), key=lambda x: -x[1])[:8]
+    if st:
+        out.append("Drive warnings and errors in the whole log: " + "; ".join(f"{k} x{v}" for k, v in st))
+    swc = sorted((result.get("software_counts") or {}).items(), key=lambda x: -x[1])[:8]
+    if swc:
+        out.append("App, update and service problems: " + "; ".join(f"{k} x{v}" for k, v in swc))
+    g = result.get("integrity") or {}
+    out.append(f"Log quality: missing logs {', '.join(g.get('missing_channels') or []) or 'none'}; record gaps "
+               f"{len(g.get('record_gaps') or [])}; logs cleared {len(g.get('clears') or [])}; clock changes "
+               f"{len(g.get('time_changes') or [])}.")
+    pick = [x for x in result.get("items") or [] if x.get("type") in ("hard", "unknown") or x.get("needs_review")][:30]
+    if pick:
+        out.append("\nHARD AND UNDETERMINED POWER CYCLES, AND ANY THAT NEED REVIEW (LENS's verdicts)")
+        for x in pick:
+            d, s = x.get("drive") or {}, x.get("software") or {}
+            hl = f" ({d.get('highlight_label')})" if d.get("highlight") in ("yes", "probably") else ""
+            out.append(" | ".join([x["id"], _t(x.get("time")), f"{TYPE_WORDS.get(x.get('type'), x.get('type'))} - {x.get('subtype')}",
+                                   f"drive caused it? {d.get('cause_label', '?')}{hl}", f"trigger: {s.get('label', '?')}",
+                                   f"confidence {round((x.get('confidence') or 0) * 100)}%"]
+                                  + (["needs review"] if x.get("needs_review") else [])))
+    body = m("\n".join(out))
+    prompt = body + _task("""
+Summarize this case twice. Reply with JSON only, in exactly this shape:
+{"technical": "four to six sentences for an engineer: what happened, the drive's part in it, what to check next", "simple": "two or three plain sentences for a manager or a customer, without jargon"}""")
+    return {"prompt": prompt, "masked": m.legend(body)}
+
+
+def check_summary(answer: str, q: dict) -> dict:
+    obj, strict = ai.extract_json(answer)
+    if not obj:
+        return {"json": False, "strict": False, "technical": answer, "simple": "",
+                "problems": ["The answer was not the JSON asked for: shown as it came"]}
+    probs = [f"No {k} summary" for k in ("technical", "simple") if not str(obj.get(k) or "").strip()]
+    return {"json": True, "strict": strict, "technical": str(obj.get("technical") or ""),
+            "simple": str(obj.get("simple") or ""), "problems": probs}
+
+
+CHECKS = {"review": check_review, "explain": check_explain, "summary": check_summary}
+
+
+def check(task: str, answer: str, q: dict) -> Optional[dict]:
+    fn = CHECKS.get(task)
+    return fn(answer, q) if fn and answer else None

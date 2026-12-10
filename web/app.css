@@ -501,5 +501,50 @@ body.out .topbar,body.out .layout{display:none}
 @keyframes spin{to{transform:rotate(360deg)}}
 .note{font-size:12.5px;color:var(--muted);background:var(--panel-2);border-radius:9px;padding:10px 12px;line-height:1.55}
 
+/* ---------- AI panel (web/ai.js) ---------- */
+.chip.ai{background:var(--accent-soft);color:var(--accent)}.chip.ai svg{width:12px;height:12px}
+.flagbox.ok{background:var(--ok-soft);color:var(--ok)}
+.ai-status{display:flex;align-items:center;gap:10px}
+.ai-line{font-size:12.5px;color:var(--ink-2);min-width:0;overflow-wrap:anywhere}
+.ai-steps{list-style:none;margin:12px 0 0;padding:0;border:1px solid var(--line-2);border-radius:10px;background:var(--panel-2)}
+.ai-steps li{display:grid;grid-template-columns:18px 150px minmax(0,1fr);gap:8px;align-items:start;padding:7px 10px;border-top:1px solid var(--line-2);font-size:12.5px}
+.ai-steps li:first-child{border-top:none}
+.ai-steps i,.ai-ok,.ai-no,.ai-na{display:grid;place-items:center;width:18px;height:18px;border-radius:50%;font-style:normal;font-size:12px;font-weight:700}
+.ai-steps i svg,.ai-ok svg,.ai-no svg{width:11px;height:11px;stroke-width:3}
+.ai-steps li.ok i,.ai-ok{background:var(--ok-soft);color:var(--ok)}
+.ai-steps li.bad i,.ai-no{background:var(--bad-soft);color:var(--bad)}
+.ai-steps li.unk i,.ai-na{background:var(--grey-soft);color:var(--grey)}
+.ai-steps b{font-weight:600}.ai-steps span{color:var(--muted);overflow-wrap:anywhere}
+.ai-sp{width:15px;height:15px;border-width:2px}
+.ai-rep{margin-top:4px}
+.btn.small{padding:4px 10px;font-size:12.5px}
+.ai-set{margin-top:12px}
+.ai-set summary,.ai-det summary{cursor:pointer;font-size:12.5px;font-weight:600;color:var(--ink-2)}
+.ai-form{display:flex;flex-direction:column;gap:10px;margin-top:10px}
+.ai-f{display:grid;grid-template-columns:120px minmax(0,1fr);gap:10px;align-items:center;font-size:12.5px;font-weight:600;color:var(--ink-2)}
+.ai-f>span:last-child{font-weight:400;color:var(--muted)}
+.ai-f input[type=text],.ai-f select{width:100%}.ai-f input[type=number]{width:90px;margin-right:4px}
+.ai-hint{margin:-4px 0 0 130px;line-height:1.5}
+.ai-chk{display:flex;gap:8px;align-items:center;font-size:12.5px;color:var(--ink-2)}
+.ai-seg button{padding:7px 11px;font-size:12.5px}
+.ai-what{margin:8px 0 10px;line-height:1.5}
+.ai-pick{flex-wrap:nowrap}.ai-pick select{flex:1;min-width:0}
+.ai-gate{display:flex;gap:6px;align-items:flex-start;margin-top:8px;line-height:1.5}.ai-gate svg{width:14px;height:14px;flex:none;margin-top:2px}
+.ai-res{margin-top:12px}.ai-res:empty{display:none}
+.ai-for{margin-bottom:6px}
+.ai-wait{display:flex;align-items:center;gap:10px;font-size:13px;padding:10px 12px;border:1px dashed var(--line);border-radius:10px}
+.ai-ans{white-space:pre-wrap;font-size:13px;line-height:1.55;padding:10px 12px;border:1px solid var(--line-2);border-radius:10px;background:var(--panel-2)}
+.ai-meta{margin-top:8px;overflow-wrap:anywhere}
+.ai-det{margin-top:6px}.ai-det pre.data{max-height:260px;overflow:auto}
+.ai-cmp{display:grid;grid-template-columns:90px 1fr 1fr 18px;gap:6px 10px;align-items:center;font-size:12.5px;margin-bottom:10px}
+.ai-cmp>b{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);font-weight:600}
+.etag{cursor:help;font-family:var(--mono);font-size:11px}
+.ai-sums>.ai-sum:first-child{margin-top:0}
+.ai-sum{margin-top:10px;font-size:13px}.ai-sum b{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}.ai-sum p{margin:3px 0 0;line-height:1.5}
+.ai-mean{font-size:13.5px;line-height:1.5;margin-bottom:8px}
+.ai-lens{margin-top:8px;font-size:12.5px;color:var(--ink-2);line-height:1.5}
+.ai-foot{overflow-wrap:anywhere;line-height:1.5}
+#aiText{width:100%;resize:vertical;font:inherit;font-size:13px}
+
 @media (max-width:1200px){.steps{grid-template-columns:1fr 1fr}}
 @media (max-width:900px){.layout{grid-template-columns:1fr}.sidebar{position:static;height:auto;border-right:none;border-bottom:1px solid var(--line);background:var(--panel)}.g2,.g3{grid-template-columns:1fr}main{padding:18px 16px}main.pulsebg,main.homebg{background:none}.hbar{grid-template-columns:130px 1fr 30px}.tiles{grid-template-columns:repeat(3,1fr)}.lc-box.max{inset:12px;padding:0 12px 12px}}

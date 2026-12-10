@@ -3,6 +3,9 @@
     python -m lens serve [--port 8765] [--no-browser]
     python -m lens analyze <path> [<path> ...] [--out report.pdf|.html|.xlsx|.csv|.json] [--tz 330] [--names]
     python -m lens demo [folder]        write demo logs
+    python -m lens ai-check [--program PATH] [--model provider/model]
+                                        test the AI connection: OpenCode on this PC (the settings given are kept)
+    python -m lens ai-ask "question"    ask the AI something (only your words are sent)
 """
 from __future__ import annotations
 
@@ -26,11 +29,27 @@ def main(argv=None):
                    help="keep people's account names in the report (hidden by default: a report leaves the PC)")
     d = sub.add_parser("demo", help="write demo logs")
     d.add_argument("folder", nargs="?", default="demo_logs")
+    c = sub.add_parser("ai-check", help="test the AI connection (OpenCode on this PC)")
+    c.add_argument("--program", help="OpenCode's path, e.g. C:\\Users\\me\\.opencode\\bin\\opencode.exe (kept for next time)")
+    c.add_argument("--model", help="provider/model, as `opencode models` lists them (kept for next time; \"\" = OpenCode's default)")
+    q = sub.add_parser("ai-ask", help="ask the AI something (only your words are sent)")
+    q.add_argument("question", nargs="+")
     args = ap.parse_args(argv)
 
     if args.cmd in (None, "serve"):
         from .server import serve
         return serve(getattr(args, "port", 8765), not getattr(args, "no_browser", False))
+    if args.cmd == "ai-check":
+        return _ai_check(args)
+    if args.cmd == "ai-ask":
+        from . import ai
+        try:
+            r = ai.ask(" ".join(args.question), task="ask")
+        except (ValueError, ai.Busy) as exc:
+            sys.exit(f"  {exc}")
+        print(f"\n{r['answer']}\n" if r["ok"] else f"\n  No answer: {r['error']}\n")
+        print(f"  {r['seconds']} s · {r['model']} · OpenCode {r['version']}")
+        return
     if args.cmd == "demo":
         for f in demo.build(args.folder):
             print(f)
@@ -78,6 +97,38 @@ def main(argv=None):
         with open(args.out, "wb") as fh:
             fh.write(data)
         print(f"\n  report written to {args.out}")
+
+
+def _ai_check(args):
+    """The AI panel's connection test, in the terminal: each step as it finishes."""
+    from . import ai
+    try:   # a console or a file that cannot show a character gets a "?" rather than an error
+        sys.stdout.reconfigure(errors="replace")
+    except (AttributeError, ValueError):
+        pass
+    new = {k: v for k, v in (("program", args.program), ("model", args.model)) if v is not None}
+    try:
+        if new:
+            ai.save_settings(new)
+    except ValueError as exc:
+        sys.exit(f"  {exc}")
+    print("\n  LENS AI connection test - OpenCode on this PC (a minute or two)\n")
+    shown = {}
+    mark = {True: "[ok]", False: "[no]", None: "[--]"}
+
+    def show(steps):
+        for x in steps:
+            if shown.get(x["key"]) != (x["ok"], x["detail"]):
+                shown[x["key"]] = (x["ok"], x["detail"])
+                print(f"  {mark[x['ok']]} {x['label']}: {x['detail']}", flush=True)
+
+    try:
+        out = ai.check(progress=show)
+    except (ai.Busy, ai.Cancelled) as exc:
+        sys.exit(f"  {exc}")
+    s = ai.status()
+    print(f"\n  {'Ready: LENS can send case data to the AI.' if out['ok'] else 'Not ready: ' + (s['why'] or 'see above')}")
+    print(f"  Settings: {s['file']}\n  Log of every question and answer: {s['log']}\n")
 
 
 if __name__ == "__main__":
