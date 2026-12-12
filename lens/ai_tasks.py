@@ -442,11 +442,15 @@ AUDIENCE = {
                "IDs in the sentences - keep the tags in brackets at the end of a sentence, so it can be checked.")}
 CHAT_CYCLES = 150     # power cycles listed for a chat about the whole case
 CHAT_STYLE = """How to answer:
-- Start with the answer in one sentence, in bold.
-- Then the evidence: at most 5 short bullet points, each citing its tags, e.g. [E12] or [T5].
-- When it helps, end with "**What to check next**" and 1 to 3 numbered steps.
-- Markdown only: **bold**, bullet and numbered lists, a small table only to compare several power cycles. No HTML, no headings.
-- Under 200 words unless asked for more. If the data cannot answer the question, say so in one sentence and say what would."""
+- Answer the question that was asked, starting with the answer in one sentence, in bold.
+- About this case: back it with the events and power cycles that show it, citing their tags, e.g. [E12] or [T5].
+- About an error, an event ID, a bug check, a driver, the SSD, memory, firmware, power or Windows in general: explain it
+  from what you know - what it is, its usual causes, how to confirm it, what to do about it - then add what this case's
+  logs show about it, if anything (the event types that match the question are listed with the data when there are any).
+- Put the general part under a line "**General knowledge**", so it is never mistaken for this PC's evidence.
+- When it helps, end with "**What to check next**" and a few numbered steps.
+- Markdown: **bold**, bullet and numbered lists, a small table to compare. No HTML.
+- As long as the question needs, and no longer."""
 
 
 def chat_system(audience: str = "technical") -> str:
@@ -454,9 +458,31 @@ def chat_system(audience: str = "technical") -> str:
     return ai.SYSTEM + "\n\n" + CHAT_STYLE + "\n- " + AUDIENCE.get(audience, AUDIENCE["technical"])
 
 
-def chat_context(result: Optional[dict], cycle_id: str = None, mask: bool = True, decisions: Dict[str, dict] = None) -> dict:
-    """What a chat about a case reads: its overview, one line per power cycle (with the decision layer's verdict), and -
-    when one is chosen - that power cycle's own lists, events tagged E1 ... -> {"text", "tags", "idx", "ids", "masked"}."""
+_STOP = set("""a an the and or of to in on at for from with about into over is are was were be been being do does did
+what which who whom why how when where this that these those it its there here can could would should will may might
+you your me my we our us i please tell explain mean means meaning error errors event events log logs windows pc
+case cause caused causes power cycle cycles shutdown shutdowns happen happened happens fix issue problem any all""".split())
+
+
+def matching_types(rows: List[dict], question: str, limit: int = 8) -> List[dict]:
+    """The event types in a case (store.event_ids) whose provider, ID or message has a word of the question: an error
+    asked about is sent with what Windows wrote for it. A number matches an event ID exactly."""
+    words = {w for w in re.findall(r"[a-z0-9][a-z0-9_.-]+", (question or "").lower()) if w not in _STOP and (len(w) >= 3 or w.isdigit())}
+    out = []
+    for r in rows if words else []:
+        hay = f"{r['p']} {r.get('m') or ''} {' '.join(t for t, _ in r.get('said') or [])}".lower()
+        hit = sum(1 for w in words if (w == str(r["e"]) if w.isdigit() else w in hay))
+        if hit:
+            out.append((hit, r))
+    out.sort(key=lambda x: (-x[0], -(x[1]["er"] + x[1]["wa"]), -x[1]["n"]))
+    return [r for _, r in out[:limit]]
+
+
+def chat_context(result: Optional[dict], cycle_id: str = None, mask: bool = True, decisions: Dict[str, dict] = None,
+                 question: str = "", types: List[dict] = None) -> dict:
+    """What a chat about a case reads: its overview, one line per power cycle (with the decision layer's verdict), the
+    case's event types that match the question (types: store.event_ids) with what Windows wrote, and - when a power cycle
+    is chosen - its own lists, events tagged E1 ... -> {"text", "tags", "idx", "ids", "masked"}."""
     if not result:
         return {"text": "", "tags": {}, "idx": {}, "ids": [], "masked": []}
     m, dec = Masker(result, mask), decisions or {}
@@ -479,6 +505,13 @@ def chat_context(result: Optional[dict], cycle_id: str = None, mask: bool = True
     head = f"\nPOWER CYCLES ({len(items)}" + (f"; {len(rows)} listed - the hard, undetermined and reviewed ones first"
                                             if len(rows) < len(items) else "") + ")"
     out = [over, head] + rows
+    match = matching_types(types or [], question)
+    if match:
+        out.append("\nEVENT TYPES IN THIS CASE THAT MATCH THE QUESTION (log | provider and ID | how often | first and last | "
+                   "what Windows wrote, from the most severe one)")
+        out += [" | ".join([LOG_NAMES.get(r["k"], "another log"), f"{r['p']} {r['e']}",
+                            f"{r['n']:,} times ({r['er']:,} errors, {r['wa']:,} warnings)", f"first {_t(r.get('ft'))}, last {_t(r.get('lt'))}",
+                            f'"{_clip(r.get("m"), 400)}"' if r.get("m") else "no message text"]) for r in match]
     tags, idx = {}, {}
     it = next((x for x in items if x.get("id") == cycle_id), None) if cycle_id else None
     if it:

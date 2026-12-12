@@ -6,9 +6,18 @@ stays inside OpenCode. Its contract, from its README:
   * base URL http://127.0.0.1:<ShimPort>/v1 (ShimPort in its settings.json, 8000 by default);
   * "Authorization: Bearer <ShimKey>" (ShimKey in its settings.json; 401 "invalid api key" without it);
   * GET /v1/models is the health check: 200 = up and the key works, 401 = up but the key is wrong, refused = not running;
-  * POST /v1/chat/completions {"messages": [...]} -> choices[0].message.content. Only messages and stream are read; the
-    conversation becomes one prompt to a fresh, tool-less OpenCode session in its empty workdir/, so every call sends the
-    history again. It waits at most 120 s; errors are {"error": {"message", "type"}} with 401 / 404 / 502.
+  * POST /v1/chat/completions -> choices[0].message.content. Every question runs in a fresh, tool-less OpenCode session
+    in its empty workdir/, so every call sends the conversation again. Errors are {"error": {"message", "type"}} with
+    401 / 404 / 502.
+What LENS sends with each question - the payload the proxy handles:
+  * "messages": its system messages are LENS's instructions, the others the conversation;
+  * "model" (ModelName, else "opencode") and "stream": false;
+  * "response_format": {"type": "json_object"} and "temperature": 0.2 for a task that must answer in JSON (ai.JSON_TASKS) -
+    the proxy then asks for JSON and tries once more if the answer is not JSON;
+  * headers X-Lens-Client: LENS, X-Lens-Timeout-S (how long LENS waits: the proxy keeps its own deadline under it) and
+    X-Lens-Task (review, explain, summary, test, lock check, chat ...: for the proxy's log);
+  * Cancel closes the connection: the proxy then aborts the OpenCode session.
+An older proxy reads only messages and stream: the rest is ignored and everything still works, without those extras.
 LENS reads the key from the environment (LENS_PROXY_KEY) or the proxy's settings.json when it needs it: it never writes
 it, shows it or logs it. The proxy's other secret, OpencodePassword, is never read.
 """
@@ -17,6 +26,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import select
 import shutil
 import socket
 import subprocess
@@ -28,6 +38,7 @@ from typing import Dict, List, Optional, Tuple
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # the LENS folder
 SHIM = "shim.mjs"                     # a folder is the proxy's only if this is in it
 DEFAULT_PORT = 8000
+DEFAULT_MODEL = "opencode"            # the model name LENS asks for when the proxy's settings.json gives none
 FIELDS = ("ShimPort", "ShimHost", "ModelName", "ShimKey", "Agent")   # all LENS reads of its settings.json
 WAIT_S = 180                          # the proxy gives up after 120 s: LENS waits longer, so the proxy's own error arrives
 PING_S, PING_CACHE_S = 1.5, 4.0       # the health check: a short timeout, and kept 4 s (the panel asks often)
@@ -92,7 +103,7 @@ def key_of(folder: Optional[str]) -> Tuple[str, str]:
 
 
 def model_of(folder: Optional[str]) -> str:
-    return str(read_settings(folder).get("ModelName") or "opencode")
+    return str(read_settings(folder).get("ModelName") or DEFAULT_MODEL)
 
 
 def stamp(folder: Optional[str]) -> str:
@@ -153,6 +164,10 @@ def ping(port: int, key: str, fresh: bool = False) -> dict:
     hit = _pings.get(ck)
     if hit and not fresh and time.monotonic() - hit[0] < PING_CACHE_S:
         return dict(hit[1])
+    if not port_open(port):   # a closed port: "not running" now, not a time-out (Windows retries a refused connection)
+        out = {"up": False, "auth": None, "models": [], "error": f"not running on 127.0.0.1:{port}"}
+        _pings[ck] = (time.monotonic(), out)
+        return dict(out)
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=PING_S)
     try:
         c.request("GET", "/v1/models", headers=_headers(key))
@@ -190,11 +205,43 @@ def busy() -> bool:
     return _inflight[0] > 0
 
 
-def chat(port: int, key: str, messages: List[dict], *, model: str = "", timeout: float = WAIT_S,
-         job: str = None) -> dict:
-    """One POST /v1/chat/completions. {"ok", "answer", "error", "status", "seconds", "timed_out", "cancelled"}."""
+class _Stopped(Exception):
+    """Cancel was pressed while LENS waited."""
+
+
+def _ready(sock, job: Optional[str], deadline: float) -> None:
+    """Wait for the proxy's answer to start, 0.25 s at a time, watching the stop flag: on Windows closing a socket does not
+    wake a read blocked on it, so Cancel must not rely on that."""
+    while True:
+        if job and job in _stopped:
+            raise _Stopped()
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError()
+        try:
+            readable, _, _ = select.select([sock], [], [], min(0.25, left))
+        except (OSError, ValueError):   # the socket was shut from the panel's Cancel
+            if job and job in _stopped:
+                raise _Stopped()
+            raise
+        if readable:
+            return
+
+
+def chat(port: int, key: str, messages: List[dict], *, model: str = "", timeout: float = WAIT_S, job: str = None,
+         response_format: dict = None, temperature: float = None, task: str = "") -> dict:
+    """One POST /v1/chat/completions. {"ok", "answer", "error", "status", "seconds", "timed_out", "cancelled"}.
+    response_format, temperature: for a task that must answer in JSON; task: named in X-Lens-Task."""
     t0 = time.monotonic()
-    body = json.dumps({"model": model or "opencode", "messages": messages, "stream": False}, ensure_ascii=False)
+    req = {"model": model or DEFAULT_MODEL, "messages": messages, "stream": False}
+    if response_format:
+        req["response_format"] = response_format
+    if temperature is not None:
+        req["temperature"] = temperature
+    headers = {**_headers(key), "Content-Type": "application/json", "X-Lens-Client": "LENS",
+               "X-Lens-Timeout-S": str(int(timeout))}
+    if task:
+        headers["X-Lens-Task"] = task
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     if job:
         _stopped.discard(job)
@@ -202,14 +249,16 @@ def chat(port: int, key: str, messages: List[dict], *, model: str = "", timeout:
     with _flight:
         _inflight[0] += 1
     out = {"ok": False, "answer": "", "error": "", "status": 0, "timed_out": False, "cancelled": False}
+    raw = None
     try:
-        c.request("POST", "/v1/chat/completions", body=body.encode("utf-8"),
-                  headers={**_headers(key), "Content-Type": "application/json"})
+        c.request("POST", "/v1/chat/completions", body=json.dumps(req, ensure_ascii=False).encode("utf-8"), headers=headers)
+        _ready(c.sock, job, t0 + timeout)
         r = c.getresponse()
         raw, out["status"] = r.read(), r.status
+    except _Stopped:
+        out.update(cancelled=True, error="Stopped")
     except (TimeoutError, getattr(socket, "timeout", TimeoutError)):   # socket.timeout: Python 3.9's name for it
         out.update(timed_out=True, error=f"No answer within {int(timeout)} s")
-        raw = None
     except (OSError, http.client.HTTPException) as exc:
         if job and job in _stopped:
             out.update(cancelled=True, error="Stopped")
@@ -217,13 +266,12 @@ def chat(port: int, key: str, messages: List[dict], *, model: str = "", timeout:
             out["error"] = f"The proxy is not running on 127.0.0.1:{port}: start it in the AI panel's Connection"
         else:
             out["error"] = f"The proxy did not answer: {exc}"
-        raw = None
     finally:
         if job:
             _conns.pop(job, None)
         with _flight:
             _inflight[0] -= 1
-        c.close()
+        c.close()   # on a cancel or a time-out the proxy sees the connection go, and aborts the OpenCode session
     out["seconds"] = round(time.monotonic() - t0, 1)
     if raw is None:
         return out
@@ -247,7 +295,8 @@ def chat(port: int, key: str, messages: List[dict], *, model: str = "", timeout:
 
 
 def cancel(job: str) -> bool:
-    """Stop waiting: closing the connection abandons the question (the proxy has no cancel of its own)."""
+    """Stop waiting. The waiting call sees the flag within 0.25 s (_ready) and closes the connection itself - the proxy
+    then aborts the question; the socket is also shut here, for a read that is already under way."""
     _stopped.add(job)
     c = _conns.get(job)
     if not c:
@@ -255,10 +304,6 @@ def cancel(job: str) -> bool:
     try:
         if c.sock:
             c.sock.shutdown(socket.SHUT_RDWR)
-    except OSError:
-        pass
-    try:
-        c.close()
     except OSError:
         pass
     return True

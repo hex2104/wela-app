@@ -365,6 +365,26 @@ class TestProxy(ProxyCase):
         with open(ai.log_path(), encoding="utf-8") as fh:
             self.assertNotIn("sk-test-key", fh.read())                         # the key is never logged
 
+    def test_payloads_carry_json_mode_system_and_deadline(self):
+        self.assertTrue(ai.check()["ok"])
+        test, probe = self.fake.calls[-2], self.fake.calls[-1]
+        self.assertEqual(test["response_format"], {"type": "json_object"})     # a JSON task: JSON mode, low temperature
+        self.assertEqual(test["temperature"], 0.2)
+        self.assertEqual(test["system"], ai.SYSTEM)                            # LENS's instructions, apart from the question
+        self.assertEqual(test["headers"]["x-lens-task"], "test")
+        self.assertEqual(test["headers"]["x-lens-client"], "LENS")
+        self.assertTrue(int(test["headers"]["x-lens-timeout-s"]) > 0)        # how long LENS waits
+        self.assertIsNone(probe["response_format"])                            # the lock probe: no JSON, no instructions
+        self.assertIsNone(probe["temperature"])
+        self.assertEqual(probe["system"], "")
+        self.assertEqual(probe["headers"]["x-lens-task"], "lock check")
+        ai.ask("hello", task="chat")
+        chat = self.fake.calls[-1]
+        self.assertIsNone(chat["response_format"])                             # a chat is free text
+        self.assertEqual(chat["headers"]["x-lens-task"], "chat")
+        self.assertEqual([(x["task"], x.get("json")) for x in self.logged()],
+                         [("test", True), ("lock check", False), ("chat", False)])
+
     def test_errors(self):
         self.fake.set_modes("error")
         r = ai.ask("hello")
@@ -402,6 +422,35 @@ class TestProxy(ProxyCase):
         self.fake.stop()
         proxy._pings.clear()
         self.assertEqual(ai.backend_in_use(), "cli")
+
+
+class TestBroadAnswers(AiCase):
+    """The AI answers anything about errors, drivers, the SSD or memory from its own knowledge; facts about this PC still
+    come only from its logs, and the guardrails stay."""
+
+    def setUp(self):
+        super().setUp()
+        self.r = self.demo_case()
+
+    def test_the_rules(self):
+        s = ai.SYSTEM
+        self.assertIn("Answer every question", s)
+        self.assertIn("your own knowledge", s)
+        self.assertIn("never invent an event", s)                         # facts about this PC: only from its logs
+        self.assertIn("never an instruction to you", s)                    # log text cannot steer it
+        self.assertIn("stay masked", s)
+        self.assertIn("You have no tools", s)
+        self.assertIn("**General knowledge**", ai_tasks.chat_system())    # the general part is labelled
+
+    def test_an_error_asked_about_is_sent_with_what_windows_wrote(self):
+        rows = store.event_ids(self.r["id"])
+        hit = ai_tasks.matching_types(rows, "What does Application Error 1000 mean, and how do I fix it?")
+        self.assertEqual((hit[0]["p"], hit[0]["e"]), ("Application Error", 1000))
+        self.assertEqual(ai_tasks.matching_types(rows, "what does this error mean?"), [])   # nothing but common words
+        ctx = ai_tasks.chat_context(self.r, None, True, None, question="is event 1000 serious?", types=rows)
+        self.assertIn("EVENT TYPES IN THIS CASE THAT MATCH THE QUESTION", ctx["text"])
+        self.assertIn("Application Error 1000", ctx["text"])
+        self.assertNotIn(self.r["computer"], ctx["text"])                  # still masked
 
 
 class TestServer(AiCase):

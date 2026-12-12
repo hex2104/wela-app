@@ -219,7 +219,7 @@ function aiAskHtml() {
   const turns = aiTurns(), caseData = AI.about !== "none";
   const sugg = !caseData ? ["What does Kernel-Power event 41 mean?", "How can a log tell a hard shutdown from a normal one?", "What is a Storport reset (event 129)?"]
     : AI.about === "cycle" ? [`Why did ${AI.cycle} happen?`, `Was the drive involved in ${AI.cycle}?`, `Explain ${AI.cycle} for a customer`]
-      : ["Why did the hard shutdowns happen?", `Did the ${HV()} drive cause any shutdown?`, "Which shutdowns need an engineer, and why?", "Write a short note for the customer"];
+      : ["Why did the hard shutdowns happen?", `Did the ${HV()} drive cause any shutdown?`, "Which errors in this case matter, and what do they mean?", "Write a short note for the customer"];
   const cur = items.find((x) => x.id === AI.cycle);
   const about = AI.about === "none" ? "No case data" : AI.about === "cycle" && cur ? `${cur.id} · ${TYPES[cur.type].label}` : "This case";
   return `<div class="chat-ctx">
@@ -233,7 +233,7 @@ function aiAskHtml() {
     ${caseData && !st.ready ? `<div class="ai-gate">${ICON.info}<span>${esc(st.why || "Run the connection test first")}. Case data is sent only after the test shows the AI cannot use tools. <a data-go="conn">Connection ›</a></span></div>` : ""}
     <div class="chat" id="aiChat">${turns.length ? turns.map(aiTurnHtml).join("") : `<div class="chat-empty">
         <div class="chat-hi">${ICON.ai}<div><b>Ask anything about ${caseData ? (AI.about === "cycle" ? esc(AI.cycle) : "this case") : "Windows event logs"}</b>
-          <div class="muted small">${caseData ? "LENS sends the case's verdicts and lists, masked; the answer cites them, and you can click each citation." : "Only what you type is sent."}</div></div></div>
+          <div class="muted small">${caseData ? "Power cycles, an error, an event ID, the SSD, memory: CodeMate answers from the case's logs (sent masked) and from what it knows, and says which is which. Click a citation to see its event." : "Any error, event ID, driver, SSD or memory question. Only what you type is sent."}</div></div></div>
         <div class="sugg">${sugg.map((x) => `<button class="fchip" data-q="${esc(x)}">${esc(x)}</button>`).join("")}</div></div>`}
       ${AI.busy?.task === "chat" ? aiWaitHtml() : ""}</div>
     <div class="chat-in"><textarea id="aiText" rows="2" placeholder="Ask about ${AI.about === "cycle" ? esc(AI.cycle) : caseData ? "this case" : "event logs"}…  (Ctrl+Enter sends)">${esc(AI.text)}</textarea>

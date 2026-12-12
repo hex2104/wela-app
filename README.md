@@ -48,6 +48,40 @@ wevtutil epl Setup Setup.evtx                                         (optional:
 
 Partition and Setup are not read from a folder: add them as files of their own.
 
+## AI: CodeMate through the proxy
+
+LENS's AI is CodeMate, reached through the **CodeMate proxy** on the same PC: `proxy/opencode-openai-shim` (`shim.mjs`), a
+small OpenAI-compatible server in front of OpenCode. LENS finds it next to its own folder (`../proxy/opencode-openai-shim`,
+by the `shim.mjs` in it) or where **AI panel → Connection → Settings** says, reads its port and key from the proxy's
+`settings.json` (never shown or logged), and talks to `127.0.0.1` only. Nothing else leaves the PC.
+
+The AI panel (the sparkle button in the top bar):
+
+| Tab | What it does |
+|---|---|
+| Summary | the whole case, or the power cycles you choose (type an ID, a chip per kind, tick any), each with its decision; **Download** as PDF, HTML, Excel, CSV or JSON |
+| Chat | any question - an error, an event ID, a driver, the SSD, memory, a power cycle - about the case, one power cycle or nothing in particular |
+| Learning | the ML model (retrain, versions, roll back), engineers' answers, event types the AI learned |
+| Connection | the proxy's state, Start / Stop (its `start.ps1` / `stop.ps1`), the connection test, settings |
+
+A power cycle's panel opens on an AI card: the likely cause, the AI's summary, **Is this the cause?** for the engineer,
+and **Ask about Tn**.
+
+- **No case data before the test.** The connection test asks the AI to read a file LENS puts in the proxy's empty
+  `workdir/`; case data is sent only if it cannot, and the test runs again when the proxy changes.
+- **Masked:** the PC's name, people's accounts, drive serial numbers and profile folders become `[PC-1]`, `[USER-1]` ...
+- **How a question travels:** an OpenAI chat request with LENS's instructions as the system message; tasks that must
+  answer in JSON (review, event learner, summary, test) ask for JSON mode at temperature 0.2; headers `X-Lens-Task` and
+  `X-Lens-Timeout-S` name the task and how long LENS waits (180 s); Cancel closes the connection and the proxy aborts.
+  A proxy without these extras still works.
+- **Logs:** every question and answer in `cases/_ai/log.jsonl`; what the AI learned in `cases/_ai/` (models,
+  `library.json`, `learned.json`); settings in `lens_ai.json`.
+
+```bash
+python run_lens.py ai-check            # the connection test in the terminal
+python run_lens.py proxy status        # or: proxy start / proxy stop
+```
+
 ## How power cycles are identified
 
 1. **Merge** all logs into one UTC timeline. Check coverage per log, gaps in record IDs, cleared logs and clock changes.
@@ -172,11 +206,17 @@ lens/
   engine.py            timeline, integrity, boots, sessions, classification, sleep, drive identity +
                        correlation, software trigger
   report.py            HTML / Excel / CSV / JSON export (no dependencies)
+  ai.py                the AI connection: the CodeMate proxy (or OpenCode's program), the connection test, the log
+  proxy.py             the CodeMate proxy's client: find it, its key, ask, cancel, start / stop
+  ai_tasks.py          what LENS asks the AI and how each answer is checked (review, event learner, summary, chat)
+  decision.py          the decision layer: rules x ML model x AI reviewer, engineers' answers, learned event types
+  ml.py                the ML model (pure Python): features, training, versions
   server.py            local HTTP server + API
   store.py             cases saved under ./cases: events in compressed blocks + index, read a block at a time
   demo.py              synthetic demo logs with expected verdicts
 web/                   UI (vanilla HTML/CSS/JS, works offline)
-tests/                 unittest suite (demo scenario, rule tests, random-input robustness test)
+tests/                 unittest suite (demo scenario, rule tests, random-input robustness test, the AI against
+                       fake_proxy.py - a stand-in for the CodeMate proxy)
 docs/                  team walkthrough (.pptx / .pdf) and LENS-technical-reference.pdf (how every
                        verdict is made, demo script, limitations, roadmap, AI integration);
                        src/ holds its HTML source and screenshots (print command at the top)

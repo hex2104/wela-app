@@ -2,6 +2,8 @@
 POST /v1/chat/completions, the Bearer key, 401 / 404 / 502 errors as {"error": {"message", "type"}}, messages flattened
 into one "[role]\\ntext" prompt, stream=true as one SSE chunk - with answers made up from the question, so the tests and
 a look at the UI need neither Node, OpenCode nor CodeMate. Its model is called "fake-proxy (test)": nothing it says is AI.
+Like the upgraded proxy it keeps system messages apart from the conversation, and records with each call its model,
+response_format, temperature and X-Lens-* headers (FakeProxy.calls).
 
 Modes (FakeProxy(modes=...) or --modes): tools (the lock fails: it reads the probe file from workdir/), slow (30 s),
 error (every chat is a 502), badjson (answers in prose), badcite (a review cites E999), disagree (a review says restart,
@@ -23,14 +25,19 @@ MODEL = "fake-proxy (test)"
 
 
 def flatten(messages):
-    """What the proxy hands OpenCode: one prompt, each message a "[role]" block; only text parts are kept."""
-    out = []
+    """What the proxy hands OpenCode -> (prompt, system): the system (and developer) messages as its instructions, the
+    rest as one prompt, each message a "[role]" block; only text parts are kept."""
+    out, system = [], []
     for m in messages:
         c = m.get("content")
         if isinstance(c, list):
             c = "\n".join(p.get("text", "") for p in c if isinstance(p, dict) and p.get("type") == "text")
-        out.append(f"[{m.get('role', 'user')}]\n{c or ''}")
-    return "\n\n".join(out)
+        role = m.get("role", "user")
+        if role in ("system", "developer"):
+            system.append(c or "")
+        else:
+            out.append(f"[{role}]\n{c or ''}")
+    return "\n\n".join(out), "\n\n".join(system)
 
 
 def _lines(text, head):
@@ -183,7 +190,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (ConnectionError, OSError):   # LENS cancelled and hung up: nobody to answer
+            pass
 
     def _err(self, code, msg, kind):
         self._send(code, {"error": {"message": msg, "type": kind}})
@@ -213,11 +223,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._err(404, f"no route POST {self.path}", "invalid_request_error")
         try:
             req = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
-            prompt = flatten(req["messages"])
+            prompt, system = flatten(req["messages"])
         except (ValueError, KeyError, TypeError):
             return self._err(502, "invalid JSON body", "upstream_error")
         srv = self.server
-        srv.calls.append({"prompt": prompt, "messages": req["messages"], "stream": bool(req.get("stream"))})
+        srv.calls.append({"prompt": prompt, "system": system, "messages": req["messages"], "stream": bool(req.get("stream")),
+                          "model": req.get("model"), "response_format": req.get("response_format"),
+                          "temperature": req.get("temperature"),
+                          "headers": {k.lower(): v for k, v in self.headers.items() if k.lower().startswith("x-lens")}})
         if "slow" in srv.modes:
             time.sleep(30)
         time.sleep(srv.delay)
@@ -249,6 +262,7 @@ class FakeProxy:
             with open(shim, "w", encoding="utf-8") as fh:
                 fh.write("// placeholder: LENS's tests run tests/fake_proxy.py in its place\n")
         self.httpd = ThreadingHTTPServer(("127.0.0.1", self.port), Handler)
+        self.httpd.block_on_close = False   # a slow answer left behind by a cancel does not hold up stop()
         self.httpd.key, self.httpd.modes, self.httpd.root, self.httpd.calls, self.httpd.delay = \
             self.key, self.modes, self.folder, [], self.delay
         self.port = self.httpd.server_address[1]

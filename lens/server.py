@@ -469,7 +469,9 @@ class Handler(BaseHTTPRequestHandler):
             self._gate()
             cid, r = self._case(body)
             decs = {x["id"]: x["decision"] for x in decision.case_view(cid, r)["items"]}
-            ctx = ai_tasks.chat_context(r, str(body.get("cycle") or "") or None, ai.settings()["mask"], decs)
+            asked = " ".join(t["content"] for t in turns if t["role"] == "user")   # every question so far: its topics stay
+            ctx = ai_tasks.chat_context(r, str(body.get("cycle") or "") or None, ai.settings()["mask"], decs,
+                                        question=asked, types=store.event_ids(cid))
             meta.update(case=cid, cycle=body.get("cycle"))
         first = (ctx["text"] + "\n\nQUESTION\n" + turns[0]["content"]) if ctx["text"] else turns[0]["content"]
         msgs = [{"role": "user", "content": first}] + turns[1:]
