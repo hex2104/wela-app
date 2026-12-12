@@ -1,86 +1,430 @@
-/* LENS - the AI panel: OpenCode (CodeMate) on this PC, tested, then tried on the open case. Loaded after app.js.
-   Its three tasks are the AI boxes of LENS's flow diagram at a first size: the LLM reviewer (one power cycle, from its own
-   lists, citing their events), the event learner (what an event ID means) and the AI summary. Case data is sent only once
-   the connection test has shown OpenCode's tools are locked (lens/ai.py). */
+/* LENS - the AI panel (the sparkle button in the top bar), everything AI in one place:
+     Summary     the whole case, or the power cycles you choose, with what LENS decided about each (decisions.js)
+     Chat        any question about the case, one power cycle of it, or nothing in particular
+     Learning    the ML model (retrain, versions), engineers' answers, the event types the AI learned and the case's new ones
+     Connection  CodeMate through the proxy (or OpenCode's program), tested before any case data is sent
+   Also the pieces decisions.js shares: cause chips and the answer renderer (short Markdown, citations that point at the
+   events). Loaded after app.js. */
 "use strict";
 
-const AI = { st: null, steps: null, report: "", task: "review", cycle: null, ev: null, text: "", res: {}, busy: null,
-  ids: null, idsFor: null, form: null, setOpen: null };
-const AI_TASKS = [
-  ["review", "Review a power cycle", "The LLM reviewer reads this power cycle's own lists and must cite their events. LENS checks every citation and sets the AI's verdict beside its rules'."],
-  ["explain", "Explain an event ID", "The event learner: what an event ID means, its category and severity, beside what LENS knows of it."],
-  ["summary", "Summarize the case", "The AI summary: the whole case in technical and in simple words."],
-];
-const AI_CAUSE = { drive: "The drive", software: "Software", user: "A person", power: "Power", unknown: "Can't tell" };
-const AI_SEV = { info: "info", warning: "warning", error: "error", critical: "error" };
+const AI = { st: null, view: null, steps: null, report: "", busy: null, form: null, setOpen: null, starting: false,
+  chats: {}, about: "case", cycle: "", audience: "technical", text: "", lib: null, learned: null };
+const AI_CAUSE = { drive: ["The drive", "c-drive"], software: ["Software", "c-sw"], user: ["A person", "c-user"],
+  power: ["Power", "c-power"], unknown: ["Can't tell", "c-unk"] };
 const aiJob = () => crypto.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 const aiOpen = () => $("#drawer").classList.contains("open") && !!$("#aiBody");
 const aiPct = (c) => (c == null ? "—" : `${Math.round(c * 100)}%`);
+const aiCauseWord = (c) => AI_CAUSE[c]?.[0] || c || "—";
+const aiCauseChip = (c, p) => (c ? `<span class="chip cause ${AI_CAUSE[c]?.[1] || "c-unk"}">${esc(aiCauseWord(c))}${p != null ? `<em>${aiPct(p)}</em>` : ""}</span>` : '<span class="muted small">—</span>');
+const aiAnyBusy = () => AI.busy || (typeof DEC !== "undefined" && DEC.busy);
+const aiUser = () => { const u = typeof Auth !== "undefined" ? Auth.user() : null; return u?.name || u?.email || ""; };
+function aiWhen(iso) {
+  const t = Date.parse(iso || ""); if (!t) return "";
+  const m = Math.round((Date.now() - t) / 60000);
+  return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : fmtTs(t / 1000, false);
+}
+async function aiCopy(text, what = "Copied") {
+  try { await navigator.clipboard.writeText(text); }
+  catch { const ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove(); }
+  toast(what);
+}
 
+/* ------------------------------------------------------------------ answers: short Markdown, citations, masked names */
+/* refs: {E12: {ok, line, idx}, T5: {ok}} from the server; masked: [[token, what it stands for]] (this PC only) */
+function aiInline(s, refs, masked) {
+  const codes = [];
+  let h = esc(s).replace(/`([^`]+)`/g, (_, c) => `\u0000${codes.push(c) - 1}\u0000`);
+  h = h.replace(/\[((?:[ETS]\d+)(?:\s*[,;]\s*[ETS]\d+)*)\]/g, (_, g) => g.split(/\s*[,;]\s*/).map((t) => aiCite(t, refs)).join(""));
+  h = h.replace(/\[((?:PC|USER|SERIAL)-\d+|USER)\]/g, (m, t) => {
+    const hit = (masked || []).find(([k]) => k === `[${t}]`);
+    return `<span class="maskt" title="${esc(hit ? `Masked before sending: ${hit[1]}` : "Masked before sending")}">${esc(t)}</span>`;
+  });
+  h = h.replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>").replace(/(^|[^*\w])\*([^*\n]+)\*(?!\w)/g, "$1<i>$2</i>");
+  return h.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${esc(codes[+i])}</code>`);
+}
+function aiCite(t, refs) {
+  const r = refs?.[t];
+  if (t[0] === "E") {
+    const ok = r ? r.ok : false;
+    return `<button type="button" class="cite ${ok ? "" : "bad"}" data-tag="${t}" ${r?.idx != null ? `data-idx="${r.idx}"` : ""} title="${esc(ok ? r.line || t : "Not in what LENS sent: the AI made this one up")}">${t}</button>`;
+  }
+  return r && !r.ok ? `<span class="cite bad" title="There is no ${t} in this case">${t}</span>` : `<a class="cyc cite-c" data-id="${t}" title="Open ${t}">${t}</a>`;
+}
+function aiMd(text, refs, masked) {
+  const lines = String(text || "").replace(/\r/g, "").split("\n"), out = [];
+  let i = 0;
+  const inl = (s) => aiInline(s, refs, masked);
+  while (i < lines.length) {
+    const ln = lines[i];
+    if (/^\s*```/.test(ln)) {
+      const body = []; i++;
+      while (i < lines.length && !/^\s*```/.test(lines[i])) body.push(lines[i++]);
+      i++; out.push(`<pre class="data">${esc(body.join("\n"))}</pre>`); continue;
+    }
+    if (!ln.trim()) { i++; continue; }
+    const hd = /^\s*#{1,6}\s+(.*)$/.exec(ln);
+    if (hd) { out.push(`<p class="md-h">${inl(hd[1])}</p>`); i++; continue; }
+    if (/^\s*\|.*\|\s*$/.test(ln) && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1] || "")) {
+      const cells = (s) => s.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+      const head = cells(ln); i += 2;
+      const rows = [];
+      while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) rows.push(cells(lines[i++]));
+      out.push(`<div class="md-t"><table class="t"><thead><tr>${head.map((c) => `<th>${inl(c)}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${inl(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`);
+      continue;
+    }
+    const li = /^\s*([-*•]|\d+[.)])\s+(.*)$/.exec(ln);
+    if (li) {
+      const ordered = /\d/.test(li[1]), items = [];
+      while (i < lines.length) {
+        const m = /^\s*([-*•]|\d+[.)])\s+(.*)$/.exec(lines[i]);
+        if (m && /\d/.test(m[1]) === ordered) { items.push(m[2]); i++; }
+        else if (lines[i].trim() && /^\s{2,}/.test(lines[i]) && items.length) { items[items.length - 1] += " " + lines[i].trim(); i++; }
+        else break;
+      }
+      out.push(`<${ordered ? "ol" : "ul"}>${items.map((x) => `<li>${inl(x)}</li>`).join("")}</${ordered ? "ol" : "ul"}>`);
+      continue;
+    }
+    const para = [];
+    while (i < lines.length && lines[i].trim() && !/^\s*([-*•]|\d+[.)])\s+|^\s*```|^\s*#{1,6}\s/.test(lines[i]) && !/^\s*\|.*\|\s*$/.test(lines[i])) para.push(lines[i++]);
+    if (para.length) out.push(`<p>${inl(para.join(" "))}</p>`); else i++;
+  }
+  return `<div class="md">${out.join("")}</div>`;
+}
+/* a citation clicked: the event in the open power cycle's panel (scrolled to and lit), else the power cycle */
+function aiGoCite(el, cycle) {
+  const idx = el.dataset.idx;
+  const hit = idx != null && $(`#drawer .dr-b [data-idx="${CSS.escape(idx)}"]`);
+  if (hit && !$("#aiBody")) {
+    const row = hit.closest(".wrow, .evi") || hit;
+    row.scrollIntoView({ behavior: "smooth", block: "center" });
+    row.classList.remove("flash"); void row.offsetWidth; row.classList.add("flash");
+    return;
+  }
+  if (cycle && S.c?.items.some((x) => x.id === cycle)) { openDetail(cycle); setTimeout(() => { const e = idx != null && $(`#drawer .dr-b [data-idx="${CSS.escape(idx)}"]`); if (e) aiGoCite(el); }, 250); }
+  else toast(el.title || el.dataset.tag);
+}
+
+/* ------------------------------------------------------------------ the power cycle picker: Chat (one), Summary (many) */
+/* P: {key, items: [{id, type, time, subtype, review, extra}], multi, q (what is typed), f (the chip: all, a kind, review),
+   sel (a Set when multi, else an id), review (offer a "Need review" chip)}. Typing an ID or its number puts that one first
+   and the nearest numbers after it; anything else (a date, a word) narrows the list. */
+const CP_KINDS = [["hard", "Hard"], ["restart", "Restart"], ["shutdown", "Shutdown"], ["sleep", "Sleep"], ["unknown", "Undetermined"]];
+const CP_MAX = 300;   // rows drawn at once: typing finds the rest
+function cpMatch(items, raw) {
+  const q = (raw || "").trim().toLowerCase();
+  if (!q) return items;
+  const m = /^([ts]?)\s*(\d+)$/.exec(q);
+  if (m) {
+    const n = +m[2], p = m[1].toUpperCase();
+    return items.filter((x) => !p || x.id[0] === p).map((x) => [x, Math.abs(+x.id.slice(1) - n)]).sort((a, b) => a[1] - b[1]).map(([x]) => x);
+  }
+  return items.filter((x) => `${x.id} ${TYPES[x.type]?.label || ""} ${x.subtype || ""} ${fmt(x.time, false)}`.toLowerCase().includes(q));
+}
+const cpShown = (P) => cpMatch(P.items.filter((x) => P.f === "all" || (P.f === "review" ? x.review : x.type === P.f)), P.q);
+function cpChips(P) {
+  const n = (f) => P.items.filter((x) => (f === "review" ? x.review : x.type === f)).length;
+  return [["all", "All", P.items.length], ...(P.review ? [["review", "Need review", n("review")]] : []), ...CP_KINDS.map(([k, l]) => [k, l, n(k)])]
+    .filter(([k, , c]) => k === "all" || c)
+    .map(([k, l, c]) => `<button class="fchip ${P.f === k ? "on" : ""}" data-cpf="${k}">${l}<span class="badge">${c}</span></button>`).join("");
+}
+function cpRows(P) {
+  const rows = cpShown(P);
+  if (!rows.length) return `<div class="muted small cp-none">No power cycle matches${P.q ? ` “${esc(P.q)}”` : ""}.</div>`;
+  return rows.slice(0, CP_MAX).map((x) => {
+    const on = P.multi ? P.sel.has(x.id) : P.sel === x.id;
+    return `<div class="cp-it ${on ? "on" : ""}" data-id="${esc(x.id)}">${P.multi ? `<i class="cp-box">${on ? ICON.check : ""}</i>` : ""}<b class="mono">${esc(x.id)}</b>${chip(x.type)}
+      <span class="cp-t" title="${esc(fmt(x.time))}">${fmt(x.time, false).slice(5)}</span><span class="cp-sub" title="${esc(x.subtype || "")}">${esc(x.subtype || "")}</span>${x.extra || ""}</div>`;
+  }).join("") + (rows.length > CP_MAX ? `<div class="muted small cp-none">${(rows.length - CP_MAX).toLocaleString()} more: type an ID to find it</div>` : "");
+}
+function cpFoot(P) {
+  const n = cpShown(P).length;
+  return `${P.sel.size ? `<b>${P.sel.size} ticked</b><button class="lnk" data-cp-clear>Clear</button>` : '<span class="muted">Nothing ticked: the ones shown are used</span>'}
+    <span class="spacer"></span>${n && n !== P.sel.size ? `<button class="lnk" data-cp-all>Tick all ${n} shown</button>` : ""}`;
+}
+function cpHtml(P) {
+  return `<div class="cp" data-cp="${P.key}"><input type="search" class="cp-q" placeholder="Type a power cycle: T5, 5, a date or a word" value="${esc(P.q)}" autocomplete="off" spellcheck="false">
+    <div class="cp-f">${cpChips(P)}</div><div class="cp-list scrl">${cpRows(P)}</div>${P.multi ? `<div class="cp-foot">${cpFoot(P)}</div>` : ""}</div>`;
+}
+/* onChange(P, "view" | "pick", id): the list was narrowed, or a power cycle chosen (or ticked) */
+function cpWire(root, P, onChange) {
+  const el = root.querySelector(`[data-cp="${P.key}"]`); if (!el) return;
+  const q = el.querySelector(".cp-q");
+  const redraw = () => {
+    el.querySelector(".cp-list").innerHTML = cpRows(P);
+    el.querySelector(".cp-f").innerHTML = cpChips(P);
+    if (P.multi) el.querySelector(".cp-foot").innerHTML = cpFoot(P);
+  };
+  const pick = (id) => {
+    if (P.multi) { if (P.sel.has(id)) P.sel.delete(id); else P.sel.add(id); redraw(); } else P.sel = id;
+    onChange(P, "pick", id);
+  };
+  q.oninput = debounce(() => { P.q = q.value; redraw(); onChange(P, "view"); }, 120);
+  q.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); const first = cpShown(P)[0]; if (first) pick(first.id); } };
+  el.onclick = (e) => {
+    const f = e.target.closest("[data-cpf]"); if (f) { P.f = f.dataset.cpf; redraw(); return onChange(P, "view"); }
+    if (e.target.closest("[data-cp-all]")) { cpShown(P).forEach((x) => P.sel.add(x.id)); redraw(); return onChange(P, "pick"); }
+    if (e.target.closest("[data-cp-clear]")) { P.sel.clear(); redraw(); return onChange(P, "pick"); }
+    const it = e.target.closest(".cp-it"); if (it) pick(it.dataset.id);
+  };
+}
+
+/* ------------------------------------------------------------------ the panel */
 async function openAI(o = {}) {
-  if (o.task) AI.task = o.task;
-  if (o.cycle) AI.cycle = o.cycle;
+  if (o.view) AI.view = o.view;
+  if (o.cycle) { AI.about = "cycle"; AI.cycle = o.cycle; AI.view = o.view || "chat"; }
   openDrawer(`<div class="dr-h"><div style="flex:1;min-width:0">
-      <div class="row" style="gap:6px"><span class="chip ai">${ICON.ai}AI</span><span class="muted small">preview</span></div>
-      <h2>AI assistant</h2><div class="muted small">CodeMate through OpenCode, run on this PC · LENS itself makes no network calls</div></div>
+      <div class="row" style="gap:6px"><span class="chip ai">${ICON.ai}AI</span><span class="muted small" id="aiRoad"></span></div>
+      <h2>AI assistant</h2><div class="muted small">CodeMate, through the proxy on this PC · LENS sends nothing anywhere else</div></div>
       <button class="icon-btn dr-close" aria-label="Close">${ICON.x}</button></div>
+    <div class="ai-tabs" id="aiTabs"></div>
     <div class="dr-b" id="aiBody"><div class="loading"><div class="spin"></div></div></div>`);
   S.selected = null; $$("#cyc tr.sel").forEach((r) => r.classList.remove("sel"));
-  try { AI.st = await api("/api/ai"); } catch (e) { AI.st = { error: e.message }; }
-  if (S.c && AI.idsFor !== S.c.id) aiLoadIds();
+  await aiStatus();
+  if (!AI.view) AI.view = !AI.st?.ready ? "conn" : S.c ? "summary" : "chat";
   drawAI();
 }
-async function aiLoadIds() {
-  const id = S.c.id;
-  AI.idsFor = id; AI.ids = null;
-  try {
-    const rows = await api(`/api/cases/${encodeURIComponent(id)}/ids`);
-    /* IDs LENS does not use yet first, then those with errors or warnings, then the most logged */
-    rows.sort((a, b) => (!!a.u - !!b.u) || (b.er + b.wa) - (a.er + a.wa) || b.n - a.n);
-    if (AI.idsFor === id) AI.ids = rows;
-  } catch { if (AI.idsFor === id) AI.ids = []; }
-  if (aiOpen()) drawAI();
+async function aiStatus() {
+  try { AI.st = await api("/api/ai"); } catch (e) { AI.st = { error: e.message }; }
+  aiDot();
+  return AI.st;
 }
-
-/* ------------------------------------------------------------------ drawing */
 function drawAI() {
   const b = $("#aiBody"); if (!b) return;
   const st = AI.st || {};
-  b.innerHTML = `<div class="sec">${aiConnHtml()}</div>
-    <div class="sec"><h4>Try it on this case</h4>${aiCaseHtml()}</div>
-    <div class="sec"><h4>Ask anything</h4>
-      <textarea id="aiText" rows="3" placeholder="e.g. What does Kernel-Power event 41 mean?">${esc(AI.text)}</textarea>
-      <div class="row" style="margin-top:8px"><span class="muted small">Only what you type is sent.</span><span class="spacer"></span>
-        <button class="btn" id="aiSend" ${AI.busy ? "disabled" : ""}>Send</button></div>
-      <div class="ai-res" id="aiRes-ask">${aiResHtml("ask")}</div></div>
-    ${st.log ? `<div class="muted small ai-foot">Every question and answer is logged on this PC, in <span class="mono">${esc(st.log)}</span></div>` : ""}`;
-  aiWire();
+  $("#aiRoad").textContent = st.uses === "cli" ? "OpenCode program" : "CodeMate proxy";
+  const tabs = [["summary", "Summary"], ["chat", "Chat"], ["learn", "Learning"], ["conn", "Connection"]];
+  $("#aiTabs").innerHTML = `<div class="seg">${tabs.map(([k, l]) => `<button data-v="${k}" class="${AI.view === k ? "on" : ""}">${l}${k === "conn" ? `<i class="ai-dot ${aiDotCls()}"></i>` : ""}</button>`).join("")}</div>`;
+  $$("#aiTabs button").forEach((x) => (x.onclick = () => { AI.view = x.dataset.v; drawAI(); }));
+  if (AI.view === "conn") { b.innerHTML = aiConnHtml(); aiWireConn(); }
+  else if (AI.view === "learn") { b.innerHTML = aiLearnHtml(); aiWireLearn(); if (!AI.lib) aiLoadLearn(); }
+  else if (AI.view === "summary" && typeof decSummaryHtml === "function") { b.innerHTML = decSummaryHtml(); decWireSummary(); }
+  else { AI.view = "chat"; b.innerHTML = aiAskHtml(); aiWireAsk(); }
 }
+const aiDotCls = () => { const st = AI.st || {}, p = st.proxy || {}; return st.ready ? "ok" : (st.uses === "cli" ? st.program?.path : p.up) ? "warn" : "off"; };
+function aiDot() {
+  const btn = $("#aiBtn"); if (!btn) return;
+  btn.classList.remove("dot-ok", "dot-warn", "dot-off"); btn.classList.add(`dot-${aiDotCls()}`);
+  const st = AI.st || {};
+  btn.title = st.ready ? "AI assistant · ready" : `AI assistant · ${st.why || st.error || "not connected"}`;
+}
+
+/* ------------------------------------------------------------------ Ask LENS */
+const aiChatKey = () => `${AI.about === "none" || !S.c ? "-" : S.c.id}|${AI.about === "cycle" ? AI.cycle : ""}|${AI.audience}`;
+const aiTurns = () => (AI.chats[aiChatKey()] = AI.chats[aiChatKey()] || []);
+function aiAskHtml() {
+  const st = AI.st || {}, c = S.c;
+  if (!c && AI.about !== "none") AI.about = "none";
+  const items = c ? c.items : [];
+  if (AI.about === "cycle" && !items.some((x) => x.id === AI.cycle)) AI.cycle = (items.find((x) => x.type === "hard") || items[0])?.id || "";
+  const turns = aiTurns(), caseData = AI.about !== "none";
+  const sugg = !caseData ? ["What does Kernel-Power event 41 mean?", "How can a log tell a hard shutdown from a normal one?", "What is a Storport reset (event 129)?"]
+    : AI.about === "cycle" ? [`Why did ${AI.cycle} happen?`, `Was the drive involved in ${AI.cycle}?`, `Explain ${AI.cycle} for a customer`]
+      : ["Why did the hard shutdowns happen?", `Did the ${HV()} drive cause any shutdown?`, "Which shutdowns need an engineer, and why?", "Write a short note for the customer"];
+  const cur = items.find((x) => x.id === AI.cycle);
+  const about = AI.about === "none" ? "No case data" : AI.about === "cycle" && cur ? `${cur.id} · ${TYPES[cur.type].label}` : "This case";
+  return `<div class="chat-ctx">
+      <div class="menu cp-menu ${AI.aboutOpen ? "open" : ""}" id="aiAboutM"><button class="btn small cp-btn" id="aiAboutB" title="What the chat is about">About: <b>${esc(about)}</b> ▾</button>
+        <div class="menu-pop cp-pop" id="aiAboutP">${c ? `<a data-about="case" class="${AI.about === "case" ? "on" : ""}">This case<small>its verdicts and power cycles</small></a>` : ""}
+          <a data-about="none" class="${AI.about === "none" ? "on" : ""}">No case data<small>only what you type</small></a>
+          ${c ? `<div class="cp-h">Or one power cycle</div>${cpHtml(aiChatPicker())}` : ""}</div></div>
+      <span class="spacer"></span>
+      <div class="seg mini" id="aiAud" title="Who the answer is for">${[["technical", "Engineer"], ["simple", "Simple"]].map(([k, l]) => `<button data-a="${k}" class="${AI.audience === k ? "on" : ""}">${l}</button>`).join("")}</div>
+    </div>
+    ${caseData && !st.ready ? `<div class="ai-gate">${ICON.info}<span>${esc(st.why || "Run the connection test first")}. Case data is sent only after the test shows the AI cannot use tools. <a data-go="conn">Connection ›</a></span></div>` : ""}
+    <div class="chat" id="aiChat">${turns.length ? turns.map(aiTurnHtml).join("") : `<div class="chat-empty">
+        <div class="chat-hi">${ICON.ai}<div><b>Ask anything about ${caseData ? (AI.about === "cycle" ? esc(AI.cycle) : "this case") : "Windows event logs"}</b>
+          <div class="muted small">${caseData ? "LENS sends the case's verdicts and lists, masked; the answer cites them, and you can click each citation." : "Only what you type is sent."}</div></div></div>
+        <div class="sugg">${sugg.map((x) => `<button class="fchip" data-q="${esc(x)}">${esc(x)}</button>`).join("")}</div></div>`}
+      ${AI.busy?.task === "chat" ? aiWaitHtml() : ""}</div>
+    <div class="chat-in"><textarea id="aiText" rows="2" placeholder="Ask about ${AI.about === "cycle" ? esc(AI.cycle) : caseData ? "this case" : "event logs"}…  (Ctrl+Enter sends)">${esc(AI.text)}</textarea>
+      <div class="col"><button class="btn primary" id="aiSend" ${aiAnyBusy() ? "disabled" : ""}>${ICON.ai} Ask</button>
+        ${turns.length ? '<button class="btn ghost small" id="aiClear" title="Start a new conversation">New chat</button>' : ""}</div></div>
+    ${st.log ? `<div class="muted small ai-foot">Every question and answer is logged on this PC: <span class="mono">${esc(st.log)}</span></div>` : ""}`;
+}
+/* the chat's power cycle picker: one, any kind (sleeps too), kept while the case is open */
+function aiChatPicker() {
+  if (AI.cp?.case !== S.c.id) AI.cp = { case: S.c.id, key: "chat", multi: false, q: "", f: "all", sel: null };
+  AI.cp.items = S.c.items.map((x) => ({ id: x.id, type: x.type, time: x.time, subtype: x.subtype }));
+  AI.cp.sel = AI.about === "cycle" ? AI.cycle : null;
+  return AI.cp;
+}
+function aiTurnHtml(t) {
+  if (t.role === "user") return `<div class="msg me"><div class="bubble">${esc(t.content)}</div></div>`;
+  if (t.error) return `<div class="msg ai"><span class="av">${ICON.ai}</span><div class="err" style="display:block">${esc(t.error)}</div></div>`;
+  const bad = Object.values(t.refs || {}).filter((r) => !r.ok).length;
+  return `<div class="msg ai"><span class="av">${ICON.ai}</span><div class="msg-b">${aiMd(t.content, t.refs, t.masked)}
+    ${bad ? `<div class="flagbox warn">${ICON.warn}<span>${bad} citation${bad > 1 ? "s" : ""} in red point at nothing LENS sent: don't rely on ${bad > 1 ? "them" : "it"}.</span></div>` : ""}
+    <div class="msg-meta">${[t.seconds != null && `${t.seconds} s`, t.model].filter(Boolean).map(esc).join(" · ")}<button class="lnk" data-copy="${esc(t.content)}">Copy</button></div></div></div>`;
+}
+function aiWaitHtml() {
+  return `<div class="msg ai wait"><span class="av">${ICON.ai}</span><div class="dots"><i></i><i></i><i></i></div>
+    <span class="muted small" id="aiClock">${fmtDur((Date.now() - AI.busy.t0) / 1000)}</span><button class="btn ghost small" id="aiStop">Cancel</button></div>`;
+}
+function aiWireAsk() {
+  const b = $("#aiBody");
+  const menu = $("#aiAboutM"), pop = $("#aiAboutP");
+  const shut = () => { AI.aboutOpen = false; menu?.classList.remove("open"); };
+  $("#aiAboutB").onclick = (e) => {   // opened, it stays open while used; a click elsewhere closes it
+    e.stopPropagation();
+    AI.aboutOpen = !menu.classList.contains("open"); menu.classList.toggle("open", AI.aboutOpen);
+    if (AI.aboutOpen) { pop.querySelector(".cp-q")?.focus(); document.addEventListener("click", shut, { once: true }); }
+  };
+  pop.onclick = (e) => {
+    e.stopPropagation();
+    const a = e.target.closest("[data-about]"); if (a) { AI.about = a.dataset.about; shut(); drawAI(); }
+  };
+  if (S.c) cpWire(pop, AI.cp, (P, why, id) => { if (why === "pick") { AI.about = "cycle"; AI.cycle = id; shut(); drawAI(); } });
+  $$("#aiAud button").forEach((x) => (x.onclick = () => { AI.audience = x.dataset.a; drawAI(); }));
+  const ta = $("#aiText");
+  ta.oninput = () => (AI.text = ta.value);
+  ta.onkeydown = (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) aiSend(); };
+  $("#aiSend").onclick = () => aiSend();
+  $("#aiClear")?.addEventListener("click", () => { AI.chats[aiChatKey()] = []; drawAI(); });
+  b.onclick = (e) => {
+    const q = e.target.closest("[data-q]"); if (q) return aiSend(q.dataset.q);
+    if (e.target.closest("#aiStop")) return aiCancel();
+    if (e.target.closest("[data-go]")) { AI.view = e.target.closest("[data-go]").dataset.go; return drawAI(); }
+    const cp = e.target.closest("[data-copy]"); if (cp) return aiCopy(cp.dataset.copy, "Answer copied");
+    const ci = e.target.closest(".cite[data-tag]"); if (ci) return aiGoCite(ci, AI.about === "cycle" ? AI.cycle : null);
+    const a = e.target.closest("a.cyc"); if (a) return openDetail(a.dataset.id);
+  };
+  const ch = $("#aiChat"); ch.scrollTop = ch.scrollHeight;
+}
+async function aiSend(q) {
+  const text = (q ?? AI.text).trim();
+  if (!text) return toast("Type a question first");
+  if (aiAnyBusy()) return toast("The AI is still answering");
+  const key = aiChatKey(), turns = aiTurns(), about = AI.about;
+  turns.push({ role: "user", content: text });
+  if (q == null) AI.text = "";
+  const body = { job: aiJob(), audience: AI.audience, turns: turns.filter((t) => !t.error).map(({ role, content }) => ({ role, content })) };
+  if (about !== "none" && S.c) { body.case = S.c.id; if (about === "cycle") body.cycle = AI.cycle; }
+  AI.busy = { task: "chat", job: body.job, t0: Date.now() };
+  if (aiOpen()) drawAI();
+  const tick = setInterval(() => { const c = $("#aiClock"); if (c && AI.busy) c.textContent = fmtDur((Date.now() - AI.busy.t0) / 1000); }, 500);
+  try {
+    const r = await api("/api/ai/chat", { method: "POST", body: JSON.stringify(body) });
+    (AI.chats[key] = AI.chats[key] || []).push(r.ok ? { role: "assistant", content: r.answer, refs: r.refs, masked: r.masked, seconds: r.seconds, model: r.model }
+      : { role: "assistant", content: "", error: r.error || "No answer" });
+  } catch (e) {
+    (AI.chats[key] = AI.chats[key] || []).push({ role: "assistant", content: "", error: e.data?.cancelled ? "Stopped" : e.message });
+  } finally { clearInterval(tick); AI.busy = null; }
+  if (aiOpen()) drawAI(); else toast("The AI answered · open the AI panel to see it");
+}
+async function aiCancel() {
+  const b = AI.busy || (typeof DEC !== "undefined" && DEC.busy); if (!b) return;
+  try { await api(`/api/ai/cancel/${encodeURIComponent(b.job)}`, { method: "POST", body: "{}" }); } catch { /* it finished */ }
+}
+
+/* ------------------------------------------------------------------ Learning: the model, engineers' answers, learned types */
+async function aiLoadLearn() {
+  try { [AI.lib, AI.learned] = await Promise.all([api("/api/ai/library"), api("/api/ai/learned")]); } catch { AI.lib = AI.lib || []; AI.learned = AI.learned || []; }
+  if (aiOpen() && AI.view === "learn") drawAI();
+}
+function aiModelHtml(m, full = true) {
+  const cur = m?.current;
+  if (!cur) return `<div class="note">No model yet: it is trained the first time a case's AI decisions are opened.</div>`;
+  const ck = cur.check;
+  const check = !ck ? "" : ck.share ? `Checked on the rules' verdicts: ${aiPct(ck.new)} agreement (v${ck.old_v}: ${aiPct(ck.old)}).`
+    : `Checked on ${ck.on}: it got ${ck.new} of ${ck.n} right (v${ck.old_v}: ${ck.old}).`;
+  return `<div class="mdl">
+      <div class="mdl-h"><span class="mdl-v">v${cur.v}</span><div><b>ML model in use</b><div class="muted small">trained ${aiWhen(cur.time)} · ${cur.silver} rule verdicts + ${cur.gold} engineers' answers · ${cur.features} inputs</div></div>
+        <span class="spacer"></span><button class="btn small" data-train="1" ${aiAnyBusy() || AI.training ? "disabled" : ""}>${AI.training ? "Training…" : "Retrain"}${m.pending ? ` <span class="badge">${m.pending} new</span>` : ""}</button></div>
+      <div class="mdl-stats"><div><b>${aiPct(cur.agree_rules)}</b><span>agrees with the rules</span></div><div><b>${cur.gold ? `${cur.gold_right}/${cur.gold}` : "—"}</b><span>engineers' answers it gets right</span></div><div><b>${m.learned}</b><span>event types learned</span></div></div>
+      ${check ? `<div class="muted small">${esc(check)}</div>` : ""}
+      ${full && m.versions?.length > 1 ? `<details class="ai-det"><summary>Versions · ${m.versions.length}</summary><ul class="vers">${m.versions.map((v) => `<li><b>v${v.v}</b><span class="chip ${v.status === "in use" ? "healthy" : v.status === "kept aside" ? "warning" : "nodata"}">${esc(v.status)}</span><span class="muted small">${esc(aiWhen(v.time))} · ${v.silver}+${v.gold} examples${v.check ? ` · ${v.check.share ? `${aiPct(v.check.new)} vs ${aiPct(v.check.old)}` : `${v.check.new}/${v.check.n} vs ${v.check.old}/${v.check.n}`}` : ""}</span>${v.status !== "in use" ? `<button class="lnk" data-use="${v.v}">Use this one</button>` : ""}</li>`).join("")}</ul></details>` : ""}
+      ${m.pending && m.pending < m.retrain_after ? `<div class="muted small">It retrains itself after ${m.retrain_after} new answers (${m.pending} so far).</div>` : ""}</div>`;
+}
+function aiLearnHtml() {
+  const m = AI.st?.model, lib = AI.lib, lrn = AI.learned;
+  return `<div class="sec"><h4>ML model · self-training</h4>${aiModelHtml(m)}
+      <div class="muted small" style="margin-top:8px">A new model is promoted only if it does at least as well on the power cycles engineers confirmed since the last one; otherwise the one in use stays.</div></div>
+    ${typeof decTypesSecHtml === "function" ? decTypesSecHtml() : ""}
+    <div class="sec"><h4>Engineers' answers · ${lib ? lib.length : "…"}</h4>
+      <div class="muted small" style="margin:-4px 0 8px">The model's training data, and the past cases the AI reviewer is shown.</div>
+      ${!lib ? '<div class="loading"><div class="spin"></div></div>' : !lib.length ? '<div class="note">None yet. Open a power cycle: its AI card asks “Is this the cause?”</div>'
+        : `<div class="scrl lib">${lib.map((e) => `<div class="lib-r"><b class="mono">${esc(e.cycle)}</b>${aiCauseChip(e.cause)}<span class="lib-t" title="${esc(e.desc || "")}">${esc(e.case_name)}${e.note ? ` · “${esc(e.note)}”` : ""}</span><span class="muted small">${esc(e.by || "engineer")} · ${esc(aiWhen(e.when))}</span></div>`).join("")}</div>`}</div>
+    ${lrn?.length ? `<div class="sec"><details class="ai-det"><summary>All event types the AI learned · ${lrn.length}</summary><div class="scrl lib">${lrn.map((r) => aiLearnedRow(r)).join("")}</div></details></div>` : ""}`;
+}
+const aiSevCls = { info: "info", warning: "warning", error: "error", critical: "error" };
+function aiLearnedRow(r, withProv = true) {
+  const off = r.status === "rejected";
+  return `<div class="lib-r ${off ? "off" : ""}">${withProv ? `<b class="mono">${esc(r.eid)}</b>` : ""}<span class="lib-t"><b>${esc(r.title || "")}</b>${withProv ? ` <span class="muted small">${esc(String(r.provider).replace("Microsoft-Windows-", ""))}</span>` : ""}<div class="muted small">${esc(r.meaning || "")}</div></span>
+    <span class="chips"><span class="chip other">${esc(r.category)}</span><span class="chip ${aiSevCls[r.severity] || "nodata"}">${esc(r.severity)}</span>${r.drive_related ? `<span class="chip samp">drive</span>` : ""}</span>
+    <button class="lnk" data-learned="${esc(JSON.stringify({ provider: r.provider, eid: r.eid, status: off ? "active" : "rejected" }))}">${off ? "Put back" : "Reject"}</button></div>`;
+}
+function aiWireLearn() {
+  $("#aiBody").onclick = async (e) => {
+    if (typeof decTypesClick === "function" && decTypesClick(e)) return;   // the case's new event types
+    const t = e.target.closest("[data-train]"); if (t) return aiTrain();
+    const u = e.target.closest("[data-use]");
+    if (u) { try { const r = await api("/api/ai/model/use", { method: "POST", body: JSON.stringify({ v: +u.dataset.use }) }); AI.st.model = r.model; toast(`Model v${u.dataset.use} in use`); if (typeof decRefresh === "function") decRefresh(); } catch (er) { toast(er.message); } return drawAI(); }
+    const l = e.target.closest("[data-learned]");
+    if (l) { await aiSetLearned(JSON.parse(l.dataset.learned)); drawAI(); }
+  };
+}
+async function aiSetLearned(body) {
+  try {
+    const r = await api("/api/ai/learned", { method: "POST", body: JSON.stringify({ ...body, by: aiUser() }) });
+    AI.learned = r.learned; if (AI.st) AI.st.model = r.model;
+    toast(body.status === "rejected" ? "Rejected: it leaves the rules at the next analysis" : "Put back in the rules");
+    if (typeof decRefresh === "function") decRefresh();
+  } catch (e) { toast(e.message); }
+}
+async function aiTrain() {
+  if (AI.training) return;
+  AI.training = true; if (aiOpen()) drawAI();
+  try {
+    const r = await api("/api/ai/model/train", { method: "POST", body: JSON.stringify({ reason: "retrained by " + (aiUser() || "an engineer") }) });
+    if (AI.st) AI.st.model = r.model;
+    toast(r.promoted ? `Model v${r.entry.v} promoted` : `v${r.entry.v} did worse: kept aside, v${r.model.current?.v} stays in use`);
+    if (typeof decRefresh === "function") decRefresh();
+  } catch (e) { toast(e.message); }
+  finally { AI.training = false; }
+  if (aiOpen()) drawAI();
+}
+
+/* ------------------------------------------------------------------ Connection */
 function aiConnHtml() {
-  const st = AI.st || {}, s = st.settings || {}, v = st.verified, prog = st.program || {}, testing = AI.busy?.task === "test";
-  const [cls, label] = testing ? ["restart", "Testing…"] : st.error ? ["error", "Error"] : !prog.path ? ["error", "Not found"]
-    : st.ready ? ["healthy", "Ready"] : v && !v.lock ? ["error", "Not locked"] : ["nodata", "Not tested"];
-  const line = st.error ? st.error : !prog.path ? prog.how
-    : st.ready ? `OpenCode ${v.version || ""} · ${s.model || "OpenCode's default model"} · tested ${aiWhen(v.time)}`
-    : `${prog.path} · ${prog.how}`;
+  const st = AI.st || {}, s = st.settings || {}, p = st.proxy || {}, testing = AI.busy?.task === "test", cli = st.uses === "cli";
+  let cls, label, line;
+  if (testing) [cls, label, line] = ["restart", "Testing…", "Step by step - a minute or two"];
+  else if (st.error) [cls, label, line] = ["error", "Error", st.error];
+  else if (cli) {
+    const v = st.verified, prog = st.program || {};
+    [cls, label] = !prog.path ? ["error", "Not found"] : st.ready ? ["healthy", "Ready"] : v && !v.lock ? ["error", "Not locked"] : ["warning", "Not tested"];
+    line = !prog.path ? prog.how : st.ready ? `OpenCode ${v.version || ""} · ${s.model || "OpenCode's default model"} · tested ${aiWhen(v.time)}` : `${prog.path} · ${prog.how}`;
+  } else if (!p.folder) [cls, label, line] = ["error", "Not found", p.how];
+  else if (!p.up) [cls, label, line] = ["nodata", "Stopped", `${p.error}${p.running ? " - its run.json says it runs: press Stop, then Start" : ""}`];
+  else if (p.auth === false) [cls, label, line] = ["error", "Key refused", "The proxy refused LENS's key: check ShimKey in its settings.json"];
+  else if (st.ready) [cls, label, line] = ["healthy", "Ready", `127.0.0.1:${p.port} · model ${p.model} · tested ${aiWhen(p.verified?.time)}`];
+  else if (p.verified && !p.verified.lock) [cls, label, line] = ["error", "Not locked", "The last test could not show that the proxy's tools are locked"];
+  else [cls, label, line] = ["warning", "Not tested", `Running on 127.0.0.1:${p.port} · model ${p.model} · ${st.why || "run the test"}`];
   const steps = AI.steps || [];
-  const f = AI.form || { program: s.program || "", model: s.model || "", timeout_s: s.timeout_s ?? 180, mask: s.mask !== false };
+  const f = AI.form || { backend: s.backend || "proxy", proxy_folder: s.proxy_folder || "", proxy_port: s.proxy_port || "", program: s.program || "", model: s.model || "", timeout_s: s.timeout_s ?? 180, mask: s.mask !== false };
   const models = [...new Set([...(st.models || []), f.model].filter(Boolean))];
-  const open = AI.setOpen ?? (!prog.path && !st.error);
-  return `<h4>Connection</h4>
-    <div class="ai-status"><span class="chip ${cls}">${label}</span><span class="ai-line">${esc(line)}</span><span class="spacer"></span>
-      <button class="btn ${testing ? "" : "primary"}" id="aiTest" ${AI.busy && !testing ? "disabled" : ""}>${testing ? "Cancel" : "Test connection"}</button></div>
-    ${steps.length || testing ? `<ul class="ai-steps" id="aiSteps">${aiStepsHtml()}</ul>` : ""}
-    ${steps.length && !testing ? `<div class="row ai-rep"><span class="spacer"></span><button class="btn ghost small" id="aiCopy" title="The checklist as text, to paste into a message">Copy report</button></div>` : ""}
-    <details class="ai-set" id="aiSet" ${open ? "open" : ""}><summary>Settings</summary>
+  const open = AI.setOpen ?? (!cli && !p.folder);
+  return `<div class="sec"><div class="conn ${cls}"><span class="chip ${cls}">${label}</span><div class="conn-t"><b>${cli ? "OpenCode program" : "CodeMate proxy"}</b><div class="muted small">${esc(line)}</div></div></div>
+      <div class="row conn-b">${cli ? "" : `<button class="btn" id="aiStart" ${p.up || !p.can_start || AI.starting ? "disabled" : ""} title="${esc(p.can_start ? "start.ps1, in a hidden window" : p.start_why || "")}">${AI.starting === "start" ? '<span class="spin ai-sp"></span> Starting…' : `${ICON.play} Start`}</button>
+        <button class="btn" id="aiStopPx" ${!p.up || !p.can_start || AI.starting ? "disabled" : ""} title="stop.ps1: ends the proxy and its OpenCode">${AI.starting === "stop" ? "Stopping…" : "Stop"}</button>`}
+        <span class="spacer"></span><button class="btn ${testing ? "" : "primary"}" id="aiTest" ${AI.busy && !testing ? "disabled" : ""}>${testing ? "Cancel" : "Test connection"}</button></div>
+      ${steps.length || testing ? `<ul class="ai-steps" id="aiSteps">${aiStepsHtml()}</ul>` : ""}
+      ${steps.length && !testing ? '<div class="row ai-rep"><span class="spacer"></span><button class="btn ghost small" id="aiCopy" title="The checklist as text, to paste into a message">Copy report</button></div>' : ""}
+      <div class="muted small" style="margin-top:10px">The test asks the AI to read a file LENS puts in the proxy's empty work folder: case data is sent only if it cannot.</div></div>
+    <div class="sec"><details class="ai-set" id="aiSet" ${open ? "open" : ""}><summary>Settings</summary>
       <div class="ai-form">
-        <label class="ai-f"><span>OpenCode program</span><input type="text" id="aiProg" value="${esc(f.program)}" placeholder="${esc(prog.path && !s.program ? prog.path : "opencode")}" spellcheck="false" autocomplete="off"></label>
-        <div class="muted small ai-hint">Empty: LENS looks for <span class="mono">opencode</span> on the PATH. To find it, run <span class="mono">where opencode</span> in a terminal on this PC, or see the command in the CodeMate terminal profile's settings.</div>
-        <label class="ai-f"><span>Model</span><select id="aiModel"><option value="">OpenCode's default</option>${models.map((m) => `<option value="${esc(m)}" ${m === f.model ? "selected" : ""}>${esc(m)}</option>`).join("")}</select></label>
+        <label class="ai-f"><span>Connection</span><select id="aiBackend"><option value="proxy">CodeMate proxy (recommended)</option><option value="auto">Auto: the proxy when it runs, else the program</option><option value="cli">OpenCode program</option></select></label>
+        ${f.backend !== "cli" ? `<label class="ai-f"><span>Proxy folder</span><input type="text" id="aiFolder" value="${esc(f.proxy_folder)}" placeholder="${esc(p.folder && !s.proxy_folder ? p.folder : "…\\proxy\\opencode-openai-shim")}" spellcheck="false" autocomplete="off"></label>
+        <div class="muted small ai-hint">The folder with <span class="mono">shim.mjs</span>. Empty: LENS looks next to its own folder.</div>
+        <label class="ai-f"><span>Port</span><span><input type="number" id="aiPort" min="1" max="65535" value="${esc(f.proxy_port)}" placeholder="${esc(p.port || 8000)}"> <span class="muted">empty: the proxy's ShimPort</span></span></label>
+        <div class="ai-f"><span>Key</span><span class="muted">${esc(p.key || "—")}</span></div>` : ""}
+        ${f.backend !== "proxy" ? `<label class="ai-f"><span>OpenCode program</span><input type="text" id="aiProg" value="${esc(f.program)}" placeholder="${esc(st.program?.path && !s.program ? st.program.path : "opencode")}" spellcheck="false" autocomplete="off"></label>
+        <label class="ai-f"><span>Model</span><select id="aiModel"><option value="">OpenCode's default</option>${models.map((m) => `<option value="${esc(m)}" ${m === f.model ? "selected" : ""}>${esc(m)}</option>`).join("")}</select></label>` : ""}
         <label class="ai-f"><span>Time limit</span><span><input type="number" id="aiTime" min="20" max="900" value="${esc(f.timeout_s)}"> seconds</span></label>
         <label class="ai-chk"><input type="checkbox" id="aiMask" ${f.mask ? "checked" : ""}> Mask the PC's name, people's accounts and drive serial numbers before sending</label>
         <div class="row"><span class="muted small" id="aiSetMsg"></span><span class="spacer"></span><button class="btn" id="aiSave" ${AI.busy ? "disabled" : ""}>Save</button></div>
-      </div></details>`;
+      </div></details></div>
+    ${st.log ? `<div class="muted small ai-foot">Settings: <span class="mono">${esc(st.file || "")}</span><br>Every question and answer is logged on this PC: <span class="mono">${esc(st.log)}</span></div>` : ""}`;
 }
 function aiStepsHtml() {
   const mark = (ok) => (ok === true ? ICON.check : ok === false ? ICON.x : "–");
@@ -88,186 +432,67 @@ function aiStepsHtml() {
   if (AI.busy?.task === "test") rows.push(`<li class="run"><i><span class="spin ai-sp"></span></i><b>Working…</b><span id="aiClock">${fmtDur((Date.now() - AI.busy.t0) / 1000)}</span></li>`);
   return rows.join("");
 }
-function aiCaseHtml() {
-  if (!S.c) return `<div class="note">Open a case to try the AI on it. Start with the demo case (<b>Try demo data</b>): its logs are made up, so nothing real is sent.</div>`;
-  const st = AI.st || {}, [, , what] = AI_TASKS.find(([k]) => k === AI.task);
-  let pick = "";
-  if (AI.task === "review") {
-    if (!S.c.items.some((x) => x.id === AI.cycle)) AI.cycle = (S.c.items.find((x) => x.type === "hard") || S.c.items[0])?.id || null;
-    pick = `<select id="aiCycle">${S.c.items.map((x) => `<option value="${esc(x.id)}" ${x.id === AI.cycle ? "selected" : ""}>${esc(`${x.id} · ${TYPES[x.type].short} · ${fmt(x.time, false)} · ${x.subtype}`)}</option>`).join("")}</select>`;
-  } else if (AI.task === "explain") {
-    const ids = AI.ids;
-    if (ids && ids.length && !ids.some((x) => aiEvKey(x) === AI.ev)) AI.ev = aiEvKey(ids[0]);
-    pick = !ids ? '<span class="muted small">Loading the case\'s event IDs…</span>' : !ids.length ? '<span class="muted small">No event IDs in this case.</span>'
-      : `<select id="aiEv">${ids.map((x) => `<option value="${esc(aiEvKey(x))}" ${aiEvKey(x) === AI.ev ? "selected" : ""}>${esc(`${x.p.replace("Microsoft-Windows-", "")} ${x.e} · ${x.n.toLocaleString()}×${x.er ? ` · ${x.er} errors` : ""}${x.wa ? ` · ${x.wa} warnings` : ""}${x.u ? "" : " · not used by LENS"}`)}</option>`).join("")}</select>`;
-  }
-  const can = st.ready && !AI.busy && (AI.task !== "explain" || AI.ev);
-  return `<div class="seg ai-seg" id="aiSeg">${AI_TASKS.map(([k, l]) => `<button data-t="${k}" class="${AI.task === k ? "on" : ""}">${l}</button>`).join("")}</div>
-    <div class="muted small ai-what">${esc(what)}</div>
-    <div class="row ai-pick">${pick.startsWith("<select") ? pick : `${pick}<span class="spacer"></span>`}<button class="btn primary" id="aiGo" ${can ? "" : "disabled"}>${ICON.ai} Ask AI</button></div>
-    ${st.ready ? "" : `<div class="muted small ai-gate">${ICON.info}<span>${esc(st.why || "Run the connection test first")}. LENS sends case data only after the test shows OpenCode's tools are locked.</span></div>`}
-    <div class="ai-res" id="aiRes-${AI.task}">${aiResHtml(AI.task)}</div>`;
-}
-const aiEvKey = (x) => `${x.k}|${x.p}|${x.e}`;
-function aiWhen(iso) {
-  const t = Date.parse(iso || ""); if (!t) return "";
-  const m = Math.round((Date.now() - t) / 60000);
-  return m < 1 ? "just now" : m < 60 ? `${m} min ago` : fmtTs(t / 1000, false);
-}
-
-/* ------------------------------------------------------------------ results */
-function aiResHtml(task) {
-  const b = AI.busy;
-  if (b && b.task === task) return `<div class="ai-wait"><span class="spin ai-sp"></span><span>Waiting for the AI… <b id="aiClock">${fmtDur((Date.now() - b.t0) / 1000)}</b></span><span class="spacer"></span><button class="btn ghost small" id="aiStop">Cancel</button></div>`;
-  const r = AI.res[task]; if (!r) return "";
-  if (task !== "ask" && r.case !== S.c?.id) return "";   // asked of another case
-  const x = r.checked;
-  const body = r.errorOnly || (!r.ok && !r.answer) ? `<div class="err" style="display:block">${esc(r.error || "No answer")}</div>`
-    : task === "review" && x ? aiReviewHtml(r, x) : task === "explain" && x ? aiExplainHtml(x) : task === "summary" && x ? aiSummaryHtml(x)
-    : `<div class="ai-ans">${esc(r.answer)}</div>`;
-  return `${task !== "ask" && r.label ? `<div class="ai-for muted small">${r.label}</div>` : ""}${body}${aiMetaHtml(r)}`;
-}
-function aiProblems(x) {
-  return x.problems?.length ? `<div class="flagbox warn">${ICON.warn}<span>${esc(x.problems.join(" · "))}</span></div>` : "";
-}
-function aiReviewHtml(r, x) {
-  if (!x.json) return aiProblems(x) + `<div class="ai-ans">${esc(r.answer)}</div>`;
-  const L = x.lens, mark = (ok) => (ok === true ? `<i class="ai-ok">${ICON.check}</i>` : ok === false ? `<i class="ai-no">${ICON.x}</i>` : '<i class="ai-na">–</i>');
-  const agree = x.decision === "agree";
-  return `<div class="assess">
-    <div class="ai-cmp"><span></span><b>Rules (LENS)</b><b>AI</b><span></span>
-      <span>Kind</span><span>${chip(L.verdict)}</span><span>${chip(x.verdict)}</span>${mark(x.agree.verdict)}
-      <span>Cause</span><span>${esc(AI_CAUSE[L.cause] || L.cause)}</span><span>${esc(AI_CAUSE[x.cause] || x.cause)}</span>${mark(x.agree.cause)}
-      <span>Confidence</span><span>${aiPct(L.confidence)}</span><span>${aiPct(x.confidence)}</span><span></span></div>
-    <div class="flagbox ${agree ? "ok" : "warn"}">${agree ? ICON.ok : ICON.warn}<span>${agree ? "They agree: the verdict stands." : `Needs review: ${esc(x.problems.join(" · "))}`}</span></div>
-    ${x.reasons.length ? `<ul class="reasons">${x.reasons.map((rs) => `<li>${esc(rs.text)} ${rs.events.map((e) => `<span class="chip ${e.ok ? "other" : "error"} etag" title="${esc(e.ok ? e.line : "Not in this power cycle's lists")}">${esc(e.tag)}</span>`).join(" ")}</li>`).join("")}</ul>
-      <div class="muted small" style="margin-top:6px">${x.found} of ${x.cited} cited event${x.cited === 1 ? " is" : "s are"} in this power cycle's lists · point at a tag to see the event.</div>` : ""}
-    ${x.technical ? `<div class="ai-sum"><b>Technical</b><p>${esc(x.technical)}</p></div>` : ""}
-    ${x.simple ? `<div class="ai-sum"><b>Simple</b><p>${esc(x.simple)}</p></div>` : ""}</div>`;
-}
-function aiExplainHtml(x) {
-  const L = x.lens || {};
-  const knows = L.title ? `“${esc(L.title)}”${L.use ? ` · ${esc(L.use)}` : " · not used in its rules"}` : "not in its reference yet";
-  if (!x.json) return aiProblems(x);
-  return `<div class="assess">
-    ${x.meaning ? `<div class="ai-mean">${esc(x.meaning)}</div>` : ""}
-    <div class="a-row"><span>Category</span><span class="chip other">${esc(x.category || "—")}</span></div>
-    <div class="a-row"><span>Severity</span><span class="chip ${AI_SEV[x.severity] || "nodata"}">${esc(x.severity || "—")}</span></div>
-    <div class="a-row"><span>About the drive?</span><span class="chip ${x.drive_related ? "samp" : "other"}">${x.drive_related ? "Yes" : "No"}</span></div>
-    <div class="a-row"><span>AI confidence</span>${x.confidence == null ? "—" : confBar(x.confidence)}</div>
-    ${x.use ? `<div class="muted small" style="margin-top:6px">How to use it: ${esc(x.use)}</div>` : ""}
-    ${aiProblems(x)}</div>
-    <div class="ai-lens"><b>LENS:</b> ${knows}</div>`;
-}
-function aiSummaryHtml(x) {
-  return `<div class="assess ai-sums">${aiProblems(x)}${x.technical ? `<div class="ai-sum"><b>Technical</b><p>${esc(x.technical)}</p></div>` : ""}${x.simple ? `<div class="ai-sum"><b>Simple</b><p>${esc(x.simple)}</p></div>` : ""}</div>`;
-}
-function aiMetaHtml(r) {
-  const bits = [r.seconds != null && `${r.seconds} s`, r.model, r.tokens && `${r.tokens.in.toLocaleString()} tokens in · ${r.tokens.out.toLocaleString()} out`].filter(Boolean);
-  return `${bits.length ? `<div class="ai-meta muted small">${esc(bits.join(" · "))}</div>` : ""}
-    ${r.masked?.length ? `<div class="ai-meta muted small">Masked before sending: ${r.masked.map(([t, v]) => `<span class="mono">${esc(t)}</span> ${esc(v)}`).join(" · ")}</div>` : ""}
-    ${r.prompt ? `<details class="ai-det"><summary>What was sent · ${r.prompt.length.toLocaleString()} characters</summary><pre class="data">${esc(r.prompt)}</pre></details>` : ""}
-    ${r.answer ? `<details class="ai-det"><summary>The answer as it came</summary><pre class="data">${esc(r.answer)}</pre></details>` : ""}`;
-}
-
-/* ------------------------------------------------------------------ actions */
-function aiWire() {
-  const b = $("#aiBody");
+function aiWireConn() {
+  $("#aiBackend").value = (AI.form || AI.st?.settings || {}).backend || "proxy";
+  $("#aiBackend").onchange = () => { aiForm(); drawAI(); };
   $("#aiTest").onclick = aiTest;
-  $("#aiCopy")?.addEventListener("click", () => aiCopy(AI.report || aiReportText()));
+  $("#aiCopy")?.addEventListener("click", () => aiCopy(AI.report || aiReportText(), "Report copied"));
   $("#aiSave").onclick = aiSave;
   $("#aiSet").ontoggle = (e) => (AI.setOpen = e.target.open);
-  ["aiProg", "aiModel", "aiTime", "aiMask"].forEach((id) => $("#" + id)?.addEventListener("input", aiForm));
+  ["aiFolder", "aiPort", "aiProg", "aiModel", "aiTime"].forEach((id) => $("#" + id)?.addEventListener("input", aiForm));
   $("#aiMask").onchange = aiForm;
-  $("#aiText").oninput = (e) => (AI.text = e.target.value);
-  $("#aiText").onkeydown = (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) aiRun("ask"); };
-  $("#aiSend").onclick = () => aiRun("ask");
-  $$("#aiSeg button", b).forEach((x) => (x.onclick = () => { AI.task = x.dataset.t; drawAI(); }));
-  $("#aiCycle")?.addEventListener("change", (e) => { AI.cycle = e.target.value; });
-  $("#aiEv")?.addEventListener("change", (e) => { AI.ev = e.target.value; });
-  $("#aiGo")?.addEventListener("click", () => aiRun(AI.task));
-  b.onclick = (e) => {
-    if (e.target.closest("#aiStop")) return aiCancel();
-    const a = e.target.closest("a.cyc"); if (a) openDetail(a.dataset.id);   // the power cycle that was reviewed
-  };
+  $("#aiStart")?.addEventListener("click", () => aiProxy("start"));
+  $("#aiStopPx")?.addEventListener("click", () => aiProxy("stop"));
 }
 function aiForm() {
-  AI.form = { program: $("#aiProg").value, model: $("#aiModel").value, timeout_s: $("#aiTime").value, mask: $("#aiMask").checked };
+  const v = (id) => $("#" + id)?.value;
+  const old = AI.form || { ...(AI.st?.settings || {}) };
+  AI.form = { ...old, backend: v("aiBackend") ?? old.backend, proxy_folder: v("aiFolder") ?? old.proxy_folder, proxy_port: v("aiPort") ?? old.proxy_port,
+    program: v("aiProg") ?? old.program, model: v("aiModel") ?? old.model, timeout_s: v("aiTime") ?? old.timeout_s, mask: $("#aiMask") ? $("#aiMask").checked : old.mask };
 }
 async function aiSave() {
   aiForm();
   const f = AI.form, msg = $("#aiSetMsg");
   try {
-    AI.st = await api("/api/ai/settings", { method: "POST", body: JSON.stringify({ ...f, program: f.program.trim(), timeout_s: +f.timeout_s }) });
-    AI.form = null; drawAI(); toast("AI settings saved");
+    AI.st = { ...(await api("/api/ai/settings", { method: "POST", body: JSON.stringify({ backend: f.backend, proxy_folder: (f.proxy_folder || "").trim(),
+      proxy_port: +f.proxy_port || 0, program: (f.program || "").trim(), model: f.model || "", timeout_s: +f.timeout_s, mask: !!f.mask }) })), model: AI.st?.model };
+    AI.form = null; aiDot(); drawAI(); toast("AI settings saved");
   } catch (e) { msg.textContent = e.message; msg.style.color = "var(--bad)"; }
 }
+async function aiProxy(what) {
+  AI.starting = what; drawAI();
+  try { const r = await api(`/api/ai/proxy/${what}`, { method: "POST", body: "{}" }); AI.st = { ...r.status, model: AI.st?.model }; toast(r.message || (what === "start" ? "Proxy started" : "Proxy stopped")); }
+  catch (e) { toast(e.message); await aiStatus(); }
+  finally { AI.starting = false; }
+  aiDot(); if (aiOpen()) drawAI();
+}
 async function aiTest() {
-  if (AI.busy) return AI.busy.task === "test" ? aiCancel() : toast("The AI is still answering");
+  if (aiAnyBusy()) return AI.busy?.task === "test" ? aiCancel() : toast("The AI is still answering");
   const job = aiJob();
   AI.busy = { task: "test", job, t0: Date.now() }; AI.steps = []; AI.report = "";
   drawAI();
   const poll = setInterval(async () => {
-    try {
-      const p = await api(`/api/ai/progress/${encodeURIComponent(job)}`);
-      if (AI.busy?.job === job && p.steps?.length >= AI.steps.length) AI.steps = p.steps;
-    } catch { /* finished meanwhile */ }
+    try { const p = await api(`/api/ai/progress/${encodeURIComponent(job)}`); if (AI.busy?.job === job && p.steps?.length >= AI.steps.length) AI.steps = p.steps; } catch { /* finished meanwhile */ }
     const ul = $("#aiSteps"); if (ul && AI.busy?.job === job) ul.innerHTML = aiStepsHtml();
   }, 600);
   try {
     const r = await api("/api/ai/test", { method: "POST", body: JSON.stringify({ job }) });
-    AI.steps = r.steps; AI.report = r.report; AI.st = r.status;
+    AI.steps = r.steps; AI.report = r.report;
   } catch (e) {
     AI.steps = [...(AI.steps || []), { key: "end", label: e.data?.cancelled ? "Stopped" : "Test failed", ok: e.data?.cancelled ? null : false, detail: e.data?.cancelled ? "" : e.message }];
   } finally { clearInterval(poll); AI.busy = null; }
-  try { AI.st = await api("/api/ai"); } catch { /* keep the last */ }
+  await aiStatus();
   if (aiOpen()) drawAI();
-}
-async function aiRun(task) {
-  if (AI.busy) return toast("The AI is still answering");
-  const body = { task, job: aiJob() };
-  let label = "";
-  if (task === "ask") {
-    body.text = AI.text.trim();
-    if (!body.text) return toast("Type a question first");
-  } else {
-    if (!S.c) return;
-    body.case = S.c.id;
-    if (task === "review") {
-      const it = S.c.items.find((x) => x.id === AI.cycle); if (!it) return toast("Choose a power cycle");
-      body.cycle = it.id; label = `${cycLink(it)} · ${esc(fmt(it.time, false))} · ${esc(it.subtype)}`;
-    } else if (task === "explain") {
-      const ev = (AI.ids || []).find((x) => aiEvKey(x) === AI.ev); if (!ev) return toast("Choose an event ID");
-      Object.assign(body, { provider: ev.p, eid: ev.e, log: ev.k });
-      label = `<span class="mono">${esc(`${ev.p} ${ev.e}`)}</span>`;
-    } else label = esc(S.c.case_name);
-  }
-  AI.busy = { task, job: body.job, t0: Date.now() };
-  if (aiOpen()) drawAI();
-  const tick = setInterval(() => { const c = $("#aiClock"); if (c && AI.busy) c.textContent = fmtDur((Date.now() - AI.busy.t0) / 1000); }, 500);
-  let r;
-  try { r = await api("/api/ai/ask", { method: "POST", body: JSON.stringify(body) }); }
-  catch (e) { r = { error: e.data?.cancelled ? "Stopped" : e.message, errorOnly: true }; }
-  finally { clearInterval(tick); AI.busy = null; }
-  AI.res[task] = { ...r, case: body.case, label };
-  if (aiOpen()) drawAI();
-  else toast(r.ok ? "The AI answered · open the AI panel to see it" : `AI: ${r.error || "no answer"}`);
-}
-async function aiCancel() {
-  const b = AI.busy; if (!b) return;
-  try { await api(`/api/ai/cancel/${encodeURIComponent(b.job)}`, { method: "POST", body: "{}" }); } catch { /* it finished */ }
+  if (typeof decRefresh === "function") decRefresh();
 }
 function aiReportText() {
   const mark = { true: "✓", false: "✗", null: "–" };
   return ["LENS AI connection test", ...(AI.steps || []).map((x) => `${mark[x.ok]} ${x.label}: ${x.detail}`)].join("\n");
 }
-async function aiCopy(text) {
-  try { await navigator.clipboard.writeText(text); }
-  catch {
-    const ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta); ta.select();
-    document.execCommand("copy"); ta.remove();
-  }
-  toast("Report copied");
-}
 
 $("#aiBtn")?.addEventListener("click", () => openAI());
+aiStatus();
+setInterval(() => {   // the dot on the AI button; the Connection view too, unless something in the panel is being typed into
+  if (document.hidden || aiAnyBusy()) return;
+  aiStatus().then(() => { if (aiOpen() && AI.view === "conn" && !AI.starting && !$("#aiBody").contains(document.activeElement)) drawAI(); });
+}, 30000);

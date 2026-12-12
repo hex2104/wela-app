@@ -21,8 +21,11 @@ TYPE_LABEL = {"shutdown": "Normal shutdown", "restart": "Restart", "hard": "Hard
               "unknown": "Undetermined", "sleep": "Sleep / resume"}
 
 # ----------------------------------------------------------------- what an export holds
-PARTS = ("summary", "cycles", "details", "drive", "apps", "quality")
-REPORT_PARTS = {"summary": True, "cycles": True, "details": True, "drive": False, "apps": False, "quality": True}
+PARTS = ("summary", "cycles", "details", "drive", "apps", "quality", "ai")
+REPORT_PARTS = {"summary": True, "cycles": True, "details": True, "drive": False, "apps": False, "quality": True, "ai": True}
+# the decision layer (lens/decision.py), when the export carries it as result["ai"]
+AI_CAUSE = {"drive": "The drive", "software": "Software", "user": "A person", "power": "Power", "unknown": "Can't tell"}
+AI_STATUS = {"agree": "Agreed", "partial": "Rules and model agree", "review": "Needs review", "confirmed": "Engineer"}
 
 
 def include_of(include=None, every=False) -> dict:
@@ -156,6 +159,59 @@ def rows(result: dict, offset_min: int = 0):
             "Evidence missing": "; ".join(it.get("evidence_missing", [])),
             "Flags": "; ".join(f["text"] for f in it.get("flags", [])),
         })
+        if result.get("ai"):
+            out[-1].update(_ai_cols(_ai_of(result, it["id"])))
+    return out
+
+
+def _ai_of(result: dict, cycle: str):
+    return ((result.get("ai") or {}).get("items") or {}).get(cycle)
+
+
+def _cause(c) -> str:
+    return AI_CAUSE.get(c, c or "")
+
+
+def _ai_cols(a) -> dict:
+    """The decision layer in a row: the decision, its probability, each voice, what the AI says and the engineer's answer."""
+    if not a:
+        return {"AI decision": "", "AI probability": "", "Rules say": "", "Model says": "", "AI reviewer says": "",
+                "What the AI says": "", "Engineer": ""}
+    d, m, c = a.get("decision") or {}, a.get("model"), a.get("confirmed")
+    rv = a.get("reviewer")
+    return {"AI decision": AI_STATUS.get(d.get("status"), "") + (f": {_cause(d.get('cause'))}" if d.get("cause") else ""),
+            "AI probability": round(d["probability"], 3) if d.get("probability") is not None else "",
+            "Rules say": _cause(a.get("rules")), "Model says": f"{_cause(m[0])} ({round(m[1] * 100)}%)" if m else "",
+            "AI reviewer says": "answer could not be checked" if rv == "unchecked" else _cause(rv) if rv else "not asked",
+            "What the AI says": (a.get("said") or {}).get("technical") or "",
+            "Engineer": f"{_cause(c['cause'])} - {c.get('by') or 'engineer'}" + (f": {c['note']}" if c.get("note") else "") if c else ""}
+
+
+def _plain(t: str) -> str:
+    """[T5] -> T5, [E3] -> E3: on paper there is nothing to click."""
+    return re.sub(r"\[((?:[ETS]\d+)(?:\s*,\s*[ETS]\d+)*)\]", r"\1", t or "")
+
+
+def _ai_sheets(result: dict, offset_min: int) -> list:
+    """The AI part as Excel sheets: the AI's summary (when there is one), then each shutdown's decision and what the AI
+    says about it."""
+    ai, out = result["ai"], []
+    sm = ai.get("summary") or {}
+    if sm.get("technical") or sm.get("simple"):
+        out.append(("AI summary", [[sm.get("scope") or "AI summary of the case", ""], ["Technical", _plain(sm.get("technical"))],
+                                   ["Simple", _plain(sm.get("simple"))]], [30, 120], None))
+    hdr = ["ID", f"Time ({_tz_label(offset_min)})", "Type", "Detail", "AI decision", "AI probability", "Rules say", "Model says",
+           "AI reviewer says", "What the AI says", "In simple words", "Engineer"]
+    rows_ = [hdr]
+    for it in result["items"]:
+        a = _ai_of(result, it["id"])
+        if not a:
+            continue
+        cols, said = _ai_cols(a), a.get("said") or {}
+        rows_.append([it["id"], _fmt(it.get("time"), offset_min), TYPE_LABEL.get(it["type"], it["type"]), it.get("subtype") or "",
+                      cols["AI decision"], cols["AI probability"], cols["Rules say"], cols["Model says"], cols["AI reviewer says"],
+                      _plain(said.get("technical")), _plain(said.get("simple")), cols["Engineer"]])
+    out.append(("AI decisions", rows_, [7, 20, 15, 32, 28, 12, 14, 18, 18, 80, 60, 40], None))
     return out
 
 
@@ -272,7 +328,8 @@ def to_xlsx(result: dict, offset_min: int = 0, include=None) -> bytes:
         hdr = list(data[0].keys())
         col = hdr.index(f"{hv} drive?")
         sheets.append(("Power cycles", [hdr] + [[r[h] for h in hdr] for r in data],
-                       [6, 20, 16, 34, 11, 12, 12, 16, 22, 22, 34, 70, 22, 18, 40, 30, 70, 12, 26, 14, 60, 50, 60],
+                       [6, 20, 16, 34, 11, 12, 12, 16, 22, 22, 34, 70, 22, 18, 40, 30, 70, 12, 26, 14, 60, 50, 60]
+                       + ([30, 12, 14, 18, 22, 70, 40] if result.get("ai") else []),
                        lambda row: row[col] in (f"{hv} drive", f"Probably the {hv} drive")))
     if data and inc["details"]:
         sheets.append(("Drive windows", drive_rows(result, offset_min),
@@ -302,6 +359,11 @@ def to_xlsx(result: dict, offset_min: int = 0, include=None) -> bytes:
     labels = result.get("trigger_labels", {})
     for k, v in sorted(result.get("software_breakdown", {}).items(), key=lambda kv: -kv[1]):
         summary.append([f"Triggered by - {labels.get(k, k)}", v])
+    ac = (result.get("ai") or {}).get("counts")
+    if ac:
+        summary += [["AI decision - agreed (rules, model and AI reviewer)", ac.get("agree", 0)],
+                    ["AI decision - rules and model agree, AI reviewer not asked", ac.get("partial", 0)],
+                    ["AI decision - needs review", ac.get("review", 0)], ["AI decision - confirmed by an engineer", ac.get("confirmed", 0)]]
     if scope_text(result):
         summary.insert(2, ["Power cycles in this export", scope_text(result)])
     if inc["summary"]:
@@ -316,6 +378,8 @@ def to_xlsx(result: dict, offset_min: int = 0, include=None) -> bytes:
             [_fmt(e["time"]), e["provider"], e["eid"], e["label"], e.get("subject", ""), e.get("detail", ""),
              e.get("state", ""), e["channel"]] for e in result.get("software_events", [])]
         sheets.append(("Software events", se, [20, 34, 9, 30, 44, 40, 10, 30], None))
+    if inc["ai"] and result.get("ai"):
+        sheets += _ai_sheets(result, offset_min)
     if inc["quality"]:
         ch = [["Channel", "Events", "From (UTC)", "To (UTC)"]] + [
             [x["channel"], x["events"], _fmt(x["start"]), _fmt(x["end"])] for x in result["channels"]]
@@ -469,6 +533,35 @@ def _cycles_html(result: dict, offset_min: int, tz: str) -> list:
                      f"<td>{int(it['confidence'] * 100)}%{'<div class=small>needs review</div>' if it.get('needs_review') else ''}</td></tr>")
     return [f"<h2>Power cycles</h2><div class='legend'>Highlighted rows: problems on the {e(hv)} drive</div>",
             _table(["ID", f"When ({tz})", "What happened", "Drive", "What triggered it?", "Conf."], rows_)]
+
+
+def _ai_html(result: dict, offset_min: int, tz: str) -> list:
+    """The decision layer: the AI's summary, then each shutdown's decision (with the three voices), what the AI says about
+    it and the engineer's answer."""
+    e, ai = html.escape, result["ai"]
+    out = ["<h2>AI decisions</h2><div class='legend'>For each shutdown: LENS's rules, its ML model"
+           + (f" (v{ai['model_v']})" if ai.get("model_v") else "") + " and the AI reviewer (CodeMate). All three agree: the "
+           "verdict, with the model's probability. Otherwise an engineer reviews it. Engineers' answers settle it.</div>"]
+    sm = ai.get("summary") or {}
+    if sm.get("technical") or sm.get("simple"):
+        head = sm.get("scope") or "AI summary"
+        out.append("<div class='two'>" + "".join(f"<div><h4>{e(head)} - {t}</h4><div style='font-size:13px'>{e(_plain(sm.get(k)))}</div></div>"
+                                                 for k, t in (("technical", "technical"), ("simple", "simple"))) + "</div>")
+    rows_ = []
+    for it in result["items"]:
+        a = _ai_of(result, it["id"])
+        if not a:
+            continue
+        cols, d = _ai_cols(a), a.get("decision") or {}
+        cls = {"agree": "healthy", "partial": "restart", "review": "warning", "confirmed": "healthy"}.get(d.get("status"), "info")
+        prob = f" {round(d['probability'] * 100)}%" if d.get("probability") is not None else ""
+        voices = f"Rules: {cols['Rules say']} · Model: {cols['Model says'] or '-'} · AI: {cols['AI reviewer says']}"
+        rows_.append(f"<tr><td class='cid'>{it['id']}</td><td>{_fmt(it.get('time'), offset_min)}</td>"
+                     f"<td>{_chip(cls, cols['AI decision'] + prob)}<div class='small'>{e(voices)}</div></td>"
+                     f"<td>{e(_plain(cols['What the AI says'])) or '<span class=small>Not read by the AI</span>'}</td><td>{e(cols['Engineer'])}</td></tr>")
+    out.append(_table(["ID", f"When ({tz})", "Decision", "What the AI says", "Engineer"], rows_, [6, 15, 29, 34, 16])
+               if rows_ else "<div class='none'>No shutdowns among the power cycles chosen.</div>")
+    return out
 
 
 def _detail_html(it: dict, result: dict, offset_min: int, tz: str) -> str:
@@ -639,6 +732,8 @@ def to_html(result: dict, offset_min: int = 0, include=None) -> bytes:
         parts += _summary_html(result)
     if inc["cycles"]:
         parts += _cycles_html(result, offset_min, tz) if result["items"] else ["<h2>Power cycles</h2><div class='none'>None chosen.</div>"]
+    if inc["ai"] and result.get("ai"):
+        parts += _ai_html(result, offset_min, tz)
     if inc["details"] and result["items"]:
         parts.append("<h2>Power cycle details</h2>")
         parts += [_detail_html(it, result, offset_min, tz) for it in result["items"]]

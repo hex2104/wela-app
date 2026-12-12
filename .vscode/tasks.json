@@ -2,6 +2,9 @@
   "version": "2.0.0",
   "tasks": [
     { "label": "LENS: start UI", "type": "shell", "command": "python run_lens.py", "problemMatcher": [] },
-    { "label": "LENS: run tests", "type": "shell", "command": "python -m unittest discover -s tests -v", "group": "test", "problemMatcher": [] }
+    { "label": "LENS: run tests", "type": "shell", "command": "python -m unittest discover -s tests -v", "group": "test", "problemMatcher": [] },
+    { "label": "LENS: start the CodeMate proxy", "type": "shell", "command": "python run_lens.py proxy start", "problemMatcher": [] },
+    { "label": "LENS: stop the CodeMate proxy", "type": "shell", "command": "python run_lens.py proxy stop", "problemMatcher": [] },
+    { "label": "LENS: test the AI connection", "type": "shell", "command": "python run_lens.py ai-check", "problemMatcher": [] }
   ]
 }

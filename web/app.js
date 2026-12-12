@@ -699,11 +699,12 @@ function openDetail(id) {
         <div class="row" style="gap:6px">${chip(it.type, TYPES[it.type].label)}${it.needs_review ? chip("review", "Needs review") : ""}<span class="muted small mono">${it.id}</span></div>
         <h2>${esc(it.subtype)}</h2><div class="muted small">${fmt(it.time)} ${tzLabel()}</div></div>
       ${wins.length ? searchBox("drQ", "dr-q") : ""}
-      <button class="icon-btn" id="drAI" title="Ask the AI to review this ${isSleep ? "sleep" : "power cycle"}" aria-label="Ask the AI">${ICON.ai}</button>
+      ${isSleep ? "" : `<button class="icon-btn" id="drAI" title="What the AI makes of this power cycle" aria-label="AI">${ICON.ai}</button>`}
       <button class="icon-btn" id="drExp" title="Export this ${isSleep ? "sleep" : "power cycle"}" aria-label="Export this power cycle">${ICON.dl}</button>
       <button class="icon-btn dr-close" aria-label="Close">${ICON.x}</button></div>
     <div class="dr-b">
       <div class="sec"><dl class="kv">${kv.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join("")}</dl></div>
+      ${isSleep ? "" : '<div class="sec" id="aiSec"><div class="aib"><div class="aib-h"><span class="chip ai">AI</span><span class="muted small">Loading…</span></div></div></div>'}
       ${driveSec}
       ${swSec}
       <div class="sec"><h4>Confidence</h4>
@@ -719,7 +720,8 @@ function openDetail(id) {
     </div>`);
   const drawer = $("#drawer"), cid = S.c.id, boxes = wins.map((_, i) => $(`.wev[data-w="${i}"]`, drawer));
   $("#drExp").onclick = () => openExport({ ids: [id] });
-  $("#drAI").onclick = () => (typeof openAI === "function" ? openAI({ task: "review", cycle: id }) : toast("The AI panel did not load"));
+  $("#drAI")?.addEventListener("click", () => (typeof aiCycleGo === "function" ? aiCycleGo(id) : null));
+  if (typeof aiCycleSec === "function") aiCycleSec(it);
   let q = "";
   const fill = (i, keep = false) => {   // keep: stay on the same rows after more were loaded
     const o = wins[i], box = boxes[i]; if (!box.isConnected) return;
@@ -800,8 +802,9 @@ const EXP_PARTS = [["summary", "Summary", "counts, hard-shutdown causes, what tr
   ["details", "Details of each power cycle", "its evidence, and the drive and app problems around it"],
   ["drive", "Every drive warning and error", "from the whole log, not only around the power cycles"],
   ["apps", "Every app, update and service event", "from the whole log"],
-  ["quality", "Log coverage and data quality", ""]];
-const EXP_DEF = { summary: true, cycles: true, details: true, drive: false, apps: false, quality: true };
+  ["quality", "Log coverage and data quality", ""],
+  ["ai", "AI decisions", "the rules, the ML model and the AI reviewer side by side, engineers' answers, the AI summary"]];
+const EXP_DEF = { summary: true, cycles: true, details: true, drive: false, apps: false, quality: true, ai: true };
 function expSets() {
   const items = S.c.items, shown = filtered();
   const sets = [["all", "All power cycles", items]];
@@ -811,15 +814,18 @@ function expSets() {
     ["software", "Triggered by software", items.filter(isSoftware)]);
   return sets.filter(([k, , l]) => k === "all" || l.length);
 }
-/* ids: open on just these power cycles (the detail panel's Export) */
-function openExport({ ids } = {}) {
+/* ids: open on just these power cycles (the detail panel's Export); inc: these parts (the AI panel's Download - your
+   usual parts stay as they were); title: under the heading; ai: {label, summary} - the AI panel's summary of the power
+   cycles chosen, put in the report */
+function openExport({ ids, inc, title, ai } = {}) {
   const c = S.c; if (!c) return;
   const saved = store.get("exp", {}), sets = expSets();
-  const X = { fmt: EXP_FMT.some(([k]) => k === saved.fmt) ? saved.fmt : "pdf", inc: { ...EXP_DEF, ...(saved.inc || {}) },
+  const X = { fmt: EXP_FMT.some(([k]) => k === saved.fmt) ? saved.fmt : "pdf",
+    inc: inc ? { ...Object.fromEntries(EXP_PARTS.map(([k]) => [k, false])), ...inc } : { ...EXP_DEF, ...(saved.inc || {}) },
     names: store.get("expNames", false), set: ids ? "pick" : S.tab === "cycles" && sets.some(([k]) => k === "shown") ? "shown" : "all" };
   X.ids = new Set(ids || sets.find(([k]) => k === X.set)[2].map((x) => x.id));
   const d = $("#dlg");
-  d.innerHTML = `<div class="dlg-h"><h2>Export</h2><span class="muted small">${esc(c.case_name)}</span><button class="icon-btn" id="xpX" aria-label="Close">${ICON.x}</button></div>
+  d.innerHTML = `<div class="dlg-h"><h2>Export</h2><span class="muted small">${esc(title || c.case_name)}</span><button class="icon-btn" id="xpX" aria-label="Close">${ICON.x}</button></div>
     <div class="dlg-b">
       <div class="xp-row"><span class="xp-l">Format</span><div class="seg">${EXP_FMT.map(([k, l]) => `<button data-fmt="${k}">${l}</button>`).join("")}</div></div>
       <div class="xp-note muted small" id="xpNote"></div>
@@ -859,9 +865,10 @@ function openExport({ ids } = {}) {
   $("#xpNames").onchange = (e) => (X.names = e.target.checked);
   $("#xpX").onclick = $("#xpCancel").onclick = closeExport;
   go.onclick = async () => {
-    store.set("exp", { fmt: X.fmt, inc: X.inc }); store.set("expNames", X.names);
+    store.set("exp", { fmt: X.fmt, inc: inc ? saved.inc || EXP_DEF : X.inc }); store.set("expNames", X.names);
     const all = X.ids.size === c.items.length;
-    const body = { format: X.fmt, ids: all ? null : c.items.filter((x) => X.ids.has(x.id)).map((x) => x.id), include: X.inc, names: X.names, tz: tzOffset() };
+    const body = { format: X.fmt, ids: all ? null : c.items.filter((x) => X.ids.has(x.id)).map((x) => x.id), include: X.inc, names: X.names, tz: tzOffset(),
+      ...(ai ? { ai_label: ai.label, ai_summary: ai.summary } : {}) };
     err.style.display = "none"; go.disabled = true; go.textContent = X.fmt === "pdf" ? "Making the PDF…" : "Preparing…";
     try {
       const r = await exportFetch(c.id, body);
@@ -1429,9 +1436,9 @@ const eidTag = (eid, prov, cls = "") => `<b class="eid ${cls}" data-p="${esc(pro
 let REF = null;
 function loadRef() {
   REF = REF || api("/api/reference").then((rows) => {
-    const list = rows.map(([k, p, eid, title, text, use]) => {
+    const list = rows.map(([k, p, eid, title, text, use, learned]) => {
       const [a, b] = String(eid).split("-").map(Number);
-      return { k, p, eid, title, text, use, provs: p.split("|"), ids: b ? Array.from({ length: b - a + 1 }, (_, i) => a + i) : [a],
+      return { k, p, eid, title, text, use, learned, provs: p.split("|"), ids: b ? Array.from({ length: b - a + 1 }, (_, i) => a + i) : [a],
         q: `${eid} ${p} ${title} ${text}`.toLowerCase() };
     });
     const by = new Map();
@@ -1459,7 +1466,7 @@ const plural = (n, w) => `${n.toLocaleString()} ${w}${n === 1 ? "" : "s"}`;
    last (a click shows it on the timeline), what the drive's driver said and the message Windows wrote */
 function refBody(r, s) {
   const use = r?.use || s?.u;
-  return `${r ? `<p class="rtext">${esc(r.text)}</p>` : `<p class="rtext muted">Not in LENS's reference yet${s?.m ? " — Windows' own words for it are below." : ", and Windows gave no message for it here: open one of these events to see its fields."}</p>`}
+  return `${r?.learned ? '<div class="rline"><b>Meaning</b><span><span class="chip ai">learned by the AI</span> not checked by LENS\'s team: reject it in the AI panel (Learning) if it is wrong</span></div>' : ""}${r ? `<p class="rtext">${esc(r.text)}</p>` : `<p class="rtext muted">Not in LENS's reference yet${s?.m ? " — Windows' own words for it are below." : ", and Windows gave no message for it here: open one of these events to see its fields."}</p>`}
     ${use ? `<div class="rline"><b title="What LENS uses it for: the tab it feeds and what it counts as there">Used for</b><span>${esc(use)}</span></div>` : ""}
     ${s ? `<div class="rline"><b>In this case</b><span>${plural(s.n, "event")}${s.er ? ` · <em class="bad">${plural(s.er, "error")}</em>` : ""}${s.wa ? ` · <em class="warn">${plural(s.wa, "warning")}</em>` : ""}<br>
       <span class="nw">${s.n > 1 ? "first" : "at"} <a class="rjump" data-t="${esc(s.ft)}" title="Show it on the timeline">${fmt(s.ft)}</a></span>${s.n > 1 ? ` · <span class="nw">last <a class="rjump" data-t="${esc(s.lt)}" title="Show it on the timeline">${fmt(s.lt)}</a></span>` : ""}</span></div>`
@@ -1559,7 +1566,7 @@ function refCount(s) {
 function refRow(x) {
   if (x.sep) return `<tr class="rsep${x.fold ? " rfold" : ""}"><td colspan="4">${esc(x.sep)}${x.fold ? `<span class="rtog">${S.v.refMore ? "Hide ▴" : "Show ▾"}</span>` : ""}</td></tr>`;
   const { r, s } = x, prov = (s ? s.p : r.provs.join(" / ")).replace(/Microsoft-Windows-/g, "");
-  const what = r ? `<div>${esc(r.title)}</div><div class="muted small">${esc(r.text)}</div>`
+  const what = r ? `<div>${esc(r.title)}${r.learned ? ' <span class="chip ai" title="Learned by the AI">AI</span>' : ""}</div><div class="muted small">${esc(r.text)}</div>`
     : `<div>${s.m ? esc(s.m.split("\n")[0]) : '<span class="muted">No description yet</span>'}</div><div class="muted small">${s.m ? "What Windows says — not in the reference yet" : "Open one of these events to see its fields"}</div>`;
   return `<tr class="click ${s ? "" : "rk"}" data-key="${esc(x.key)}"><td class="mono"><b>${s ? s.e : esc(String(r.eid).replace("-", "–"))}</b></td>
     <td class="muted small rp">${esc(prov)}</td><td class="rm">${what}</td>

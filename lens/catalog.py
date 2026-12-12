@@ -274,7 +274,8 @@ DEFAULTS = {
 }
 
 
-def load_config(path: str | None = None) -> dict:
+def load_config(path: str | None = None, learned: bool = True) -> dict:
+    """The catalogue, with lens_config.json's changes and - unless learned=False - the event types the AI learned."""
     cfg = copy.deepcopy(DEFAULTS)
     if path is None:
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -284,7 +285,59 @@ def load_config(path: str | None = None) -> dict:
         with open(path, "r", encoding="utf-8") as fh:
             user = json.load(fh)
         _merge(cfg, user)
+    if learned:
+        _add_learned(cfg)
     return cfg
+
+
+def learned_path() -> str:
+    """Event types the AI learned (lens/decision.py): cases/_ai/learned.json."""
+    from . import store   # store reads this module: imported when used
+    return os.path.join(store.ROOT, "_ai", "learned.json")
+
+
+# a learned event type's category -> its group among the app / update / service events
+LEARNED_GROUPS = {"app": "app", "update": "update", "service": "service", "driver": "system"}
+
+
+def _add_learned(cfg: dict) -> None:
+    """The event types the AI learned, unless an engineer rejected them, added where the rules have nothing for them:
+      * always a meaning - the References tab, the ID pop-up and the name of the event in lists;
+      * rated a warning or worse by the AI: a drive event (from a provider the drive rules do not already read), counted
+        at most as a warning, or an app / update / service event, listed and counted but never a trigger on its own.
+    Only the times Windows logged it as a warning or an error count (engine.py), and its weight in a verdict comes from
+    the ML model, which learns it from engineers' answers."""
+    try:
+        with open(learned_path(), "r", encoding="utf-8") as fh:
+            rows = json.load(fh)
+    except (OSError, ValueError):
+        return
+    from . import reference   # imports nothing of LENS's own
+    titled = reference.titles(cfg)
+    storage = {(str(p).lower(), str(e)) for p, e, *_ in cfg["storage_events"]}
+    wild = {str(p).lower() for p, e, *_ in cfg["storage_events"] if e == "*"}
+    hints = [h.lower() for h in cfg["storage_provider_hints"]]
+    soft = {(str(p).lower(), int(e)) for p, e, *_ in cfg["software_events"]}
+    cfg["learned"] = []
+    for r in rows if isinstance(rows, list) else []:
+        if not isinstance(r, dict) or r.get("status") != "active":
+            continue
+        try:
+            prov, eid = str(r["provider"]), int(r["eid"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        p, title = prov.lower(), str(r.get("title") or f"{prov} {eid}")[:60]
+        cfg["learned"].append([prov, eid])
+        if (p, eid) not in titled:
+            cfg.setdefault("references", []).append([r.get("log") or "s", prov, eid, title, str(r.get("meaning") or "")])
+            cfg.setdefault("learned_refs", []).append([p, eid])
+        if r.get("severity") not in ("warning", "error", "critical"):
+            continue
+        if r.get("drive_related") or r.get("category") == "storage":
+            if (p, str(eid)) not in storage and p not in wild and not any(h in p for h in hints) and r.get("log") != "p":
+                cfg["storage_events"].append([prov, eid, title, "learned"])
+        elif r.get("category") in LEARNED_GROUPS and (p, eid) not in soft:
+            cfg["software_events"].append([prov, eid, title, LEARNED_GROUPS[r["category"]], "learned"])
 
 
 def _merge(base: dict, over: dict) -> None:

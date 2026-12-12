@@ -4,8 +4,10 @@
     python -m lens analyze <path> [<path> ...] [--out report.pdf|.html|.xlsx|.csv|.json] [--tz 330] [--names]
     python -m lens demo [folder]        write demo logs
     python -m lens ai-check [--program PATH] [--model provider/model]
-                                        test the AI connection: OpenCode on this PC (the settings given are kept)
+                                        test the AI connection (the CodeMate proxy, or OpenCode; settings given are kept)
     python -m lens ai-ask "question"    ask the AI something (only your words are sent)
+    python -m lens proxy [status|start|stop] [--folder PATH]
+                                        the CodeMate proxy: is it up, start it, stop it (--folder is kept)
 """
 from __future__ import annotations
 
@@ -34,6 +36,9 @@ def main(argv=None):
     c.add_argument("--model", help="provider/model, as `opencode models` lists them (kept for next time; \"\" = OpenCode's default)")
     q = sub.add_parser("ai-ask", help="ask the AI something (only your words are sent)")
     q.add_argument("question", nargs="+")
+    x = sub.add_parser("proxy", help="the CodeMate proxy: status, start or stop")
+    x.add_argument("action", nargs="?", default="status", choices=("status", "start", "stop"))
+    x.add_argument("--folder", help="the proxy's folder, with shim.mjs in it (kept for next time)")
     args = ap.parse_args(argv)
 
     if args.cmd in (None, "serve"):
@@ -41,6 +46,8 @@ def main(argv=None):
         return serve(getattr(args, "port", 8765), not getattr(args, "no_browser", False))
     if args.cmd == "ai-check":
         return _ai_check(args)
+    if args.cmd == "proxy":
+        return _proxy(args)
     if args.cmd == "ai-ask":
         from . import ai
         try:
@@ -112,7 +119,8 @@ def _ai_check(args):
             ai.save_settings(new)
     except ValueError as exc:
         sys.exit(f"  {exc}")
-    print("\n  LENS AI connection test - OpenCode on this PC (a minute or two)\n")
+    road = "the CodeMate proxy" if ai.backend_in_use() == "proxy" else "OpenCode on this PC"
+    print(f"\n  LENS AI connection test - {road} (a minute or two)\n")
     shown = {}
     mark = {True: "[ok]", False: "[no]", None: "[--]"}
 
@@ -129,6 +137,25 @@ def _ai_check(args):
     s = ai.status()
     print(f"\n  {'Ready: LENS can send case data to the AI.' if out['ok'] else 'Not ready: ' + (s['why'] or 'see above')}")
     print(f"  Settings: {s['file']}\n  Log of every question and answer: {s['log']}\n")
+
+
+def _proxy(args):
+    """The CodeMate proxy from the terminal. Never prints its key: only where LENS found it."""
+    from . import ai
+    try:
+        if args.folder:
+            ai.save_settings({"proxy_folder": args.folder})
+        if args.action == "start":
+            print("\n  Starting the CodeMate proxy (start.ps1: up to 2 minutes)...", flush=True)
+            print(f"  {ai.start_proxy()['message']}")
+        elif args.action == "stop":
+            print(f"\n  {ai.stop_proxy()['message']}")
+    except (ValueError, ai.Busy) as exc:
+        sys.exit(f"  {exc}")
+    p = ai.proxy_status(fresh=True)
+    up = "up, and it takes LENS's key" if p["up"] and p["auth"] else "up, but it refused LENS's key" if p["up"] else p["error"]
+    print(f"\n  CodeMate proxy: {up}\n  Folder: {p['folder'] or p['how']}\n  Address: http://127.0.0.1:{p['port']}/v1 · model {p['model']}"
+          f"\n  Key: {p['key']}\n  Tested: {(p['verified'] or {}).get('time') or 'not yet - run: python run_lens.py ai-check'}\n")
 
 
 if __name__ == "__main__":

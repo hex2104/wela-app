@@ -10,8 +10,10 @@ import unittest
 from http.server import ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # tests/: the stand-ins
 
-from lens import ai, ai_tasks, demo, server, store  # noqa: E402
+from lens import ai, ai_tasks, demo, proxy, server, store  # noqa: E402
+from fake_proxy import FakeProxy  # noqa: E402
 
 FAKE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_opencode.py")
 
@@ -42,7 +44,7 @@ class AiCase(unittest.TestCase):
         os.environ["FAKE_OPENCODE_RECORD"] = self.record
         os.environ.pop("FAKE_OPENCODE", None)
         self.prog = make_fake(t)
-        ai.save_settings({"program": self.prog})
+        ai.save_settings({"program": self.prog, "backend": "cli"})   # these tests take the OpenCode CLI road
 
     def tearDown(self):
         ai.SETTINGS, store.ROOT, ai.SANDBOX = self.saved[:3]
@@ -267,6 +269,139 @@ class TestTasks(AiCase):
         self.assertIn("Power cycles:", s["prompt"])
         self.assertNotIn(self.r["computer"], s["prompt"])
         self.assertEqual(ai_tasks.check_summary('{"technical": "a", "simple": "b"}', s)["problems"], [])
+
+
+class ProxyCase(unittest.TestCase):
+    """Each test: its own settings, case folder and a running stand-in proxy (tests/fake_proxy.py) in its own folder."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        t = self.tmp.name
+        self.saved = (ai.SETTINGS, store.ROOT, os.environ.pop("LENS_PROXY_KEY", None))
+        ai.SETTINGS, store.ROOT = os.path.join(t, "lens_ai.json"), os.path.join(t, "cases")
+        self.folder = os.path.join(t, "proxy", "opencode-openai-shim")
+        self.fake = FakeProxy(self.folder).start()
+        proxy._pings.clear()
+        ai.save_settings({"backend": "proxy", "proxy_folder": self.folder})
+
+    def tearDown(self):
+        self.fake.stop()
+        ai.SETTINGS, store.ROOT = self.saved[:2]
+        if self.saved[2] is not None:
+            os.environ["LENS_PROXY_KEY"] = self.saved[2]
+        else:
+            os.environ.pop("LENS_PROXY_KEY", None)
+        proxy._pings.clear()
+        self.tmp.cleanup()
+
+    def logged(self):
+        with open(ai.log_path(), encoding="utf-8") as fh:
+            return [json.loads(x) for x in fh]
+
+
+class TestProxy(ProxyCase):
+    def test_folder_settings_and_key(self):
+        self.assertEqual(proxy.find_folder(self.folder), (self.folder, "set in Settings"))
+        self.assertIsNone(proxy.find_folder(self.tmp.name)[0])
+        s = proxy.read_settings(self.folder)
+        self.assertNotIn("OpencodePassword", s)                  # the proxy's other secret is never read
+        self.assertEqual(proxy.port_of(self.folder), self.fake.port)
+        self.assertEqual(proxy.port_of(self.folder, 9123), 9123)
+        self.assertEqual(proxy.key_of(self.folder), ("sk-test-key", "from the proxy's settings.json"))
+        os.environ["LENS_PROXY_KEY"] = "sk-other"
+        self.assertEqual(proxy.key_of(self.folder)[0], "sk-other")
+        with self.assertRaises(ValueError):
+            ai.save_settings({"proxy_folder": self.tmp.name})     # no shim.mjs there
+        with self.assertRaises(ValueError):
+            ai.save_settings({"backend": "cloud"})
+
+    def test_ping(self):
+        self.assertEqual(proxy.ping(self.fake.port, "sk-test-key", fresh=True)["auth"], True)
+        self.assertEqual(proxy.ping(self.fake.port, "sk-test-key")["models"], ["fake-proxy (test)"])
+        bad = proxy.ping(self.fake.port, "sk-wrong", fresh=True)
+        self.assertEqual((bad["up"], bad["auth"]), (True, False))
+        self.fake.stop()
+        down = proxy.ping(self.fake.port, "sk-test-key", fresh=True)
+        self.assertFalse(down["up"])
+        self.assertIn("not running", down["error"])
+
+    def test_check_passes_and_locks(self):
+        self.assertFalse(ai.ready()[0])
+        out = ai.check()
+        self.assertTrue(out["ok"], out["report"])
+        self.assertEqual({x["key"]: x["ok"] for x in out["steps"]},
+                         {"folder": True, "key": True, "up": True, "models": True, "answer": True, "json": True, "lock": True})
+        self.assertTrue(ai.ready()[0])
+        self.assertEqual(os.listdir(os.path.join(self.folder, "workdir")), [])   # the probe file is gone
+        self.assertEqual([x["task"] for x in self.logged()], ["test", "lock check"])
+        st = ai.status()
+        self.assertEqual((st["uses"], st["proxy"]["up"], st["proxy"]["model"]), ("proxy", True, "fake-proxy (test)"))
+        self.assertNotIn("sk-test-key", json.dumps(st))                          # never the key itself
+
+    def test_tools_not_locked(self):
+        self.fake.set_modes("tools")
+        out = ai.check()
+        self.assertFalse(out["ok"])
+        self.assertFalse(next(x for x in out["steps"] if x["key"] == "lock")["ok"])
+        self.assertIn("locked", ai.ready()[1])
+
+    def test_a_changed_proxy_needs_a_new_test(self):
+        self.assertTrue(ai.check()["ok"])
+        with open(os.path.join(self.folder, "shim.mjs"), "a", encoding="utf-8") as fh:
+            fh.write("// a new version\n")
+        ok, why = ai.ready()
+        self.assertFalse(ok)
+        self.assertIn("changed", why)
+
+    def test_ask_sends_the_conversation(self):
+        r = ai.ask("What is LENS?", history=[{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}])
+        self.assertTrue(r["ok"], r["error"])
+        msgs = self.fake.calls[-1]["messages"]
+        self.assertEqual([m["role"] for m in msgs], ["system", "user", "assistant", "user"])
+        self.assertEqual(msgs[0]["content"], ai.SYSTEM)
+        entry = self.logged()[-1]
+        self.assertEqual((entry["backend"], entry["task"]), ("proxy", "ask"))
+        self.assertIn("[assistant]\nhello", entry["prompt"])
+        with open(ai.log_path(), encoding="utf-8") as fh:
+            self.assertNotIn("sk-test-key", fh.read())                         # the key is never logged
+
+    def test_errors(self):
+        self.fake.set_modes("error")
+        r = ai.ask("hello")
+        self.assertFalse(r["ok"])
+        self.assertIn("502", r["error"])
+        self.fake.stop()
+        r = ai.ask("hello")
+        self.assertIn("not running", r["error"])
+
+    def test_cancel(self):
+        self.fake.set_modes("slow")
+        box = {}
+
+        def go():
+            try:
+                box["r"] = ai.ask("hello", job="j1")
+            except ai.Cancelled:
+                box["cancelled"] = True
+        th = threading.Thread(target=go)
+        th.start()
+        for _ in range(50):
+            if proxy.busy():
+                break
+            threading.Event().wait(0.05)
+        with self.assertRaises(ai.Busy):
+            ai.stop_proxy()                                                      # never under a question
+        self.assertTrue(ai.cancel("j1"))
+        th.join(10)
+        self.assertFalse(th.is_alive())
+        self.assertTrue(box.get("cancelled"))
+
+    def test_auto_takes_the_cli_when_the_proxy_is_down(self):
+        ai.save_settings({"backend": "auto"})
+        self.assertEqual(ai.backend_in_use(), "proxy")
+        self.fake.stop()
+        proxy._pings.clear()
+        self.assertEqual(ai.backend_in_use(), "cli")
 
 
 class TestServer(AiCase):

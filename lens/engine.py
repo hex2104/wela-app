@@ -288,7 +288,8 @@ class Analyzer:
         for e in self.events:
             p = e.provider.lower()
             e.signal = sig.get((p, e.eid))
-            if (p, e.eid) in sw:
+            # an event type the AI learned counts only when Windows logged it as a warning or an error
+            if (p, e.eid) in sw and (sw[(p, e.eid)][2] != "learned" or e.level in (1, 2, 3)):
                 e.software = self._software_tag(e, *sw[(p, e.eid)])
             hit = (e.level in (0, 4) and normal.get((p, e.eid))) or exact.get((p, e.eid))
             if hit is None and p in wild:
@@ -301,7 +302,10 @@ class Analyzer:
                 label, state = hit
                 if state == "auto":
                     state = "error" if e.level in (1, 2) else "warning" if e.level == 3 else "info"
-                e.storage = {"label": label, "state": state}
+                elif state == "learned":   # an event type the AI learned: a warning at most, and only when logged as one
+                    state = "warning" if e.level in (1, 2, 3) else None
+                if state:
+                    e.storage = {"label": label, "state": state}
         self.storage = [e for e in self.events if e.storage]
         self.storage_times = [e.ts for e in self.storage]
         self.software = [e for e in self.events if e.software]
@@ -354,8 +358,11 @@ class Analyzer:
             subject = "on battery" if ac in ("false", "0") else "on AC power" if ac in ("true", "1") else ""
         if group == "app" and kind == "crash" and subject.lower() in self.critical:
             kind, label = "critical", "System process crashed"
-        state = ("error" if kind in SW_ERROR or (group == "service" and kind == "reboot")
-                 else "warning" if kind in SW_WARN else "info")
+        if kind == "learned":   # an event type the AI learned: its own level says how bad (never a trigger on its own)
+            state = "error" if e.level in (1, 2) else "warning"
+        else:
+            state = ("error" if kind in SW_ERROR or (group == "service" and kind == "reboot")
+                     else "warning" if kind in SW_WARN else "info")
         return {"label": label, "group": group, "kind": kind, "state": state,
                 "subject": subject[:160], "detail": detail[:200]}
 
