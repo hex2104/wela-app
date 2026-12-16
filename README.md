@@ -6,7 +6,8 @@ with **Samsung** drives highlighted — finds the **app crash, update, installer
 and flags anything uncertain.
 
 - **No installs on Windows.** Pure Python standard library; `.evtx` is read with Windows' own `wevtutil`.
-- **Runs locally.** The UI is served on `127.0.0.1` only. No internet, no data leaves the PC.
+- **Runs locally.** The UI is served on `127.0.0.1` only. No case data leaves the PC; only the sign-in asks Samsung
+  Jira whether your SECDS username and password are good (see [Sign-in](#sign-in-your-secds-account-checked-by-samsung-jira)).
 - **Explainable.** Every verdict lists the events behind it, the expected events that were *not* logged, and a confidence score.
 
 ## Run it
@@ -17,9 +18,8 @@ Needs Python 3.9+ (python.org installer, "Add to PATH").
 python run_lens.py
 ```
 
-Your browser opens at `http://127.0.0.1:8765` on a sign-in page: sign in with any `@samsung.com` email, or create an account
-(a name and a password with 8+ characters, upper and lower case, a number and a symbol). It is a demo of how access will
-work: nothing is checked against a server, and only the name and email are kept, in the browser. Then paste a folder or `.evtx` paths (or use **Browse**), then click **Analyze**.
+Your browser opens at `http://127.0.0.1:8765` on a sign-in page: sign in with your **SECDS username and password**
+([below](#sign-in-your-secds-account-checked-by-samsung-jira)). Then paste a folder or `.evtx` paths (or use **Browse**), then click **Analyze**.
 From a folder (e.g. a copy of `C:\Windows\System32\winevt\Logs`) LENS reads only **System**, **Application** and
 **Storport** (Operational and Health) and skips every other log; a file you add by itself is always read.
 Click **Try demo data** to see a synthetic case with every tricky scenario.
@@ -48,12 +48,35 @@ wevtutil epl Setup Setup.evtx                                         (optional:
 
 Partition and Setup are not read from a folder: add them as files of their own.
 
+## Sign-in: your SECDS account, checked by Samsung Jira
+
+LENS has no accounts of its own. Sign in with your **SECDS username and password**: LENS's server on this PC posts them
+once to Samsung Jira's login page, `https://ssirjirasw.samsungds.net/login.jsp`, and lets you in only if Jira says yes.
+It then asks Jira your name (shown in the top bar) and signs out of Jira again.
+
+- **Your password** goes to that page over HTTPS, with certificate checks on, and nowhere else. LENS never stores or
+  logs it.
+- **A sign-in lasts 12 hours**, or until **Sign out** in the account menu (your initials, top right). Untick *Keep me
+  signed in for 12 hours* and it ends when the browser closes. A restart of LENS keeps it: `cases/_auth/sessions.json`
+  holds only a hash of each session's code. Every request to LENS's server needs a session.
+- **When Jira can't be reached** (off the company network or VPN), nobody can sign in.
+- **Wrong passwords:** after 5 in 5 minutes LENS waits a minute before asking Jira again, so the account is not locked.
+  If Jira asks for a CAPTCHA, sign in to Jira once in the browser, then try again here.
+- **Try it in the terminal** - it asks for the username and password (the password is not shown) and keeps nothing:
+
+```bash
+python run_lens.py auth-check
+```
+
+If it says Jira's answer "did not say whether the sign-in worked", a single sign-on page sits in front of `login.jsp`
+and the check needs another approach. The Jira address is `JIRA` in `lens/auth.py`.
+
 ## AI: CodeMate through the proxy
 
 LENS's AI is CodeMate, reached through the **CodeMate proxy** on the same PC: `proxy/opencode-openai-shim` (`shim.mjs`), a
 small OpenAI-compatible server in front of OpenCode. LENS finds it next to its own folder (`../proxy/opencode-openai-shim`,
 by the `shim.mjs` in it) or where **AI panel → Connection → Settings** says, reads its port and key from the proxy's
-`settings.json` (never shown or logged), and talks to `127.0.0.1` only. Nothing else leaves the PC.
+`settings.json` (never shown or logged), and talks to `127.0.0.1` only. No case data leaves the PC.
 
 The AI panel (the sparkle button in the top bar):
 
@@ -211,12 +234,14 @@ lens/
   ai_tasks.py          what LENS asks the AI and how each answer is checked (review, event learner, summary, chat)
   decision.py          the decision layer: rules x ML model x AI reviewer, engineers' answers, learned event types
   ml.py                the ML model (pure Python): features, training, versions
-  server.py            local HTTP server + API
+  auth.py              sign-in: the SECDS username and password checked by Samsung Jira; LENS's own 12-hour sessions
+  server.py            local HTTP server + API (every route but health and sign-in needs a session)
   store.py             cases saved under ./cases: events in compressed blocks + index, read a block at a time
   demo.py              synthetic demo logs with expected verdicts
 web/                   UI (vanilla HTML/CSS/JS, works offline)
 tests/                 unittest suite (demo scenario, rule tests, random-input robustness test, the AI against
-                       fake_proxy.py - a stand-in for the CodeMate proxy)
+                       fake_proxy.py - a stand-in for the CodeMate proxy - and the sign-in against fake_jira.py,
+                       a stand-in for Samsung Jira)
 docs/                  team walkthrough (.pptx / .pdf) and LENS-technical-reference.pdf (how every
                        verdict is made, demo script, limitations, roadmap, AI integration);
                        src/ holds its HTML source and screenshots (print command at the top)
