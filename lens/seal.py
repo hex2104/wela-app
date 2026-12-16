@@ -1,13 +1,13 @@
-"""The sign-in page's Jira access token, sealed in the browser so that only LENS's server can read it.
+"""The sign-in page's username and password, sealed in the browser so that only LENS's server can read them.
 
 The page asks this server for its public key and a one-time code (GET /api/auth/key), then encrypts
-{"t": token, "n": code} with RSA-OAEP and SHA-256 (WebCrypto) before sending it. The request then carries only that
-ciphertext, so the browser's developer tools (Network, payload), a saved HAR file or anything else that records the
-page's requests shows no token. The private key is made when LENS starts (2048-bit,
+{"u": username, "p": password, "n": code} with RSA-OAEP and SHA-256 (WebCrypto) before sending it. The request then
+carries only that ciphertext, so the browser's developer tools (Network, payload), a saved HAR file or anything else
+that records the page's requests shows neither. The private key is made when LENS starts (2048-bit,
 in memory only, never written; a new one each run); each code opens one sign-in, within NONCE_S, so a recorded
 request cannot be sent again.
 
-What it does not hide: the token field itself, while it is filled in, which any page's script or the developer tools'
+What it does not hide: the password field itself, while it is filled in, which any page's script or the developer tools'
 console can read on any site. RSA-OAEP (RFC 8017) is done here with the standard library alone (pow on big ints);
 the browser does the encrypting, with its own WebCrypto."""
 from __future__ import annotations
@@ -143,17 +143,17 @@ def _close(m: bytes, n: int, e: int) -> bytes:
     return pow(int.from_bytes(em, "big"), e, n).to_bytes(k, "big")
 
 
-def seal(offered: dict, token: str) -> List[str]:
+def seal(offered: dict, username: str, password: str) -> List[str]:
     """What the sign-in page sends, made in Python: the tests use it."""
     jwk = offered["key"]
     n, e = (int.from_bytes(base64.urlsafe_b64decode(jwk[x] + "=" * (-len(jwk[x]) % 4)), "big") for x in ("n", "e"))
-    data = json.dumps({"t": token, "n": offered["nonce"]}).encode("utf-8")
+    data = json.dumps({"u": username, "p": password, "n": offered["nonce"]}).encode("utf-8")
     step = offered["max"]
     return [base64.b64encode(_close(data[i:i + step], n, e)).decode() for i in range(0, len(data), step)]
 
 
-def unseal(blocks) -> str:
-    """The token in a sealed sign-in; its one-time code is used up. Raises Stale."""
+def unseal(blocks) -> Tuple[str, str]:
+    """The username and password in a sealed sign-in; its one-time code is used up. Raises Stale."""
     try:
         if not isinstance(blocks, list) or not 1 <= len(blocks) <= MAX_BLOCKS:
             raise ValueError("not sealed")
@@ -163,6 +163,6 @@ def unseal(blocks) -> str:
             issued = _nonces.pop(str(j["n"]), None)
         if issued is None or _now() - issued > NONCE_S:
             raise ValueError("code used or run out")
-        return str(j["t"])
+        return str(j["u"]), str(j["p"])
     except (ValueError, KeyError, TypeError, AttributeError):
         raise Stale("This sign-in page is out of date: reload it and sign in again.") from None

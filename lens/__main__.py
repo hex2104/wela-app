@@ -8,8 +8,8 @@
     python -m lens ai-ask "question"    ask the AI something (only your words are sent)
     python -m lens proxy [status|start|stop] [--folder PATH]
                                         the CodeMate proxy: is it up, start it, stop it (--folder is kept)
-    python -m lens auth-check           check a Jira personal access token against Samsung Jira, as the sign-in page
-                                        does, and say what Jira answered (the token is not shown, and never printed)
+    python -m lens auth-check           sign in once against Samsung Jira, as the sign-in page does, and say what Jira
+                                        answered (asks for the username and password; the password is never shown)
 """
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ def main(argv=None):
     x = sub.add_parser("proxy", help="the CodeMate proxy: status, start or stop")
     x.add_argument("action", nargs="?", default="status", choices=("status", "start", "stop"))
     x.add_argument("--folder", help="the proxy's folder, with shim.mjs in it (kept for next time)")
-    sub.add_parser("auth-check", help="check a Jira access token against Samsung Jira, as the sign-in page does")
+    sub.add_parser("auth-check", help="check a SECDS sign-in against Samsung Jira, as the sign-in page does")
     args = ap.parse_args(argv)
 
     if args.cmd in (None, "serve"):
@@ -165,29 +165,31 @@ def _proxy(args):
 
 def _auth_check():
     """The sign-in page's check, in the terminal: for trying LENS's sign-in at the office. Nothing is kept. Under the
-    answer it prints the request LENS sent and what came back (never the token), to send on when the answer is unclear."""
+    answer it prints each request LENS sent and what came back (never the password), to send on when the answer is
+    unclear."""
     import getpass
     from . import auth
-    print(f"\n  Asking {auth.JIRA} whose a Jira personal access token is, as the sign-in page does (nothing is kept)"
-          f"\n  Make one in Jira: Profile > Personal Access Tokens > Create token ({auth.tokens_url()})\n")
-    token = getpass.getpass("  Jira access token (not shown): ")
+    print(f"\n  Asking {auth.JIRA} whether a SECDS username and password are good, as the sign-in page does"
+          f" (nothing is kept)\n")
+    user = input("  SECDS username: ").strip()
+    password = getpass.getpass("  Password (not shown): ")
     steps, ok, version = [], False, ""
     try:
-        p = auth.check(token, steps)
+        p = auth.check(user, password, steps)
         ok = True
-        said = (f"Yes: the token is {p['user']}'s" + (f" ({p['name']}" + (f", {p['email']}" if p["email"] else "") + ")" if p["name"] != p["user"] else "")
+        said = (f"Yes: Jira knows {p['user']}" + (f" ({p['name']}" + (f", {p['email']}" if p["email"] else "") + ")" if p["name"] != p["user"] else "")
                 + ". LENS's sign-in page will let this person in.")
     except auth.Unreachable as exc:
         said = f"Not reached: {exc}"
     except (auth.Refused, ValueError) as exc:
         said = "No: " + str(exc).replace(auth.SEND, "Send the lines below.")
-    token = None
+    password = None
     if steps and "error" not in steps[-1]:
         try:
-            version = auth.server_info(steps)   # asked without the token
+            version = auth.server_info(steps)   # asked without the password
         except auth.Unreachable:
             pass
-    print(f"\n  {said}\n\n  What LENS sent to Jira and what came back (the token is never shown):")
+    print(f"\n  {said}\n\n  What LENS sent to Jira and what came back (the password is never shown):")
     print("\n".join("    " + line for line in auth.describe(steps, version)) + "\n")
     if not ok:
         sys.exit(1)

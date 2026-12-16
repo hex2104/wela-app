@@ -243,21 +243,21 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     def _login(self, body):
-        """A Jira personal access token, checked by Samsung Jira; a yes starts a session. The token is not kept. It
-        comes sealed by the sign-in page (lens/seal.py), never as plain text: a request without the seal is refused."""
+        """The SECDS username and password, checked by Samsung Jira; a yes starts a session. Neither is kept. They come
+        sealed by the sign-in page (lens/seal.py), never as plain text: a request without the seal is refused."""
         if not self._trusted():
             return self._err("Refused: sign in from LENS's own page", 403)
         try:
-            token = seal.unseal(body.get("sealed"))
+            username, password = seal.unseal(body.get("sealed"))
         except seal.Stale as exc:
             return self._json({"error": str(exc), "stale": True}, 400)
         try:
-            person = auth.check(token)
+            person = auth.check(username, password)
         except auth.Unreachable as exc:   # no Jira, no way in
             return self._json({"error": str(exc), "unreachable": True}, 503)
-        except auth.Refused as exc:
-            return self._json({"error": str(exc)}, 401)
-        sid = auth.start(person)   # LENS's own session code; the token itself goes no further
+        except auth.Refused as exc:   # wrong: the page marks the password field
+            return self._json({"error": str(exc), "wrong": str(exc) == auth.WRONG}, 401)
+        sid = auth.start(person)   # LENS's own session code; the password goes no further
         return self._send(200, json.dumps({"user": auth.who(sid)}).encode("utf-8"),
                           headers={"Set-Cookie": auth.cookie(sid, body.get("keep") is not False)})
 
@@ -297,13 +297,13 @@ class Handler(BaseHTTPRequestHandler):
                 return None
             if parts[1:] == ["health"]:
                 return self._json({"ok": True, "version": __version__})
-            if parts[1:] == ["auth", "key"]:  # the key the sign-in page seals the access token with
+            if parts[1:] == ["auth", "key"]:  # the key the sign-in page seals the username and password with
                 if not self._trusted():
                     return self._err("Refused: sign in from LENS's own page", 403)
                 return self._json(seal.offer())
             if parts[1:] == ["auth", "me"]:   # who is signed in, if anyone: the page shows the sign-in page otherwise
                 return self._json({"user": self._person() if auth.ENABLED else {"user": "local", "name": "Local user", "email": ""},
-                                   "jira": auth.host(), "tokens": auth.tokens_url()})
+                                   "jira": auth.host()})
             if parts[1:2] == ["ai"]:
                 if not self._trusted():
                     return self._err("Refused: the AI answers LENS's own page only", 403)

@@ -1,17 +1,28 @@
-"""Sign-in to LENS with a Jira personal access token, checked by Samsung Jira.
+"""Sign-in to LENS with a SECDS username and password, checked by Samsung Jira.
 
-Samsung Jira (ssirjirasw) signs people in through single sign-on, so it takes no password from a program: the way in
-is a personal access token, which each person makes in Jira (Profile > Personal Access Tokens > Create token). LENS
-keeps no accounts. The sign-in page seals the token in the browser (lens/seal.py) and sends it to this PC's LENS
-server (127.0.0.1), which asks Jira once whose it is: GET /rest/api/2/myself with "Authorization: Bearer <token>",
-over HTTPS with certificate checks on (on Windows the system's certificates, so the company's own work). Jira's answer,
-the person's username, name and email, gives the browser a session of LENS's own (a random code in an HttpOnly
-cookie) that every /api request needs. The token is never stored, logged or sent anywhere else; only a hash of the
-session code is kept, for 12 hours, so a restart of LENS does not sign everyone out.
+LENS keeps no accounts. The sign-in page seals the username and password in the browser (lens/seal.py) and sends them
+to this PC's LENS server (127.0.0.1), which asks Samsung Jira once whether they are good, over HTTPS with certificate
+checks on (on Windows the system's certificates, so the company's own work). Jira's sign-in page (login.jsp) is for
+browsers; Jira Data Center takes a password from a program in three ways, which LENS tries in this order:
+
+  1. GET  /rest/api/2/myself             "Authorization: Basic" (Jira's way for scripts; an administrator can turn it
+                                          off: Authentication methods > "Allow basic authentication on API calls")
+  2. POST /rest/auth/1/session           {"username", "password"} (up to Jira 10.1; 10.2 and later refuse it while
+                                          two-step verification is on)
+  3. POST /rest/tsv/latest/authenticate  {"username", "password"} (Jira 10.2 and later, the new sign-in)
+
+A way that is turned off does not check the password, so LENS goes on to the next. A wrong password, or a CAPTCHA that
+Jira wants after earlier wrong ones, is Jira's answer: LENS stops there, so a mistyped password counts once. After
+MAX_FAILS wrong passwords in FAIL_WINDOW_S LENS stops asking Jira for that username for WAIT_S, so mistakes do not lock
+the account. A yes gives the person's username, name and email (/rest/api/2/myself); LENS then signs out of Jira again
+and gives the browser a session of its own (a random code in an HttpOnly cookie) that every /api request needs. The
+password is never stored, logged or sent anywhere else; only a hash of the session code is kept, for 12 hours, so a
+restart of LENS does not sign everyone out.
 
 When Jira cannot be reached, nobody gets in: there is no offline mode."""
 from __future__ import annotations
 
+import base64
 import hashlib
 import http.cookiejar
 import json
@@ -27,22 +38,27 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from html.parser import HTMLParser
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from . import store
 
-JIRA = "https://ssirjirasw.samsungds.net"   # Samsung Jira: says whose a personal access token is
-TOKENS_PAGE = "/secure/ViewProfile.jspa?selectedTab=com.atlassian.pats.pats-plugin:jira-user-personal-access-tokens"
+JIRA = "https://ssirjirasw.samsungds.net"   # Samsung Jira: says whether a SECDS username and password are good
+MYSELF = "/rest/api/2/myself"                 # who is signed in (with Basic: the way 1 above)
+SESSION = "/rest/auth/1/session"              # way 2; DELETE on it signs out of Jira again
+TSV = "/rest/tsv/latest/authenticate"         # way 3, Jira 10.2 and later
 SESSION_S = 12 * 3600                        # a sign-in lasts 12 hours (or until Sign out)
 TIMEOUT_S = 20
+MAX_FAILS, FAIL_WINDOW_S, WAIT_S = 5, 300, 60
 COOKIE = "lens_session"
 ENABLED = True                               # the tests turn it off for the routes they are not about
-UA = "LENS/1.0 (Jira token sign-in)"         # an honest name for LENS's requests
+UA = "LENS/1.0 (Jira sign-in)"               # an honest name for LENS's requests
 SEND = "Run `python run_lens.py auth-check` and send what it prints."
-NOT_TAKEN = "Jira didn't accept this token: it may be mistyped, expired or revoked. Make a new one in Jira."
-_TOKEN = re.compile(r"[A-Za-z0-9+/=_.:\-]{16,512}")
+WRONG = "Wrong username or password."
+ADMIN = ("Jira's administrators can allow it: Administration > System > Authentication methods > "
+         "\"Allow basic authentication on API calls\".")
 
 _lock = threading.Lock()
+_fails: Dict[str, List[float]] = {}
 
 
 def _now() -> float:   # the sessions' clock (the tests move it)
@@ -68,13 +84,8 @@ def _base() -> str:
     return JIRA.rstrip("/")
 
 
-def tokens_url() -> str:
-    """Jira's page where a person makes a personal access token (the sign-in page links to it)."""
-    return JIRA.rstrip("/") + TOKENS_PAGE
-
-
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """A redirect is Jira's answer, not a page to follow: a sign-on page elsewhere gets no token."""
+    """A redirect is Jira's answer, not a page to follow: a sign-on page elsewhere gets no password."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -119,7 +130,7 @@ class _Page(HTMLParser):
 
 
 def _hide(text: str, hide=()) -> str:
-    """Text from Jira, fit to print: never the token, never a session id in a link."""
+    """Text from Jira, fit to print: never the password, never a session id in a link."""
     text = re.sub(r"(?i)(;jsessionid=)[^?#&\s]*", r"\1***", str(text or ""))
     for s in hide:
         if s:
@@ -136,7 +147,7 @@ def _json(body: bytes):
 
 def _step(req, status, reason, h, body, secs, hide) -> dict:
     """One request and its answer, as auth-check prints it: header values only for SHOWN, cookies by name, a JSON
-    answer by its keys (or Jira's errorMessages), a page by its title and text. Never what was sent."""
+    answer by its keys (or Jira's errorMessages or message), a page by its title and text. Never what was sent."""
     get_all = getattr(h, "get_all", None)
     step = {"method": req.get_method(), "path": urllib.parse.urlparse(req.full_url).path, "status": status,
             "reason": str(reason or ""), "secs": round(secs, 2),
@@ -147,8 +158,10 @@ def _step(req, status, reason, h, body, secs, hide) -> dict:
     if "json" in (h.get("Content-Type") or "").lower():
         j = _json(body)
         if isinstance(j, dict):
-            errs = j.get("errorMessages")
-            step["text"] = _hide("errorMessages: " + "; ".join(map(str, errs)) if errs else "JSON with " + ", ".join(list(j)[:12]), hide)[:300]
+            errs, msg = j.get("errorMessages"), j.get("message")
+            said = ("errorMessages: " + "; ".join(map(str, errs)) if errs else f"message: {msg}" if isinstance(msg, str)
+                    else "JSON with " + ", ".join(list(j)[:12]))
+            step["text"] = _hide(said, hide)[:300]
     elif body:
         p = _Page()
         m = re.search(r"charset=([\w-]+)", h.get("Content-Type") or "", re.I)
@@ -161,9 +174,9 @@ def _step(req, status, reason, h, body, secs, hide) -> dict:
     return step
 
 
-def _open(op, req, timeout=TIMEOUT_S, steps=None, hide=()):
+def _open(op, req, timeout=TIMEOUT_S, steps=None, hide=(), how=""):
     """-> (status, headers, body); a 3xx or 4xx answer is an answer too. steps: a list that gets the request and its
-    answer (never the token), for auth-check."""
+    answer (never the password), for auth-check; how: what the request carried, in words."""
     t = time.time()
     try:
         with op.open(req, timeout=timeout) as r:
@@ -177,19 +190,21 @@ def _open(op, req, timeout=TIMEOUT_S, steps=None, hide=()):
     except (urllib.error.URLError, socket.timeout, ssl.SSLError, ConnectionError, OSError) as e:
         why = getattr(e, "reason", e)
         if steps is not None:
-            steps.append({"method": req.get_method(), "path": urllib.parse.urlparse(req.full_url).path,
+            steps.append({"method": req.get_method(), "path": urllib.parse.urlparse(req.full_url).path, "as": how,
                           "error": _hide(str(why), hide)[:200], "secs": round(time.time() - t, 2)})
         raise Unreachable(f"Can't reach Samsung Jira ({host()}): {why}. Connect to the company network, then try again.") from None
     h = h if h is not None else {}
     if steps is not None:
-        steps.append(_step(req, status, reason, h, body, time.time() - t, hide))
+        steps.append({**_step(req, status, reason, h, body, time.time() - t, hide), "as": how})
     return status, h, body
 
 
-def _req(url, headers=None):
+def _req(url, headers=None, data=None, method=None):
     h = {"User-Agent": UA, "Accept": "application/json"}
+    if data is not None:   # Jira's REST answers a POST from a program only with its form-token check off
+        h.update({"Content-Type": "application/json", "X-Atlassian-Token": "no-check"})
     h.update(headers or {})
-    return urllib.request.Request(url, headers=h)
+    return urllib.request.Request(url, data=data, headers=h, method=method)
 
 
 def _said(steps) -> str:
@@ -200,45 +215,115 @@ def _said(steps) -> str:
     return "; ".join(out) or "no answer"
 
 
-def clean(token) -> str:
-    """The token as pasted, without a "Bearer " in front or the spaces and line breaks a copy may bring."""
-    t = str(token or "").strip()
-    t = re.sub(r"(?i)^bearer\s+", "", t)
-    return "".join(t.split())
-
-
 # ------------------------------------------------------------------ the sign-in
-def check(token: str, steps: Optional[list] = None) -> dict:
-    """Ask Jira whose this personal access token is. -> {"user", "name", "email"}; raises Refused (no, or an answer
-    LENS cannot read) or Unreachable. The token goes to Jira's /rest/api/2/myself and nowhere else; a redirect (to a
-    sign-on page) is not followed. steps: a list that gets the request and its answer (never the token), for auth-check."""
-    tok = clean(token)
-    if not tok:
-        raise Refused("Paste your Jira access token.")
-    if not _TOKEN.fullmatch(tok):
-        raise Refused("That doesn't look like a Jira access token: copy it again from Jira.")
+def _guard(key: str) -> None:
+    now = _now()
+    with _lock:
+        recent = [t for t in _fails.get(key, []) if now - t < FAIL_WINDOW_S]
+        _fails[key] = recent
+        if len(recent) >= MAX_FAILS and now - recent[-1] < WAIT_S:
+            raise Refused("Too many wrong passwords for this username. Wait a minute before trying again, so the "
+                          "account does not get locked.")
+
+
+def _failed(key: str) -> None:
+    with _lock:
+        _fails.setdefault(key, []).append(_now())
+
+
+def _verdict(key: str, h) -> None:
+    """Raises when Jira's headers give its answer about the password: wrong, or not checked because Jira wants a
+    CAPTCHA first. Otherwise this way said nothing about the password (turned off, or not there), and LENS goes on."""
+    reason = [x.strip() for x in (h.get("X-Seraph-LoginReason") or "").upper().split(",")]
+    denied = (h.get("X-Authentication-Denied-Reason") or "").upper()
+    if "CAPTCHA" in denied:
+        raise Refused("Jira wants a CAPTCHA after earlier wrong passwords, and checks no password from LENS until it "
+                      "gets one: sign in to Jira once in your browser and answer it, then try again here.")
+    if "AUTHENTICATION_DENIED" in reason:
+        raise Refused("Jira refused to check the password for this account. Sign in to Jira once in your browser "
+                      "(answer a CAPTCHA if it asks), then try again here.")
+    if "AUTHENTICATED_FAILED" in reason:
+        _failed(key)
+        raise Refused(WRONG)
+
+
+def _me(status, h, body) -> Optional[dict]:
+    """The person in a /rest/api/2/myself answer, when it is one."""
+    j = _json(body) if status == 200 and "json" in (h.get("Content-Type") or "").lower() else None
+    return j if isinstance(j, dict) and (j.get("name") or j.get("key")) else None
+
+
+def _stuck(steps) -> str:
+    """Why no way gave an answer, from what came back: a sign-on page, something in front of Jira, or Jira itself."""
+    said = _said(steps)
+    for s in steps:
+        if 300 <= s.get("status", 0) < 400:
+            u = urllib.parse.urlparse(urllib.parse.urljoin(JIRA + "/", s["headers"].get("Location") or ""))
+            where = u.hostname if u.hostname != host() else (u.path or "another page")
+            return f"Jira sent LENS on to {where} (a sign-on page) instead of checking the password ({said})."
+    if not any(s.get("jira") for s in steps):
+        return f"Something in front of Jira answered instead of Jira ({said})."
+    return (f"Samsung Jira didn't check the password: each way it takes one from a program is turned off ({said}). "
+            + ADMIN)
+
+
+def check(username: str, password: str, steps: Optional[list] = None) -> dict:
+    """Ask Jira whether this SECDS username and password are good. -> {"user", "name", "email"}; raises Refused (no, or
+    an answer LENS cannot read) or Unreachable. The password goes to Jira and nowhere else; a redirect (to a sign-on
+    page) is not followed. steps: a list that gets each request and its answer (never the password), for auth-check."""
+    user, password = str(username or "").strip(), str(password or "")
+    if not user or not password:
+        raise Refused("Enter your username and password.")
+    if len(user) > 255 or len(password) > 1024:
+        raise Refused("That username or password is too long.")
+    key = user.casefold()
+    _guard(key)
     base, steps = _base(), ([] if steps is None else steps)
-    status, h, body = _open(_opener(http.cookiejar.CookieJar()), _req(base + "/rest/api/2/myself", {
-        "Authorization": "Bearer " + tok}), TIMEOUT_S, steps, [tok])
-    me = _json(body) if "json" in (h.get("Content-Type") or "").lower() else None
-    if status == 200 and isinstance(me, dict) and (me.get("name") or me.get("key")):
-        if me.get("active") is False:
-            raise Refused("This Jira account is not active.")
-        user = str(me.get("name") or me.get("key"))[:120]
-        return {"user": user, "name": str(me.get("displayName") or user)[:120], "email": str(me.get("emailAddress") or "")[:200]}
-    if status == 401:
-        raise Refused(NOT_TAKEN)
-    if 300 <= status < 400:
-        where = urllib.parse.urlparse(urllib.parse.urljoin(base + "/", h.get("Location") or "")).hostname or "another page"
-        raise Refused(f"Jira sent LENS on to {where} (a sign-on page) instead of answering, so it did not take the token. {SEND}")
-    errs = me.get("errorMessages") if isinstance(me, dict) else None
-    if status == 403 and errs:
-        raise Refused("Jira refused this token: " + _hide("; ".join(map(str, errs)), [tok])[:200])
-    raise Refused(f"Jira's answer did not say whose token this is ({_said(steps)}). {SEND}")
+    basic = base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii")
+    hide = [password, basic]
+    jar = http.cookiejar.CookieJar()
+    op = _opener(jar)
+
+    # 1. HTTP Basic: one request, no Jira session needed
+    status, h, body = _open(op, _req(base + MYSELF, {"Authorization": "Basic " + basic}), TIMEOUT_S, steps, hide,
+                            "username and password, HTTP Basic")
+    _verdict(key, h)
+    me = _me(status, h, body)
+    if not me and not steps[-1].get("jira"):   # a sign-on page or a firewall answered, not Jira: no more passwords to it
+        raise Refused(f"{_stuck(steps)} {SEND}")
+
+    # 2 and 3: a Jira session from the username and password, then who it is
+    creds = json.dumps({"username": user, "password": password}).encode("utf-8")
+    for path in (SESSION, TSV):
+        if me:
+            break
+        status, h, body = _open(op, _req(base + path, data=creds), TIMEOUT_S, steps, hide, "username and password")
+        _verdict(key, h)
+        if not 200 <= status < 300:
+            continue
+        took = "json" in (h.get("Content-Type") or "").lower()
+        me = _me(*_open(op, _req(base + MYSELF), TIMEOUT_S, steps, hide, "the Jira session just made"))
+        if not me and took and path == TSV:
+            raise Refused("Jira took the password but did not sign LENS in: it may want a second step "
+                          f"(two-step verification) for this account. {SEND}")
+    if not me:
+        raise Refused(f"{_stuck(steps)} {SEND}")
+
+    if len(jar):   # out of Jira again, when it kept a session: LENS only needed the yes
+        try:
+            _open(op, _req(base + SESSION, method="DELETE"), 10, steps, hide, "sign out of Jira")
+        except Unreachable:
+            pass
+    with _lock:
+        _fails.pop(key, None)
+    if me.get("active") is False:
+        raise Refused("This Jira account is not active.")
+    uname = str(me.get("name") or me.get("key"))[:120]
+    return {"user": uname, "name": str(me.get("displayName") or uname)[:120], "email": str(me.get("emailAddress") or "")[:200]}
 
 
 def server_info(steps: Optional[list] = None) -> str:
-    """Jira's version, asked without a token (for auth-check): "Jira 9.12.3 (Server)", or "" when it does not say."""
+    """Jira's version, asked without a password (for auth-check): "Jira 9.12.3 (Server)", or "" when it does not say."""
     status, _, body = _open(_opener(http.cookiejar.CookieJar()), _req(_base() + "/rest/api/2/serverInfo"), 10, steps)
     j = _json(body) if status == 200 else None
     if not isinstance(j, dict) or not j.get("version"):
@@ -262,12 +347,12 @@ def _proxy() -> str:
 
 def describe(steps, version: str = "") -> List[str]:
     """What auth-check prints under the answer: each request LENS sent and what came back, in plain ASCII (it may be
-    sent on): status, whether Jira itself answered, Jira's headers, cookie names, the page's title and text. Never the
-    token or a cookie's value."""
+    sent on): the way each request took, status, whether Jira itself answered, Jira's headers, cookie names, the
+    page's title and text. Never the password or a cookie's value."""
     lines = [f"Python {platform.python_version()} on {platform.platform(terse=True)} | proxy for {host()}: {_proxy()}"
              + (f" | {version}" if version else "")]
     for i, s in enumerate(steps, 1):
-        head = f"{i}. {s['method']} {s['path']}"
+        head = f"{i}. {s['method']} {s['path']}" + (f" ({s['as']})" if s.get("as") else "")
         if "error" in s:
             lines.append(f"{head} -> not reached: {s['error']} ({s['secs']} s)")
             continue

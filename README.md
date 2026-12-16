@@ -7,7 +7,7 @@ and flags anything uncertain.
 
 - **No installs on Windows.** Pure Python standard library; `.evtx` is read with Windows' own `wevtutil`.
 - **Runs locally.** The UI is served on `127.0.0.1` only. No case data leaves the PC; only the sign-in asks Samsung
-  Jira whose your access token is (see [Sign-in](#sign-in-your-jira-access-token-checked-by-samsung-jira)).
+  Jira whether your username and password are good (see [Sign-in](#sign-in-your-secds-account-checked-by-samsung-jira)).
 - **Explainable.** Every verdict lists the events behind it, the expected events that were *not* logged, and a confidence score.
 
 ## Run it
@@ -18,8 +18,8 @@ Needs Python 3.9+ (python.org installer, "Add to PATH").
 python run_lens.py
 ```
 
-Your browser opens at `http://127.0.0.1:8765` on a sign-in page: sign in with your **Jira access token**
-([below](#sign-in-your-jira-access-token-checked-by-samsung-jira)). Then paste a folder or `.evtx` paths (or use **Browse**), then click **Analyze**.
+Your browser opens at `http://127.0.0.1:8765` on a sign-in page: sign in with your **SECDS username and password**
+([below](#sign-in-your-secds-account-checked-by-samsung-jira)). Then paste a folder or `.evtx` paths (or use **Browse**), then click **Analyze**.
 From a folder (e.g. a copy of `C:\Windows\System32\winevt\Logs`) LENS reads only **System**, **Application** and
 **Storport** (Operational and Health) and skips every other log; a file you add by itself is always read.
 Click **Try demo data** to see a synthetic case with every tricky scenario.
@@ -48,38 +48,48 @@ wevtutil epl Setup Setup.evtx                                         (optional:
 
 Partition and Setup are not read from a folder: add them as files of their own.
 
-## Sign-in: your Jira access token, checked by Samsung Jira
+## Sign-in: your SECDS account, checked by Samsung Jira
 
-LENS has no accounts of its own. Samsung Jira (`https://ssirjirasw.samsungds.net`) signs people in through single
-sign-on, so it takes no password from another program: the way in is a **Jira personal access token**.
+LENS has no accounts of its own. Sign in with your **SECDS username and password**: LENS's server asks Samsung Jira
+(`https://ssirjirasw.samsungds.net`) whether they are good, and lets you in only if Jira says yes. Your name and
+email come from Jira's answer (top bar).
 
-1. **Make a token once:** in Jira, your avatar → **Profile** → **Personal Access Tokens** → **Create token** (the
-   sign-in page's *Open Jira ›* goes straight there). Give it a name such as `LENS` and an expiry, and copy it: Jira
-   shows it only once.
-2. **Paste it on LENS's sign-in page** and click **Sign in**. LENS's server asks Jira whose it is
-   (`/rest/api/2/myself`) and lets you in only if Jira says; your name and email come from that answer (top bar).
+Jira's sign-in page (`login.jsp`) is for browsers. Jira Data Center takes a password from a program in three ways,
+and LENS tries them in this order, stopping at the first that answers:
 
-- **The token** goes to Jira over HTTPS, with certificate checks on, and nowhere else (a redirect to another site is not
-  followed). LENS never stores or logs it; your browser's password manager may offer to remember it.
-- **Sealed in the browser:** the sign-in page encrypts the token (RSA-OAEP, with a key LENS's server makes at start and
-  keeps in memory only) before sending it, so the request, as the browser's developer tools (Network, Payload) show
-  it, holds only ciphertext. Each sealed sign-in works once: a recorded request cannot be sent again. The token field
-  itself can still be read while it is filled in, as on any site.
+| # | Request | Jira versions | Turned off when |
+|---|---|---|---|
+| 1 | `GET /rest/api/2/myself` with `Authorization: Basic` | all | an admin unticks *Allow basic authentication on API calls* |
+| 2 | `POST /rest/auth/1/session` `{"username", "password"}` | up to 10.1 | Jira 10.2+ with two-step verification |
+| 3 | `POST /rest/tsv/latest/authenticate` `{"username", "password"}` | 10.2 and later | the login form is turned off (SSO only) |
+
+- **A wrong password is Jira's answer:** LENS stops there and tries no other way, so one mistake counts once. After 5
+  wrong passwords in 5 minutes LENS waits a minute before asking Jira again for that username, so the account does
+  not get locked. When Jira wants a CAPTCHA after wrong passwords, LENS says so: sign in to Jira once in your browser,
+  answer it, then try again.
+- **The password** goes to Jira over HTTPS, with certificate checks on, and nowhere else: a redirect to another site
+  is not followed, and when something other than Jira answers (a sign-on page or a firewall) LENS stops. LENS signs out
+  of Jira again straight after, and never stores or logs the password.
+- **Sealed in the browser:** the sign-in page encrypts the username and password (RSA-OAEP, with a key LENS's server
+  makes at start and keeps in memory only) before sending them, so the request, as the browser's developer tools
+  (Network, Payload) show it, holds only ciphertext. Each sealed sign-in works once: a recorded request cannot be sent
+  again. The password field itself can still be read while it is filled in, as on any site.
 - **A sign-in lasts 12 hours**, or until **Sign out** in the account menu (your initials, top right). Untick *Keep me
   signed in for 12 hours* and it ends when the browser closes. A restart of LENS keeps it: `cases/_auth/sessions.json`
   holds only a hash of each session's code. Every request to LENS's server needs a session.
 - **When Jira can't be reached** (off the company network or VPN), nobody can sign in.
-- **When the token expires or is revoked**, Jira no longer accepts it: make a new one.
-- **Try it in the terminal** - it asks for the token (not shown) and keeps nothing:
+- **Try it in the terminal** - it asks for the username and password (not shown) and keeps nothing:
 
 ```bash
 python run_lens.py auth-check
 ```
 
-Under its answer it lists the request LENS sent and what came back: the status, whether Jira itself answered, Jira's
-headers, cookie names and the page's title, never the token or a cookie's value. If it says Jira's answer "did not say
-whose token this is", send those lines: they show what stands in the way (a firewall or a sign-on page in front of
-Jira). The Jira address is `JIRA` in `lens/auth.py`.
+Under its answer it lists each request LENS sent, which way it took, and what came back: the status, whether Jira
+itself answered, Jira's headers and message, cookie names and the page's title, never the password or a cookie's
+value. If all three ways are turned off, Samsung Jira takes no password from any program; its administrators can
+allow it under **Administration > System > Authentication methods > Allow basic authentication on API calls** (or
+allow just `/rest/api/2/myself`). Send those lines if the answer is unclear. The Jira address is `JIRA` in
+`lens/auth.py`.
 
 ## AI: CodeMate through the proxy
 
@@ -244,8 +254,8 @@ lens/
   ai_tasks.py          what LENS asks the AI and how each answer is checked (review, event learner, summary, chat)
   decision.py          the decision layer: rules x ML model x AI reviewer, engineers' answers, learned event types
   ml.py                the ML model (pure Python): features, training, versions
-  auth.py              sign-in: a Jira personal access token checked by Samsung Jira; LENS's own 12-hour sessions
-  seal.py              the sign-in page's token, encrypted in the browser for LENS's server alone
+  auth.py              sign-in: the SECDS username and password checked by Samsung Jira; LENS's own 12-hour sessions
+  seal.py              the sign-in page's username and password, encrypted in the browser for LENS's server alone
   server.py            local HTTP server + API (every route but health and sign-in needs a session)
   store.py             cases saved under ./cases: events in compressed blocks + index, read a block at a time
   demo.py              synthetic demo logs with expected verdicts
