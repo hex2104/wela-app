@@ -85,10 +85,12 @@ TRIGGER_LABELS = {
     "hardware": "Hardware reason given", "power": "Power reason given", "unstable": "System unstable",
     "update_running": "Update was installing", "install_running": "Install was running",
     "hang": "Apps / services hung", "crash": "App crashed", "driver": "Display driver timeout",
-    "not_logged": "Not logged", "none": "No software evidence", "unknown": "Can't tell", "n/a": "n/a",
+    "not_logged": "Request not logged", "none": "No trigger found", "unknown": "Undetermined", "n/a": "n/a",
 }
-STRENGTH_LABELS = {"confirmed": "Confirmed", "likely": "Likely", "possible": "Possibly", "none": "No software evidence",
-                   "unknown": "Can't tell", "n/a": "n/a"}
+STRENGTH_LABELS = {"confirmed": "Confirmed", "likely": "Likely", "possible": "Possibly", "none": "No trigger found",
+                   "unknown": "Undetermined", "n/a": "n/a"}
+# the trigger labels of a case analysed before 16 Dec 2026 -> today's (upgrade(); the page does the same)
+RELABEL = {"Not logged": "Request not logged", "No software evidence": "No trigger found", "Can't tell": "Undetermined"}
 # Windows Error Reporting 1001 event names -> (kind, label)
 WER_KINDS = {"bluescreen": ("bluescreen", "Crash report: blue screen"),
              "livekernelevent": ("kernel", "Kernel problem report (LiveKernelEvent)"),
@@ -241,6 +243,11 @@ def _reason(code: Optional[int]) -> Tuple[Optional[str], str, bool]:
     else:
         cat = None
     return cat, text, planned
+
+
+def no_reason(code: Optional[int]) -> bool:
+    """A 1074 reason code that gives no reason: major Other with minor Other or None (planned or not)."""
+    return code is not None and (code >> 16) & 0xFF == 0x0 and code & 0xFFFF in (0x0, 0xFF)
 
 
 def _rx(pattern: str, flags: int = 0):
@@ -1200,11 +1207,14 @@ class Analyzer:
             cat = pc or "app"
         agrees = ((rc is not None and rc == pc) or cat == "critical" or (pc == "user" and rc is None)
                   or (pc in ("vendor", "management") and rc in ("installer", "update")))
-        # Windows' own reason text is localised; the decoded code is added when it says more than that text
+        # Windows' own reason text is localised; the decoded code is added when it says more than that text.
+        # "Other: Other" / "Other: None" (0x0, 0x800000FF from shutdown.exe without /d) is no reason at all: none is shown
         reason = (d.get("param3") or "").strip()
+        if no_reason(code):
+            reason, rtext = "", ""
         words = set(re.findall(r"[a-z]+", rtext.lower())) - {"planned", "unplanned"}
         same = bool(words) and words <= set(re.findall(r"[a-z]+", reason.lower()))
-        code_txt = (f"0x{code:X}" + ("" if same else f" = {rtext}")) if code is not None else ""
+        code_txt = (f"0x{code:X}" + ("" if same else f" = {rtext}")) if code is not None and rtext else ""
         user = (d.get("param7") or "").strip()
         kind = account_kind(user, self.cfg)
         return {"process": re.split(r"[\\/]", path)[-1] if path else "", "path": path, "category": cat,
@@ -1546,12 +1556,83 @@ class Analyzer:
         }
 
 
+DRIVE_SAYS = {"likely": "likely the cause", "possible": "possibly the cause", "no_evidence": "no drive evidence",
+              "unknown": "undetermined", "n/a": "not the cause (orderly)"}
+
+
+def drive_brief(it: dict, vendor: str = "Samsung", window_s: float = 60) -> str:
+    """The drive at a power cycle in two or three sentences, as the app's panel says it (web/app.js driveBrief): what it
+    logged before power-off, whether it caused it and on which drive, and how it was after boot."""
+    d, sleep = it.get("drive") or {}, it.get("type") == "sleep"
+    w = d.get("window_s") or window_s
+    off, on = ("sleep", "wake") if sleep else ("power-off", "boot")
+    pre, post = d.get("before"), d.get("after")
+
+    def quiet(x):
+        return bool(x) and x.get("state") == "healthy"
+
+    def what(x, when):
+        p = sorted((x.get("counts") or {}).items(), key=lambda kv: -kv[1])
+        n = sum(v for _, v in p)
+        kind = "hardware" if x.get("drive_state") in ("healthy", "no data", None) else "drive"
+        return (f"{n} {kind} {'warning or error' if n == 1 else 'warnings or errors'} {when}: " + ", ".join(f"{k} x{v}" for k, v in p[:3])
+                + (", ..." if len(p) > 3 else "") + ".")
+
+    out = []
+    both = quiet(pre) and quiet(post)
+    if both:
+        out.append(f"No drive warnings or errors in the {w} s before {off} or after {on}.")
+    elif not pre:
+        out.append("The start of this sleep was not logged." if sleep else "The log has nothing before this boot.")
+    elif pre.get("state") == "no data":
+        out.append(f"No log covers the {w} s before {off}.")
+    else:
+        out.append(f"No drive warnings or errors in the {w} s before {off}." if quiet(pre) else what(pre, f"in the {w} s before {off}"))
+    where = {"yes": f", on the {vendor} drive", "probably": f", probably on the {vendor} drive (the only drive seen)",
+             "no": f", on another drive, not the {vendor} drive", "unknown": ", on a drive the events do not name"}.get(d.get("highlight"), "")
+    cause = d.get("cause")
+    if not sleep:
+        if cause == "likely":
+            out.append(f"The drive is the likely cause{where}.")
+        elif cause == "possible":
+            out.append(f"The drive may have caused it{where}.")
+        elif cause == "no_evidence":
+            out.append("Nothing points at the drive, though a drive that froze may not have saved its last events.")
+        elif cause == "unknown":
+            out.append("How this session ended is undetermined, so the drive's part in it is too." if it.get("type") == "unknown"
+                       else "The drive's part in it can't be judged from these logs.")
+        elif cause == "n/a" and pre and not quiet(pre) and pre.get("state") != "no data":
+            out.append("The shutdown was orderly, so these did not cause it; check for failed writes or flushes.")
+        crash = next((r for r in d.get("reasons") or [] if r.startswith("Crash code ")), None)
+        if crash and cause in ("likely", "possible"):
+            out.append(crash.rstrip(".") + ".")
+    if not both:
+        if not post:
+            out.append("No wake was logged." if sleep else "")
+        elif post.get("state") == "no data":
+            out.append(f"No log covers the {w} s after {on}.")
+        elif quiet(post):
+            out.append(f"Healthy after {on}.")
+        else:
+            out.append(f"The drive went missing after {on}." if d.get("effect") == "missing" else what(post, f"in the first {w} s after {on}"))
+    return " ".join(x for x in out if x)
+
+
 def upgrade(result: dict) -> dict:
     """A case analysed before the renames shows today's words (the page does the same when it opens one)."""
     for x in result.get("items", []):
         x["subtype"] = RENAMED.get(x.get("subtype"), x.get("subtype"))
         for f in x.get("flags", []):
             f["text"] = RENAMED.get(f.get("text"), f.get("text"))
+        sw = x.get("software") or {}
+        for k in ("label", "strength_label"):
+            if sw.get(k) in RELABEL:
+                sw[k] = RELABEL[sw[k]]
+        init = sw.get("initiator") or {}
+        if init.get("reason_code") and no_reason(_int(init["reason_code"])) and init.get("reason_text"):
+            sw["reasons"] = [r for r in sw.get("reasons") or [] if r != f"Reason given: {init['reason_text']}"]
+            init.update(reason="", reason_text="", reason_decoded="")
+    result["trigger_labels"] = {k: RELABEL.get(v, v) for k, v in (result.get("trigger_labels") or {}).items()}
     hb = Counter()
     for k, v in (result.get("hard_breakdown") or {}).items():
         hb[RENAMED.get(k, k)] += v

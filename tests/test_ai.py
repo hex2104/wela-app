@@ -13,6 +13,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # tests/: the stand-ins
 
 from lens import ai, ai_tasks, demo, proxy, server, store  # noqa: E402
+from lens import auth  # noqa: E402
+auth.ENABLED = False   # the sign-in is tested on its own: tests/test_auth.py
 from fake_proxy import FakeProxy  # noqa: E402
 
 FAKE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_opencode.py")

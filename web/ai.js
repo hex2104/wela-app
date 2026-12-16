@@ -17,7 +17,7 @@ const aiPct = (c) => (c == null ? "—" : `${Math.round(c * 100)}%`);
 const aiCauseWord = (c) => AI_CAUSE[c]?.[0] || c || "—";
 const aiCauseChip = (c, p) => (c ? `<span class="chip cause ${AI_CAUSE[c]?.[1] || "c-unk"}">${esc(aiCauseWord(c))}${p != null ? `<em>${aiPct(p)}</em>` : ""}</span>` : '<span class="muted small">—</span>');
 const aiAnyBusy = () => AI.busy || (typeof DEC !== "undefined" && DEC.busy);
-const aiUser = () => { const u = typeof Auth !== "undefined" ? Auth.user() : null; return u?.name || u?.email || ""; };
+const aiUser = () => { const u = typeof Auth !== "undefined" ? Auth.user() : null; return u?.name || u?.user || ""; };
 function aiWhen(iso) {
   const t = Date.parse(iso || ""); if (!t) return "";
   const m = Math.round((Date.now() - t) / 60000);
@@ -491,8 +491,7 @@ function aiReportText() {
 }
 
 $("#aiBtn")?.addEventListener("click", () => openAI());
-aiStatus();
 setInterval(() => {   // the dot on the AI button; the Connection view too, unless something in the panel is being typed into
-  if (document.hidden || aiAnyBusy()) return;
+  if (document.hidden || aiAnyBusy() || !Auth.user()) return;   // (first asked once signed in: app.js init)
   aiStatus().then(() => { if (aiOpen() && AI.view === "conn" && !AI.starting && !$("#aiBody").contains(document.activeElement)) drawAI(); });
 }, 30000);

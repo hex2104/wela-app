@@ -8,6 +8,8 @@
     python -m lens ai-ask "question"    ask the AI something (only your words are sent)
     python -m lens proxy [status|start|stop] [--folder PATH]
                                         the CodeMate proxy: is it up, start it, stop it (--folder is kept)
+    python -m lens auth-check           sign in once against Samsung Jira, as the sign-in page does, and say what it
+                                        answered (asks for the username and password; the password is not shown)
 """
 from __future__ import annotations
 
@@ -39,6 +41,7 @@ def main(argv=None):
     x = sub.add_parser("proxy", help="the CodeMate proxy: status, start or stop")
     x.add_argument("action", nargs="?", default="status", choices=("status", "start", "stop"))
     x.add_argument("--folder", help="the proxy's folder, with shim.mjs in it (kept for next time)")
+    sub.add_parser("auth-check", help="check a SECDS sign-in against Samsung Jira, as the sign-in page does")
     args = ap.parse_args(argv)
 
     if args.cmd in (None, "serve"):
@@ -48,6 +51,8 @@ def main(argv=None):
         return _ai_check(args)
     if args.cmd == "proxy":
         return _proxy(args)
+    if args.cmd == "auth-check":
+        return _auth_check()
     if args.cmd == "ai-ask":
         from . import ai
         try:
@@ -156,6 +161,23 @@ def _proxy(args):
     up = "up, and it takes LENS's key" if p["up"] and p["auth"] else "up, but it refused LENS's key" if p["up"] else p["error"]
     print(f"\n  CodeMate proxy: {up}\n  Folder: {p['folder'] or p['how']}\n  Address: http://127.0.0.1:{p['port']}/v1 · model {p['model']}"
           f"\n  Key: {p['key']}\n  Tested: {(p['verified'] or {}).get('time') or 'not yet - run: python run_lens.py ai-check'}\n")
+
+
+def _auth_check():
+    """The sign-in page's check, in the terminal: for trying LENS's sign-in at the office. Nothing is kept."""
+    import getpass
+    from . import auth
+    print(f"\n  Signing in to {auth.JIRA}/login.jsp as the sign-in page does (nothing is kept)\n")
+    user = input("  SECDS username: ").strip()
+    password = getpass.getpass("  Password (not shown): ")
+    try:
+        p = auth.check(user, password)
+    except auth.Unreachable as exc:
+        sys.exit(f"\n  Not reached: {exc}\n")
+    except (auth.Refused, ValueError) as exc:
+        sys.exit(f"\n  No: {exc}\n")
+    print(f"\n  Yes: Jira knows {p['user']}" + (f" ({p['name']}" + (f", {p['email']}" if p["email"] else "") + ")" if p["name"] != p["user"] else "")
+          + ". LENS's sign-in page will let this person in.\n")
 
 
 if __name__ == "__main__":

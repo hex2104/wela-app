@@ -413,7 +413,7 @@ def summary(result: dict, mask: bool = True, decisions: Dict[str, dict] = None, 
     what = (f"Summarize these {len(pick)} power cycles twice: what happened to them, what they have in common, the drive's "
             "part in it and what to check next" if ids else "Summarize this case twice")
     prompt = body + _task(what + """. Name power cycles by their ID in brackets, e.g. [T5]. Reply with JSON only, in exactly this shape:
-{"technical": "four to six sentences for an engineer: what happened, the drive's part in it, what to check next", "simple": "two or three plain sentences for a manager or a customer, without jargon"}""")
+{"technical": "three or four sentences for an engineer: what happened, the drive's part in it, what to check next", "simple": "two plain sentences for a manager or a customer, without jargon"}""")
     return {"prompt": prompt, "masked": m.legend(body)}
 
 

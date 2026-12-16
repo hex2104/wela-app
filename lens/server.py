@@ -18,7 +18,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import __version__, ai, ai_tasks, catalog, decision, demo, engine, ml, parser, pdf, reference, report, store
+from . import __version__, ai, ai_tasks, auth, catalog, decision, demo, engine, ml, parser, pdf, reference, report, store
 
 WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
 _lock = threading.Lock()
@@ -92,6 +92,87 @@ def run_analysis(paths, name=None, settings=None, progress=None, case_id=None):
     return result
 
 
+# ------------------------------------------------------------------ the Overview's AI summary of a case
+_summ: dict = {}                 # case id -> the summary being written {"job", "since", "for"}, or why it failed {"error", "for"}
+_summ_lock = threading.Lock()
+SUMMARY_WAIT_S = 600             # how long it waits for the AI to finish another question first
+
+
+def summary_state(cid: str, again: bool = False) -> dict:
+    """The case's AI summary for the Overview. Written once, in the background, as soon as the case is analysed - or
+    when it is first opened, if the AI was not connected then - and kept with the case: opening it again asks nothing.
+    Written again only for a new analysis of the case, or when asked (again)."""
+    r = store.load_result(cid)
+    if not r:
+        raise ValueError("Case not found")
+    stamp, sm = r.get("generated") or "", decision.case_ai(cid)["summary"]
+    with _summ_lock:
+        st = _summ.get(cid)
+        if st and st.get("for") != stamp:      # about an earlier analysis of the case
+            st = None
+        if st and "job" in st:
+            return {"state": "writing", "seconds": round(time.time() - st["since"]), "job": st["job"], "summary": sm}
+        if sm and sm.get("for", stamp) == stamp and not again:   # one made before summaries were stamped counts as this one's
+            return {"state": "done", "summary": sm, **({"error": st["error"]} if st else {})}   # and why a new one was not
+        if st and not again:
+            return {"state": "error", "error": st["error"], "summary": sm}
+        ok, why = ai.ready()
+        if not ok:
+            return {"state": "off", "why": why, "summary": sm}
+        st = _summ[cid] = {"job": f"overview-{int(time.time() * 1000)}", "since": time.time(), "for": stamp}
+    threading.Thread(target=_write_summary, args=(cid, st), daemon=True).start()
+    return {"state": "writing", "seconds": 0, "job": st["job"], "summary": sm}
+
+
+def _write_summary(cid: str, st: dict) -> None:
+    """One question: the case's summary, kept with the case. Waits its turn when the AI is answering something else."""
+    def end(err=None):
+        with _summ_lock:
+            if _summ.get(cid) is st:
+                if err:
+                    _summ[cid] = {"error": err, "for": st["for"]}
+                else:
+                    del _summ[cid]
+    try:
+        r = engine.upgrade(store.load_result(cid) or {})
+        decs = {x["id"]: x["decision"] for x in decision.case_view(cid, r)["items"]}
+        q = ai_tasks.summary(r, ai.settings()["mask"], decs)
+        until = time.time() + SUMMARY_WAIT_S
+        while True:
+            try:
+                res = ai.ask(q["prompt"], task="summary", job=st["job"], meta={"case": cid, "overview": True})
+                break
+            except ai.Busy:
+                if time.time() > until:
+                    raise ValueError("The AI was busy with other questions the whole time")
+                time.sleep(2)
+        if not res["ok"]:
+            raise ValueError(res["error"] or "The AI gave no answer")
+        c = ai_tasks.check("summary", res["answer"], q) or {}
+        decision.save_summary(cid, {**{k: c.get(k) for k in ("technical", "simple", "problems", "json")},
+                                    "time": decision._now(), "model": res.get("model"), "seconds": res.get("seconds"),
+                                    "masked": q.get("masked") or [], "for": st["for"]})
+        end()
+    except ai.Cancelled:
+        end("Stopped")
+    except Exception as exc:   # shown on the Overview, with Try again
+        end(str(exc) or exc.__class__.__name__)
+
+
+def _summary_saved(cid: str) -> None:
+    """A summary of the case was written from the AI panel: an earlier failed try is no longer news."""
+    with _summ_lock:
+        if "error" in (_summ.get(cid) or {}):
+            del _summ[cid]
+
+
+def _auto_summary(cid: str) -> None:
+    try:
+        summary_state(cid)
+    except Exception:   # the Overview asks again when it opens
+        pass
+
+
 def _start_job(body) -> tuple:
     """The Job for the id the page sent with its request, or (None, None) when it sent none."""
     jid = body.get("job")
@@ -149,6 +230,32 @@ class Handler(BaseHTTPRequestHandler):
         ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
         return self.command != "POST" or ctype == "application/json"
 
+    # ------------------------------------------------------------ sign-in (lens/auth.py)
+    def _person(self):
+        return auth.who(auth.token_of(self.headers.get("Cookie")))
+
+    def _needs_sign_in(self, parts) -> bool:
+        """Every /api request but health and the sign-in routes needs a session: without one it is answered 401 (the
+        page shows the sign-in page) and True comes back."""
+        if not auth.ENABLED or parts[:1] != ["api"] or parts[1:2] in (["health"], ["auth"]) or self._person():
+            return False
+        self._json({"error": "Sign in first", "signin": True}, 401)
+        return True
+
+    def _login(self, body):
+        """The SECDS username and password, checked by Samsung Jira; a yes starts a session. Nothing of either is kept."""
+        if not self._trusted():
+            return self._err("Refused: sign in from LENS's own page", 403)
+        try:
+            person = auth.check(str(body.get("username") or ""), str(body.get("password") or ""))
+        except auth.Unreachable as exc:   # no Jira, no way in
+            return self._json({"error": str(exc), "unreachable": True}, 503)
+        except auth.Refused as exc:
+            return self._json({"error": str(exc)}, 401)
+        token = auth.start(person)
+        return self._send(200, json.dumps({"user": auth.who(token)}).encode("utf-8"),
+                          headers={"Set-Cookie": auth.cookie(token, body.get("keep") is not False)})
+
     # ------------------------------------------------------------ helpers
     def _send(self, code, body: bytes, ctype="application/json; charset=utf-8", headers=None):
         try:
@@ -181,8 +288,13 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if not parts or parts[0] != "api":
                 return self._static(u.path)
+            if self._needs_sign_in(parts):
+                return None
             if parts[1:] == ["health"]:
                 return self._json({"ok": True, "version": __version__})
+            if parts[1:] == ["auth", "me"]:   # who is signed in, if anyone: the page shows the sign-in page otherwise
+                return self._json({"user": self._person() if auth.ENABLED else {"user": "local", "name": "Local user", "email": ""},
+                                   "jira": auth.host()})
             if parts[1:2] == ["ai"]:
                 if not self._trusted():
                     return self._err("Refused: the AI answers LENS's own page only", 403)
@@ -202,6 +314,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not r:
                     return self._err("case not found", 404)
                 return self._json(decision.case_view(parts[2], engine.upgrade(r)))
+            if parts[1:2] == ["cases"] and parts[3:] == ["ai", "summary"]:   # the Overview's AI summary: kept, or written once
+                if not self._trusted():
+                    return self._err("Refused: the AI answers LENS's own page only", 403)
+                return self._json(summary_state(parts[2]))
             if len(parts) == 3 and parts[1] == "progress":   # what a running analysis is doing
                 job = _jobs.get(parts[2])
                 return self._json(job.state) if job else self._err("no analysis running with this id", 404)
@@ -240,7 +356,15 @@ class Handler(BaseHTTPRequestHandler):
         parts = [p for p in urlparse(self.path).path.split("/") if p]
         jid = None
         try:
+            if self._needs_sign_in(parts):
+                return None
             body = self._body()
+            if parts == ["api", "auth", "login"]:
+                return self._login(body)
+            if parts == ["api", "auth", "logout"]:
+                token = auth.token_of(self.headers.get("Cookie"))
+                auth.end(token)
+                return self._send(200, b'{"ok": true}', headers={"Set-Cookie": auth.gone_cookie()})
             if parts in (["api", "analyze"], ["api", "demo"]):
                 # the page sends an id of its own, polls /api/progress/<id> meanwhile and can stop it with .../cancel
                 jid, job = _start_job(body)
@@ -249,11 +373,13 @@ class Handler(BaseHTTPRequestHandler):
                     r = run_analysis(demo.build(folder), "Demo case", body.get("settings"), job)
                     with _lock:   # run again, it replaces the earlier demo case: Recent cases keeps one
                         store.drop_demos(r["id"])
-                    return self._json(r)
-                paths = [p for p in body.get("paths", []) if p and p.strip()]
-                if not paths:
-                    return self._err("Give at least one file or folder path")
-                return self._json(run_analysis(paths, body.get("name"), body.get("settings"), job))
+                else:
+                    paths = [p for p in body.get("paths", []) if p and p.strip()]
+                    if not paths:
+                        return self._err("Give at least one file or folder path")
+                    r = run_analysis(paths, body.get("name"), body.get("settings"), job)
+                _auto_summary(r["id"])   # the AI writes the Overview's summary while the page opens the case
+                return self._json(r)
             if len(parts) == 4 and parts[:2] == ["api", "cases"] and parts[3] == "export":
                 # the export dialog: a format, the power cycles chosen (ids, null = all) and the parts to include
                 ids, inc = body.get("ids"), body.get("include")
@@ -274,7 +400,9 @@ class Handler(BaseHTTPRequestHandler):
                 if not paths or gone:
                     return self._err("The logs this case was made from are no longer there"
                                      + (f": {', '.join(gone[:3])}" if gone else ""))
-                return self._json(run_analysis(paths, old.get("case_name"), body.get("settings"), job, case_id=parts[2]))
+                r = run_analysis(paths, old.get("case_name"), body.get("settings"), job, case_id=parts[2])
+                _auto_summary(r["id"])   # a new analysis: a new summary
+                return self._json(r)
             if len(parts) == 4 and parts[:2] == ["api", "progress"] and parts[3] == "cancel":
                 job = _jobs.get(parts[2])
                 if job:   # it stops at its next check: in moments, or once Windows has exported the .evtx being read
@@ -302,6 +430,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         parts = [p for p in urlparse(self.path).path.split("/") if p]
+        if self._needs_sign_in(parts):
+            return None
         if len(parts) == 3 and parts[:2] == ["api", "cases"]:
             store.delete(parts[2])
             return self._json({"ok": True})
@@ -336,6 +466,8 @@ class Handler(BaseHTTPRequestHandler):
                 _batch_stop.discard(jid)
         if rest == ["confirm"]:
             return self._json(self._confirm(body))
+        if rest == ["summary", "again"]:   # the Overview's Write again (or Try again)
+            return self._json(summary_state(self._case(body)[0], again=True))
         if rest == ["learned"]:   # an engineer rejects a learned event type, or puts it back
             try:
                 eid = int(body.get("eid"))
@@ -420,7 +552,8 @@ class Handler(BaseHTTPRequestHandler):
         elif task == "summary" and out["ok"] and checked:
             rec = {k: checked.get(k) for k in ("technical", "simple", "problems", "json")}
             decision.save_summary(cid, {**rec, "time": decision._now(), "model": out.get("model"), "seconds": out.get("seconds"),
-                                        "masked": q.get("masked") or []})
+                                        "masked": q.get("masked") or [], "for": r.get("generated") or ""})
+            _summary_saved(cid)
             resp["summary"] = decision.case_ai(cid)["summary"]
         elif task == "explain" and checked:
             resp["learned"] = self._learn(q, checked, out)
@@ -521,9 +654,11 @@ class Handler(BaseHTTPRequestHandler):
             return out
         c = ai_tasks.check("summary", res["answer"], q) or {}
         rec = {**{k: c.get(k) for k in ("technical", "simple", "problems", "json")}, "time": decision._now(),
-               "model": res.get("model"), "seconds": res.get("seconds"), "masked": q.get("masked") or []}
+               "model": res.get("model"), "seconds": res.get("seconds"), "masked": q.get("masked") or [],
+               "for": r.get("generated") or ""}
         if ids is None:
             decision.save_summary(cid, rec)
+            _summary_saved(cid)
             view["summary"] = rec
         prog["done"] += 1
         out.update(summary=rec, done=prog["done"])
@@ -655,6 +790,26 @@ class Handler(BaseHTTPRequestHandler):
         return {"items": items, "summary": v["summary"], "model_v": (v["model"]["current"] or {}).get("v"),
                 "counts": v["counts"]}
 
+    @staticmethod
+    def _full_lists(cid, r, ids=None):
+        """The app, update and service lists of these power cycles (None: all) with every event, not only the nearest the
+        analysis keeps: an export holds what the panel shows once its lists are loaded."""
+        want = None if ids is None else set(ids)
+        for it in r.get("items") or []:
+            sw = it.get("software") or {}
+            if want is not None and it.get("id") not in want:
+                continue
+            for side in ("before", "after"):
+                w = sw.get(side)
+                if not w or (w.get("total") or 0) <= len(w.get("events") or []):
+                    continue
+                a = engine.parse_time(w["anchor"]).timestamp() if w.get("anchor") else None
+                evs = store.find_events(cid, w["from"], w["to"], "software", "", 0)
+                for x in evs:
+                    if a is not None:
+                        x["offset_s"] = round(engine.parse_time(x["time"]).timestamp() - a, 1)
+                sw[side] = {**w, "events": evs}
+
     def _export(self, cid, fmt, tz, names=False, ids=None, include=None, ai_summary=None, ai_label=None):
         """ids: the power cycles to export (None = all); include: the parts (report.include_of). ai_label: a download from
         the AI panel's Summary, with its summary of the power cycles chosen (ai_summary: technical, simple) - the page holds
@@ -663,9 +818,12 @@ class Handler(BaseHTTPRequestHandler):
         if not r:
             return self._err("case not found", 404)
         r = engine.upgrade(r)   # a case analysed before a rename reads as a new one would
+        inc = report.include_of(include, every=fmt in ("xlsx", "json"))
+        if inc["details"] or fmt == "json":   # each power cycle in full: every app event of its lists, as its panel loads them
+            self._full_lists(cid, r, ids)
         if not names:   # a report leaves the PC: people's account names stay behind unless asked for
             r = report.redact(r)
-        if include is None or include.get("ai"):
+        if inc["ai"]:
             r["ai"] = self._ai_for_report(cid, r)
             if ai_label:
                 sm = ai_summary if isinstance(ai_summary, dict) else {}

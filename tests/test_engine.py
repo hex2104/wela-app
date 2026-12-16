@@ -11,6 +11,8 @@ from datetime import datetime, timedelta, timezone
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from lens import catalog, demo, engine, parser, reference, report, store  # noqa: E402
+from lens import auth  # noqa: E402
+auth.ENABLED = False   # the sign-in is tested on its own: tests/test_auth.py
 from lens.models import Event, parse_time  # noqa: E402
 
 
@@ -83,6 +85,19 @@ class DemoScenario(unittest.TestCase):
         got = {s["file"]: (s["messages"], s["events"]) for s in self.sources}
         self.assertEqual(got["System.xml"][0], got["System.xml"][1])
         self.assertEqual((got["Storport-Operational.xml"][0], got["Partition-Diagnostic.xml"][0]), (0, 0))
+
+    def test_drive_brief(self):
+        """The panel's drive analysis: a few sentences, no questions, every lead the list under it shows."""
+        got = {t["id"]: engine.drive_brief(t, self.r["highlight_vendor"]) for t in transitions(self.r)}
+        self.assertEqual(got["T2"], "No drive warnings or errors in the 60 s before power-off or after boot.")
+        self.assertEqual(got["T5"], "10 drive warnings or errors in the 60 s before power-off: I/O retried x5, First I/O error in "
+                                    "a period x3, Reset to device x2. The drive is the likely cause, on the Samsung drive. 1 drive "
+                                    "warning or error in the first 60 s after boot: First I/O error in a period x1.")
+        self.assertIn("4 hardware warnings or errors in the 60 s before power-off: Corrected PCIe error x4.", got["T7"])
+        self.assertIn("Crash code 0x9F (DRIVER_POWER_STATE_FAILURE) is sometimes caused by storage.", got["T7"])
+        self.assertIn("Nothing points at the drive", got["T10"])
+        self.assertTrue(got["T1"].startswith("The log has nothing before this boot."))
+        self.assertFalse(any("?" in b for b in got.values()))
 
     def test_every_transition_classified_as_expected(self):
         got = {t["id"]: t for t in transitions(self.r)}
@@ -175,7 +190,9 @@ class DemoScenario(unittest.TestCase):
         html = report.to_html(self.r, 330)
         self.assertIn(b"LENS power-cycle report", html)
         self.assertIn(b"Power cycle details", html)
-        self.assertIn(b"What triggered it?", html)
+        self.assertIn(b"Trigger:</span> <b>", html)
+        self.assertIn(b"The drive is the likely cause, on the Samsung drive.", html)   # T5: the analysis, not questions
+        self.assertNotIn(b"Did the drive cause it?", html)
         self.assertIn(b"class='sam'", html)
         x = report.to_xlsx(self.r)
         with zipfile.ZipFile(__import__("io").BytesIO(x)) as z:
@@ -481,6 +498,29 @@ class SoftwareTrigger(unittest.TestCase):
         self.assertEqual(engine._reason(0x10007)[:2], ("hardware", "Hardware: Disk (unplanned)"))
         self.assertEqual(engine._reason(0x500FF)[0], None)
         self.assertEqual(engine._reason(None), (None, "", False))
+
+    def test_no_reason_given(self):
+        # shutdown /r without /d: 0x800000FF, "No title for this reason could be found" - no "Other: None" anywhere
+        self.assertEqual([engine.no_reason(c) for c in (0x0, 0x800000FF, 0xFF, 0x80000000, 0x500FF, 0x80020003, None)],
+                         [True, True, True, True, False, False, False])
+        e = req("2026-01-01T18:00:00Z", "C:\\Windows\\System32\\shutdown.exe", "0x800000ff")
+        e.data["param3"] = "No title for this reason could be found"
+        s = self.sw(clean_cycle([e]))
+        self.assertEqual((s["initiator"]["process"], s["initiator"]["reason_text"], s["initiator"]["reason_decoded"]),
+                         ("shutdown.exe", "", ""))
+        self.assertFalse(any(x.startswith("Reason given") for x in s["reasons"]))
+        # a case analysed before: upgrade() drops it, and says today's labels
+        old = {"items": [{"software": {"label": "No software evidence", "strength_label": "Can't tell",
+                                       "reasons": ["Reason given: No title [0x800000FF = Other: None (planned)]", "x"],
+                                       "initiator": {"reason_code": "0x800000FF", "reason": "No title",
+                                                     "reason_text": "No title [0x800000FF = Other: None (planned)]",
+                                                     "reason_decoded": "Other: None (planned)"}}}],
+               "trigger_labels": {"none": "No software evidence", "not_logged": "Not logged", "user": "User request"}}
+        new = engine.upgrade(old)
+        sw = new["items"][0]["software"]
+        self.assertEqual((sw["label"], sw["strength_label"], sw["reasons"], sw["initiator"]["reason_text"]),
+                         ("No trigger found", "Undetermined", ["x"], ""))
+        self.assertEqual(new["trigger_labels"], {"none": "No trigger found", "not_logged": "Request not logged", "user": "User request"})
 
     def test_user_restart(self):
         s = self.sw(clean_cycle([req("2026-01-01T18:00:00Z", "C:\\Windows\\Explorer.EXE", "0x0")]))
@@ -964,14 +1004,20 @@ class ChosenExports(unittest.TestCase):
         self.assertIn("Every drive warning and error", report.to_html(self.r, include={"drive": 1}).decode())
         self.assertIn("Every app, update and service event", report.to_html(self.r, include={"apps": 1}).decode())
 
-    def test_details_list_problems_and_count_normal_activity(self):
+    def test_details_hold_everything_the_panel_shows(self):
         t5 = report.to_html(report.select(self.r, ["T5"]), include={"details": 1}).decode()
         self.assertIn("129 Reset to device", t5)
-        self.assertIn("Not listed: 2 normal-activity events.", t5)   # Disk inventory and "volume healthy" after the boot
-        self.assertNotIn("1006 Disk inventory", t5)
+        self.assertIn("1006 Disk inventory", t5)                          # normal activity too, as the panel lists it
+        self.assertIn("The drive is the likely cause, on the Samsung drive.", t5)
+        self.assertIn("<h4>Confidence</h4>", t5)
+        self.assertIn("Before power-off · since T4 boot", t5)              # the app lists, as the panel names them
         t3 = report.to_html(report.select(self.r, ["T3"]), include={"details": 1}).decode()   # an orderly restart
-        self.assertIn("No drive warnings or errors in the 60 s before power-off or after boot - 2 normal-activity events.", t3)
+        self.assertIn("No drive warnings or errors in the 60 s before power-off or after boot.", t3)
         self.assertIn("Requested by</i> TrustedInstaller.exe", t3)
+        self.assertIn("Update installation started", t3)                  # every app event, not only the problems
+        self.assertEqual(report.include_of({"overview": 1, "logs": 1}),
+                         {"summary": True, "cycles": False, "details": False, "drive": True, "apps": True, "quality": True, "ai": True})
+        self.assertFalse(report.include_of({"logs": 1})["ai"])
 
     def test_pdf_from_a_browser_on_the_pc(self):
         from lens import pdf
@@ -1016,7 +1062,8 @@ class ChosenExports(unittest.TestCase):
             self.assertEqual((code, name), (200, 'attachment; filename="LENS_c1_T5.csv"'))
             self.assertEqual(len(body.decode("utf-8-sig").strip().splitlines()), 2)
             code, name, body = post({"format": "xlsx", "ids": ["T5", "T8"], "include": {"cycles": True}})
-            self.assertEqual((code, name, self.sheets(body)), (200, 'attachment; filename="LENS_c1_2-of-21.xlsx"', ["Power cycles"]))
+            self.assertEqual((code, name, self.sheets(body)), (200, 'attachment; filename="LENS_c1_2-of-21.xlsx"',
+                                                               ["Power cycles", "AI decisions"]))   # the AI's verdict goes with the table
             self.assertEqual(post({"format": "html"})[1], 'attachment; filename="LENS_c1.html"')   # all of them
             self.assertEqual(post({"format": "pdf", "ids": "T5"})[0], 400)
             self.assertEqual(post({"format": "doc"})[0], 400)

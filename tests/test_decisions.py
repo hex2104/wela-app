@@ -14,6 +14,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from lens import ai, catalog, decision, demo, engine, ml, parser, proxy, report, server, store  # noqa: E402
+from lens import auth  # noqa: E402
+auth.ENABLED = False   # the sign-in is tested on its own: tests/test_auth.py
 from fake_proxy import FakeProxy  # noqa: E402
 
 
@@ -149,8 +151,8 @@ class TestLearned(Case):
         self.assertEqual(states, ["warning"])                            # the error, capped; the information one not at all
 
 
-class TestFlow(Case):
-    """Through the server, with the stand-in proxy: test, review, decide, chat, learn, confirm, retrain, export."""
+class ProxyFlow(Case):
+    """The server, with the stand-in proxy."""
 
     class Quiet(server.Handler):
         def log_message(self, *a):
@@ -179,6 +181,11 @@ class TestFlow(Case):
         raw = r.read()
         c.close()
         return r.status, (json.loads(raw or b"{}") if "json" in (r.getheader("Content-Type") or "") else raw)
+
+
+
+class TestFlow(ProxyFlow):
+    """Through the server, with the stand-in proxy: test, review, decide, chat, learn, confirm, retrain, export."""
 
     def test_everything(self):
         st, data = self.call("POST", "/api/ai/ask", {"task": "review", "case": self.cid, "cycle": "T5"})
@@ -262,7 +269,8 @@ class TestFlow(Case):
               "ai_summary": {"technical": "Both lost power with no drive trouble first [T9].", "simple": "Power was lost twice."}}
         st, page = self.call("POST", f"/api/cases/{self.cid}/export", dl)
         page = page.decode("utf-8")
-        self.assertIn("AI summary of 2 power cycles - technical", page)
+        self.assertIn("<h2>AI summary of 2 power cycles</h2>", page)
+        self.assertIn("<h4>For an engineer</h4>", page)
         self.assertIn("no drive trouble first T9.", page)                # [T9] -> T9 on paper
         self.assertNotIn("<td class='cid'>T5</td>", page)                 # only the power cycles chosen
         import io, re, zipfile
@@ -277,3 +285,80 @@ class TestFlow(Case):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestOverviewSummary(ProxyFlow):
+    """The Overview's AI summary: written once in the background, kept with the case, written again only when asked."""
+
+    def wait(self, path="/api/cases/{}/ai/summary"):
+        for _ in range(200):
+            st, data = self.call("GET", path.format(self.cid))
+            if data["state"] != "writing":
+                return data
+            __import__("time").sleep(0.05)
+        self.fail("the summary was never written")
+
+    def test_once(self):
+        st, data = self.call("GET", f"/api/cases/{self.cid}/ai/summary")
+        self.assertEqual(data["state"], "off")                           # no case data before the connection test
+        self.call("POST", "/api/ai/test", {"job": "t1"})
+        n = len(self.fake.calls)
+        st, data = self.call("GET", f"/api/cases/{self.cid}/ai/summary")
+        self.assertEqual(data["state"], "writing")                       # asked once, in the background
+        data = self.wait()
+        self.assertEqual(data["state"], "done")
+        self.assertTrue(data["summary"]["technical"])
+        self.assertEqual(data["summary"]["for"], self.r["generated"])
+        self.assertIn("three or four sentences", self.fake.calls[-1]["messages"][-1]["content"])
+        self.assertEqual(len(self.fake.calls), n + 1)
+        for _ in range(3):                                               # opened again: read, nothing asked
+            self.assertEqual(self.call("GET", f"/api/cases/{self.cid}/ai/summary")[1]["state"], "done")
+        self.assertEqual(len(self.fake.calls), n + 1)
+        self.assertEqual(decision.case_ai(self.cid)["summary"]["technical"], data["summary"]["technical"])
+        st, data = self.call("POST", "/api/ai/summary/again", {"case": self.cid})
+        self.assertEqual(data["state"], "writing")                       # Write again
+        self.assertEqual(self.wait()["state"], "done")
+        self.assertEqual(len(self.fake.calls), n + 2)
+
+    def test_after_analysis_and_errors(self):
+        self.call("POST", "/api/ai/test", {"job": "t1"})
+        st, r = self.call("POST", "/api/demo", {})                       # analysed: the summary is under way already
+        self.cid = r["id"]
+        self.assertIn(server.summary_state(self.cid)["state"], ("writing", "done"))
+        self.assertEqual(self.wait()["state"], "done")
+        self.fake.stop()                                                 # the proxy went away: an error, then Try again
+        proxy._pings.clear()
+        st, data = self.call("POST", "/api/ai/summary/again", {"case": self.cid})
+        data = data if data.get("state") != "writing" else self.wait()
+        self.assertTrue(data["state"] == "off" or (data["state"] == "done" and data.get("error")), data)
+        self.assertTrue(data["summary"]["technical"])                    # the last summary stays, with why no new one
+
+    def test_a_failed_rewrite_is_said(self):
+        self.call("POST", "/api/ai/test", {"job": "t1"})
+        self.assertEqual(self.call("GET", f"/api/cases/{self.cid}/ai/summary")[1]["state"], "writing")
+        self.assertEqual(self.wait()["state"], "done")
+        self.fake.set_modes("error")                                     # the AI fails: the old summary, and why
+        self.call("POST", "/api/ai/summary/again", {"case": self.cid})
+        data = self.wait()
+        self.assertEqual(data["state"], "done")
+        self.assertIn("OpenCode failed", data["error"])
+        self.fake.set_modes("")                                          # a summary written from the AI panel clears it
+        self.call("POST", "/api/ai/ask", {"task": "summary", "case": self.cid})
+        self.assertNotIn("error", self.call("GET", f"/api/cases/{self.cid}/ai/summary")[1])
+
+
+
+class TestFullLists(Case):
+    """A power cycle's download holds every app event of its lists, not only the nearest the analysis keeps."""
+
+    def test_full_lists(self):
+        r = server.run_analysis(demo.build(os.path.join(self.tmp.name, "logs2")), "Short lists", {"software_list_max": 1})
+        it = next(x for x in r["items"] if x["id"] == "T3")
+        w = it["software"]["before"]
+        self.assertTrue(w["total"] > len(w["events"]) == 1)
+        server.Handler._full_lists(r["id"], r, ["T3"])
+        evs = it["software"]["before"]["events"]
+        self.assertEqual(len(evs), w["total"])
+        self.assertTrue(all(e["offset_s"] <= 5 for e in evs))             # before the power-off it is measured from
+        other = [x["software"]["before"] for x in r["items"] if x["id"] != "T3" and (x["software"]["before"] or {}).get("total", 0) > 1]
+        self.assertTrue(other and all(len(w["events"]) == 1 for w in other))   # the others, not asked for, as they were

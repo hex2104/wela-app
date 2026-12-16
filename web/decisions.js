@@ -72,6 +72,60 @@ function decWhyShort(x) {
   return Object.entries(by).map(([c, ws]) => `${ws.join(" and ")} ${c === "unknown" ? "can't tell" : `${ws.length > 1 || ws[0] === "the rules" ? "say" : "says"} ${DEC_SAY[c]}`}`).join(", ");
 }
 
+/* ------------------------------------------------------------------ the Overview's AI summary of the case
+   The server writes it once, in the background, as soon as the case is analysed (or first opened, if the AI was not
+   connected then) and keeps it with the case: opening the case again only reads it. While it is being written the card
+   asks every 3 s. Write again asks for a new one. */
+const OVS = { for: null, st: null, poll: null };
+function ovSummary(again) {
+  const cid = S.c?.id, key = `${cid}|${S.c?.generated}`; if (!$("#ovAI") || !cid) return;   // a new analysis: a new summary
+  const kept = OVS.for === key && OVS.st;
+  if (kept) ovDraw(); else $("#ovAI").innerHTML = ovShell('<span class="muted small">Loading…</span>');
+  if (kept && OVS.st.state === "done" && !again) return;   // kept with the case: nothing to ask
+  clearTimeout(OVS.poll);
+  const req = again ? api("/api/ai/summary/again", { method: "POST", body: JSON.stringify({ case: cid }) })
+    : api(`/api/cases/${encodeURIComponent(cid)}/ai/summary`);
+  req.then((st) => {
+    if (S.c?.id !== cid) return;
+    const was = OVS.for === key ? OVS.st?.state : null;
+    OVS.for = key; OVS.st = { ...st, t0: Date.now() - (st.seconds || 0) * 1000 };
+    ovDraw();
+    if (st.state === "writing") OVS.poll = setTimeout(() => { if ($("#ovAI") && S.c?.id === cid) ovSummary(); }, 3000);
+    else if (was === "writing" && st.summary && DEC.for === cid && DEC.view) { DEC.view.summary = st.summary; decRedraw(); }
+  }).catch((e) => { if (S.c?.id === cid && $("#ovAI")) $("#ovAI").innerHTML = ovShell(`<span class="muted small">${esc(e.message)}</span>`); });
+}
+const ovShell = (body, side = "") => `<div class="ovai-h"><span class="chip ai">${ICON.ai}AI</span><b>Summary</b><span class="spacer"></span>${side}</div><div class="ovai-b">${body}</div>`;
+function ovDraw() {
+  const box = $("#ovAI"), st = OVS.st; if (!box || !st) return;
+  const sm = st.summary, simple = AI.audience === "simple", text = sm ? (simple ? sm.simple || sm.technical : sm.technical || sm.simple) : "";
+  let body, side = "";
+  if (st.state === "writing") {
+    body = `<div class="aib-wait"><span class="dots"><i></i><i></i><i></i></span><span class="muted small">CodeMate is writing a short summary of this case… ${fmtDur((Date.now() - st.t0) / 1000)}</span><button class="lnk" data-ov="stop">Cancel</button></div>`;
+  } else if (text) {   // and, when writing a new one failed or was stopped, a line saying so
+    body = aiMd(text, null, sm.masked) + (st.error ? `<div class="ovai-err muted small">${st.error === "Stopped" ? "Writing a new one was stopped." : `Couldn't write a new one: ${esc(st.error)}.`} <button class="lnk" data-ov="again">Try again</button></div>` : "");
+    side = `<span class="muted small" title="${esc(sm.seconds != null ? `written in ${sm.seconds} s` : "")}">${esc([aiWhen(sm.time), sm.model].filter(Boolean).join(" · "))}</span>
+      <button class="lnk" data-ov="aud">${simple ? "For an engineer" : "In simple words"}</button><button class="lnk" data-ov="again">Write again</button>`;
+  } else if (st.state === "error") {
+    body = `<span class="muted small">${st.error === "Stopped" ? "Stopped." : `The AI could not write the summary: ${esc(st.error)}.`}</span> <button class="lnk" data-ov="again">${st.error === "Stopped" ? "Write it" : "Try again"}</button>`;
+  } else {
+    body = `<span class="muted small">${esc(st.why || "The AI is not connected")}. Once it is, a short summary of the case shows here.</span> <a data-ov="conn">Connection ›</a>`;
+  }
+  box.innerHTML = ovShell(body, side);
+  box.classList.toggle("off", !text && st.state !== "writing");
+  box.onclick = async (e) => {
+    const b = e.target.closest("[data-ov]"); if (!b) return;
+    const k = b.dataset.ov;
+    if (k === "conn") return openAI({ view: "conn" });
+    if (k === "aud") { AI.audience = simple ? "technical" : "simple"; return ovDraw(); }
+    if (k === "again") return ovSummary(true);
+    if (k === "stop" && st.job) {
+      b.disabled = true;
+      try { await api(`/api/ai/cancel/${encodeURIComponent(st.job)}`, { method: "POST", body: "{}" }); } catch { /* it finished */ }
+      setTimeout(() => ovSummary(), 600);
+    }
+  };
+}
+
 /* ------------------------------------------------------------------ the AI card at the top of a power cycle's panel */
 function aiCycleSec(it) {
   const box = $("#aiSec"); if (!box) return;
@@ -309,7 +363,7 @@ function decSumResHtml() {
 }
 /* the case's Export dialog, set to what the summary covers and the AI part: the same formats as any export */
 function decDownload(which) {
-  if (which === "case") return openExport({ inc: { summary: true, ai: true }, title: "AI summary of the case" });
+  if (which === "case") return openExport({ inc: { overview: true }, title: "AI summary of the case" });
   const res = DEC.sel[S.c.id]; if (!res) return;
   const label = `AI summary of ${res.ids.length === 1 ? res.ids[0] : `${res.ids.length} power cycles`}`;
   openExport({ ids: res.ids, inc: { ai: true }, title: label,
@@ -357,6 +411,7 @@ async function decSummarize() {
     const r = await api("/api/ai/summarize", { method: "POST", body: JSON.stringify({ case: cid, cycles: ids, job }) });
     if (DEC.for === cid) DEC.view = r.view;
     if (ids) DEC.sel[cid] = { ids: r.ids, summary: r.summary };
+    else if (r.summary && OVS.for === `${cid}|${S.c?.generated}`) { OVS.st = { state: "done", summary: r.summary }; ovDraw(); }   // the Overview shows it too
     const bad = [r.stopped && "Stopped", r.failed && `${r.failed} could not be read`, r.error].filter(Boolean);
     if (bad.length) toast(bad.join(" · "));
   } catch (e) { toast(e.data?.cancelled ? "Stopped" : e.message); }
