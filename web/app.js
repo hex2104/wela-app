@@ -1734,7 +1734,7 @@ async function init() {
       || /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName || "")) return;
     e.preventDefault(); stepCursor(e.key === "ArrowRight" ? 1 : -1, e.shiftKey);
   });
-  /* sign in first: the SECDS username and password, checked by Samsung Jira (auth.js, lens/auth.py); "in" = just
+  /* sign in first: a Jira access token, checked by Samsung Jira (auth.js, lens/auth.py); "in" = just
      signed in, null = signed in already. The server answers nothing else before that */
   Auth.gate(async (u, how) => {
     try { S.settings = (await api("/api/config")).settings; } catch { /* defaults */ }

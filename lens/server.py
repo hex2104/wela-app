@@ -18,7 +18,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import __version__, ai, ai_tasks, auth, catalog, decision, demo, engine, ml, parser, pdf, reference, report, store
+from . import __version__, ai, ai_tasks, auth, catalog, decision, demo, engine, ml, parser, pdf, reference, report, seal, store
 
 WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
 _lock = threading.Lock()
@@ -243,18 +243,23 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     def _login(self, body):
-        """The SECDS username and password, checked by Samsung Jira; a yes starts a session. Nothing of either is kept."""
+        """A Jira personal access token, checked by Samsung Jira; a yes starts a session. The token is not kept. It
+        comes sealed by the sign-in page (lens/seal.py), never as plain text: a request without the seal is refused."""
         if not self._trusted():
             return self._err("Refused: sign in from LENS's own page", 403)
         try:
-            person = auth.check(str(body.get("username") or ""), str(body.get("password") or ""))
+            token = seal.unseal(body.get("sealed"))
+        except seal.Stale as exc:
+            return self._json({"error": str(exc), "stale": True}, 400)
+        try:
+            person = auth.check(token)
         except auth.Unreachable as exc:   # no Jira, no way in
             return self._json({"error": str(exc), "unreachable": True}, 503)
         except auth.Refused as exc:
             return self._json({"error": str(exc)}, 401)
-        token = auth.start(person)
-        return self._send(200, json.dumps({"user": auth.who(token)}).encode("utf-8"),
-                          headers={"Set-Cookie": auth.cookie(token, body.get("keep") is not False)})
+        sid = auth.start(person)   # LENS's own session code; the token itself goes no further
+        return self._send(200, json.dumps({"user": auth.who(sid)}).encode("utf-8"),
+                          headers={"Set-Cookie": auth.cookie(sid, body.get("keep") is not False)})
 
     # ------------------------------------------------------------ helpers
     def _send(self, code, body: bytes, ctype="application/json; charset=utf-8", headers=None):
@@ -292,9 +297,13 @@ class Handler(BaseHTTPRequestHandler):
                 return None
             if parts[1:] == ["health"]:
                 return self._json({"ok": True, "version": __version__})
+            if parts[1:] == ["auth", "key"]:  # the key the sign-in page seals the access token with
+                if not self._trusted():
+                    return self._err("Refused: sign in from LENS's own page", 403)
+                return self._json(seal.offer())
             if parts[1:] == ["auth", "me"]:   # who is signed in, if anyone: the page shows the sign-in page otherwise
                 return self._json({"user": self._person() if auth.ENABLED else {"user": "local", "name": "Local user", "email": ""},
-                                   "jira": auth.host()})
+                                   "jira": auth.host(), "tokens": auth.tokens_url()})
             if parts[1:2] == ["ai"]:
                 if not self._trusted():
                     return self._err("Refused: the AI answers LENS's own page only", 403)
@@ -864,6 +873,7 @@ def serve(port: int = 8765, open_browser: bool = True):
     if httpd is None:
         raise SystemExit("No free port found")
     url = f"http://127.0.0.1:{port}/"
+    seal.warm()   # the sign-in page's key, made now so the first sign-in does not wait
     print(f"\n  LENS {__version__} running at {url}\n  (local only - press Ctrl+C to stop)\n")
     if open_browser:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
