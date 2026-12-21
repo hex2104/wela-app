@@ -36,6 +36,7 @@ DEFAULTS = {
         "TIME_CHANGE":       [["Microsoft-Windows-Kernel-General", 1]],
         "LOG_CLEARED":       [["Microsoft-Windows-Eventlog", 104],
                               ["Microsoft-Windows-Eventlog", 1102]],
+        "BOOT_STATUS":       [["Microsoft-Windows-Kernel-Boot", 20]],
     },
     "signal_labels": {
         "BOOT_OS_START": "OS started (Kernel-General 12)",
@@ -58,6 +59,7 @@ DEFAULTS = {
         "UPTIME": "Uptime heartbeat (6013)",
         "TIME_CHANGE": "System time changed (Kernel-General 1)",
         "LOG_CLEARED": "Log cleared (104/1102)",
+        "BOOT_STATUS": "Last shutdown status (Kernel-Boot 20)",
     },
 
     # ---- evidence weights (sum is capped at 1.0) -----------------------------
@@ -66,7 +68,8 @@ DEFAULTS = {
                   "KP_SHUTDOWN_INIT": 0.20, "USER_LOGOFF": 0.05},
         "hard": {"KP_UNEXPECTED": 0.50, "UNEXPECTED_PREV": 0.40, "BUGCHECK": 0.20},
         "silent_end": 0.30,          # session ends with no stop signal at all
-        "explicit_type_bonus": 0.10,  # 1074 states restart / power off
+        "explicit_type_bonus": 0.10,  # 109 or 1074 states restart / power off
+        "boot_status": 0.30,          # Windows' own verdict at boot (Kernel-Boot 20 LastShutdownGood) agrees
         "conflict_penalty": 0.25,
         "integrity_penalty": 0.30,
         # "what triggered it?" (software) - same 0..1 scale, capped at 1.0
@@ -242,7 +245,9 @@ DEFAULTS = {
 
     # ---- timing / thresholds (seconds) ---------------------------------------
     "settings": {
-        "boot_cluster_s": 180,        # boot markers within this span = one boot
+        "boot_cluster_s": 180,        # (no longer used alone: see boot_cluster_max_s)
+        "boot_cluster_max_s": 1800,   # boot markers one after another, with no stop / sleep between, up to this
+                                      # long after the first = one boot (a slow boot's 6005 can come minutes later)
         "boot_window_s": 900,         # look for 41/6008/1001 this long after boot
         "tail_window_s": 1800,        # look for stop signals this long before last event
         "restart_gap_s": 300,         # stop -> boot gap below this = restart (when 1074 silent)
@@ -265,7 +270,10 @@ DEFAULTS = {
                       "다시 시작", "перезагруз"],
     "poweroff_words": ["power off", "poweroff", "shutdown", "shut down", "herunterfahren",
                        "ausschalten", "arrêt", "arret", "apagar", "apagado", "spegni", "uitschakelen",
-                       "シャットダウン", "关机", "關機", "종료", "выключ", "завершение"],
+                       "シャットダウン", "关机", "關機", "종료", "전원 끄기", "выключ", "завершение"],
+    # Kernel-Power 109's ShutdownActionType (5 restart, 6 power off) decides restart or shutdown - in every language -
+    # only once real logs have shown Windows writes it that way: until then it is shown, and 1074's words decide
+    "trust_109_action": False,
     "expected_channels": {
         "System": "system",
         "Application": "application",

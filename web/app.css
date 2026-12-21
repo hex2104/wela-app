@@ -356,6 +356,9 @@ pre.lpre{margin:0 10px 8px;max-height:220px;overflow:auto}
 .bigconf{display:flex;align-items:center;gap:12px}
 .bigconf .bar{flex:1;height:8px;background:var(--line-2);border-radius:9px;overflow:hidden}
 .bigconf .bar b{display:block;height:100%}
+.cparts{display:grid;gap:3px;margin-top:8px;font-size:12.5px}
+.cparts div{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}.cparts span:first-child{min-width:132px;color:var(--ink-2)}
+.cparts b{min-width:36px}.cparts .muted{font-size:12px}
 .bigconf strong{font-size:20px;font-variant-numeric:tabular-nums}
 .win{border:1px solid var(--line-2);border-radius:10px;padding:10px 12px;margin-bottom:8px}
 .win-h{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12.5px;color:var(--muted);margin-bottom:4px}

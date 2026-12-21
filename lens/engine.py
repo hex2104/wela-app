@@ -1,9 +1,10 @@
 """LENS analysis engine.
 
 Pipeline
+  0. prepare  - one PC's events, each once, the clock put right where Windows corrected it (lens/prepare.py)
   1. tag      - mark every event with its power signal / storage meaning
   2. integrity- coverage per channel, record-ID gaps, cleared logs, clock jumps
-  3. boots    - cluster boot markers (12 / 6005 / 6009 / 27) into boots
+  3. boots    - boot markers (12 / 6005 / 6009 / 27) that follow each other with nothing of a session between = one boot
   4. sessions - everything between two boots is one boot session
   5. classify - for every boot, decide how the *previous* session ended
                 (normal shutdown / restart / hard shutdown / unknown) from
@@ -30,7 +31,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Tuple
 
-from . import __version__, reference
+from . import __version__, prepare, reference
 from .catalog import DEFAULTS
 from .models import Event, iso, no_gc, parse_time
 
@@ -38,6 +39,11 @@ STATE_RANK = {"missing": 5, "reset": 4, "error": 3, "slow": 2, "warning": 1, "in
 BOOT_SIGNALS = {"BOOT_OS_START", "BOOT_LOG_START", "BOOT_OS_VERSION", "BOOT_TYPE"}
 CLEAN_SIGNALS = ["SHUTDOWN_REQUEST", "OS_STOP", "LOG_STOP", "KP_SHUTDOWN_INIT", "USER_LOGOFF"]
 HARD_SIGNALS = ["KP_UNEXPECTED", "UNEXPECTED_PREV", "BUGCHECK"]
+# a boot marker after one of these belongs to a new boot: the session in between was running
+BREAK_SIGNALS = {"SHUTDOWN_REQUEST", "OS_STOP", "LOG_STOP", "KP_SHUTDOWN_INIT", "SLEEP_ENTER", "MS_ENTER"}
+# Kernel-Power 109's ShutdownActionType (Windows' POWER_ACTION): a number, the same in every language
+ACTION_KIND = {4: "shutdown", 5: "restart", 6: "shutdown"}
+ACTION_NAMES = {4: "shutdown", 5: "restart", 6: "power off"}
 BOOT_TYPE_NAMES = {0: "Cold boot", 1: "Hybrid boot (Fast Startup)", 2: "Resume from hibernate"}
 # a hard shutdown with nothing logged around it, named for what happened (until 2026-12-07 these read "Inferred ...")
 SILENT_END = "Unexpected shutdown (no stop events)"
@@ -139,6 +145,19 @@ def _int(v, default=None):
         return int(s, 16) if s.lower().startswith("0x") else int(s)
     except (TypeError, ValueError):
         return default
+
+
+def _bool(v) -> Optional[bool]:
+    """An event field that says yes or no: true / false, 1 / 0, or any number (non-zero = yes); None if it doesn't say."""
+    t = str(v if v is not None else "").strip().lower()
+    if t in ("true", "yes"):
+        return True
+    if t in ("false", "no"):
+        return False
+    try:
+        return int(t, 0) != 0
+    except ValueError:
+        return None
 
 
 def _try_time(v) -> Optional[datetime]:
@@ -263,6 +282,7 @@ class Analyzer:
         self.s = self.cfg["settings"]
         self.labels = self.cfg["signal_labels"]
         self.sources = sources or []
+        self.prep = prepare.clean(events, self.cfg)   # in place: the case keeps the events the verdicts are made from
         events.sort(key=lambda e: (e.ts, 0 if channel_kind(e.channel) == "system" else 1, e.rid or 0))
         for i, e in enumerate(events):
             e.idx = i
@@ -421,6 +441,11 @@ class Analyzer:
             "record_gaps": self.record_gaps, "clears": clears, "clock_backwards": clock_back,
             "missing_channels": missing, "time_changes": [], "unexplained_gaps": [],
             "unreadable_files": [s for s in self.sources if s.get("error")],
+            "duplicates": self.prep.get("duplicates", 0),
+            "other_computers": self.prep.get("other_computers", []),
+            "renamed": self.prep.get("renamed", []),
+            "time_fixes": [{**x, "delta": ("+" if x["delta_s"] > 0 else "-") + _fmt_dur(abs(x["delta_s"]))}
+                           for x in self.prep.get("time_fixes", [])],
         }
 
     def _covered(self, kind: str, t0: float, t1: float) -> bool:
@@ -437,17 +462,24 @@ class Analyzer:
 
     # ------------------------------------------------------------------ 3. boots
     def find_boots(self):
-        clusters = []
+        """Boot markers make one boot while they follow each other with nothing of a running session between them:
+        each marker once, no stop, shutdown or sleep event in between, and no later than boot_cluster_max_s after the
+        first. A slow boot, whose 6005 comes minutes after its 12, stays one boot."""
+        cap = self.s.get("boot_cluster_max_s", self.s["boot_cluster_s"])
+        clusters, last_break = [], -1
         for e in self.events:
+            if e.signal in BREAK_SIGNALS:
+                last_break = e.idx
+                continue
             if e.signal not in BOOT_SIGNALS:
                 continue
             c = clusters[-1] if clusters else None
-            if (c and e.ts - c["start_ts"] <= self.s["boot_cluster_s"]
-                    and e.signal not in c["signals"]):
+            if c and e.signal not in c["signals"] and e.ts - c["start_ts"] <= cap and last_break < c["last_idx"]:
                 c["events"].append(e)
                 c["signals"].add(e.signal)
+                c["last_idx"] = e.idx
             else:
-                clusters.append({"start_ts": e.ts, "events": [e], "signals": {e.signal}})
+                clusters.append({"start_ts": e.ts, "events": [e], "signals": {e.signal}, "last_idx": e.idx})
         boots, hib_resumes = [], []
         for c in clusters:
             bt = None
@@ -757,8 +789,11 @@ class Analyzer:
 
     # ------------------------------------------------------------------ 5. classify boundaries
     def _shutdown_kind_from_1074(self, e: Event) -> Optional[str]:
-        txt = " ".join(str(v) for v in e.data.values()).lower()
-        t5 = (e.data.get("param5") or "").lower() or txt
+        """Restart or shutdown, from the words of 1074's shutdown type (param5) - and nowhere else: a process named
+        shutdown.exe or a comment saying "restart" is not the type."""
+        t5 = (e.data.get("param5") or "").strip().lower()
+        if not t5:
+            return None
         for w in self.cfg["restart_words"]:
             if w in t5:
                 return "restart"
@@ -766,6 +801,23 @@ class Analyzer:
             if w in t5:
                 return "shutdown"
         return None
+
+    @staticmethod
+    def _kind_from_109(e: Event) -> Optional[str]:
+        """Restart or shutdown, from Kernel-Power 109's ShutdownActionType."""
+        return ACTION_KIND.get(_int(e.data.get("ShutdownActionType")))
+
+    @staticmethod
+    def _kind_confidence(how: Optional[str], gap: Optional[float]) -> Tuple[float, str]:
+        """How sure "restart" or "shutdown" is, and why: said by Windows, or guessed from the time it was off."""
+        if how == "109":
+            return 0.95, "said by the kernel's shutdown event (109)"
+        if how == "fast":
+            return 0.95, "a Fast Startup boot follows"
+        if how == "1074":
+            return 0.9, "said by the shutdown request (1074)"
+        clear = gap is not None and (gap <= 60 or gap >= 3600)
+        return (0.7 if clear else 0.55), f"guessed from the {_fmt_dur(gap)} between the stop and the boot"
 
     def classify(self):
         s, W = self.s, self.cfg["weights"]
@@ -792,9 +844,27 @@ class Analyzer:
             for e in bwin:
                 if e.signal in HARD_SIGNALS and e.signal not in hard:
                     hard[e.signal] = e
+            # a crash report (1001) is about the crash before this boot wherever it falls in the session: Windows writes
+            # it once the dump is saved, which can be long after the boot. Taken when the boot already says the shutdown
+            # was unclean, or nothing stopped the session before - never after an orderly stop
+            if "BUGCHECK" not in hard and (hard or not stop):
+                late = next((e for e in cur if e.signal == "BUGCHECK"), None)
+                if late is not None:
+                    hard["BUGCHECK"] = late
+                    flags.append(_flag("info", f"Crash report (1001) written {_fmt_dur(late.ts - bstart)} after the boot"))
+            status = next((e for e in bwin if e.signal == "BOOT_STATUS"), None)   # Kernel-Boot 20: Windows' own verdict
+            shut_good = _bool(status.data.get("LastShutdownGood")) if status else None
             sleep_open = open_sleep_by_session.get(k - 1)
             prev_visible = bool(prev)
             sys_prev = any(channel_kind(e.channel) == "system" for e in prev)
+            # the stop asked for: the kernel's own shutdown action (109) first - a number, the same in every language -
+            # then the words of the request (1074)
+            k109 = (self._kind_from_109(stop["KP_SHUTDOWN_INIT"])
+                    if "KP_SHUTDOWN_INIT" in stop and self.cfg.get("trust_109_action") else None)
+            k1074 = self._shutdown_kind_from_1074(stop["SHUTDOWN_REQUEST"]) if "SHUTDOWN_REQUEST" in stop else None
+            asked = k109 or k1074
+            started = any(x in stop for x in ("SHUTDOWN_REQUEST", "KP_SHUTDOWN_INIT", "OS_STOP", "LOG_STOP"))
+            how, gap = None, None
 
             # integrity around the boundary
             t0 = (last_alive.ts if last_alive else bstart) - s["tail_window_s"]
@@ -806,7 +876,7 @@ class Analyzer:
             if prev_visible and not sys_prev:
                 flags.append(_flag("warn", "System log does not cover the end of the previous session"))
 
-            for e in list(stop.values()) + list(hard.values()):
+            for e in list(stop.values()) + list(hard.values()) + ([status] if status else []):
                 note = ""
                 if e.signal == "SHUTDOWN_REQUEST":
                     note = ", ".join(x for x in [
@@ -818,8 +888,17 @@ class Analyzer:
                     bc = _int(e.data.get("BugcheckCode"), 0) or 0
                     note = (f"BugcheckCode=0x{bc:X}, PowerButtonTimestamp={e.data.get('PowerButtonTimestamp', '?')}, "
                             f"SleepInProgress={e.data.get('SleepInProgress', '?')}")
+                    note += "".join(f", {x}={e.data[x]}" for x in ("LongPowerButtonPressDetected", "ConnectedStandbyInProgress",
+                                                                    "BugcheckInfoFromEFI", "Checkpoint", "CheckpointStatus")
+                                    if str(e.data.get(x) or "").strip())
+                elif e.signal == "KP_SHUTDOWN_INIT":
+                    a = _int(e.data.get("ShutdownActionType"))
+                    note = f"ShutdownActionType={a} ({ACTION_NAMES.get(a, 'other')})" if a is not None else ""
                 elif e.signal == "BUGCHECK":
                     note = e.data.get("param1", "")
+                elif e.signal == "BOOT_STATUS":
+                    note = (f"LastShutdownGood={e.data.get('LastShutdownGood', '?')}, "
+                            f"LastBootGood={e.data.get('LastBootGood', '?')}")
                 found.append(self._ev(e, note))
             for e in boot["events"]:
                 note = f"BootType={boot_type} ({BOOT_TYPE_NAMES.get(boot_type, '?')})" if e.signal == "BOOT_TYPE" else ""
@@ -833,20 +912,25 @@ class Analyzer:
 
             if hard:
                 e41 = hard.get("KP_UNEXPECTED")
-                bc = _int(e41.data.get("BugcheckCode"), 0) if e41 else 0
+                f41 = e41.data if e41 else {}
+                bc = _int(f41.get("BugcheckCode"), 0) if e41 else 0
                 if not bc and "BUGCHECK" in hard:  # 1001 param1 starts with the code, e.g. "0x0000009f (...)"
                     m = re.search(r"0x[0-9a-fA-F]+", hard["BUGCHECK"].data.get("param1", ""))
                     bc = int(m.group(0), 16) if m else 0
-                pbt = _int(e41.data.get("PowerButtonTimestamp"), 0) if e41 else 0
-                sip = _int(e41.data.get("SleepInProgress"), 0) if e41 else 0
+                # 41's fields: a crash the firmware knew of, the power button held (its time, or Windows 11's own
+                # flag), and power lost while asleep - in S3 sleep or in Modern Standby
+                crash = "BUGCHECK" in hard or (bc or 0) != 0 or _bool(f41.get("BugcheckInfoFromEFI")) is True
+                held = _bool(f41.get("PowerButtonTimestamp")) is True or _bool(f41.get("LongPowerButtonPressDetected")) is True
+                asleep = (_bool(f41.get("SleepInProgress")) is True or _bool(f41.get("ConnectedStandbyInProgress")) is True
+                          or bool(sleep_open))
                 score = sum(W["hard"].get(x, 0) for x in hard)
                 if not stop:
                     score += W["silent_end"] if prev_visible else 0
-                if "BUGCHECK" in hard or (bc or 0) != 0:
+                if crash:
                     sub = f"Crash (bugcheck 0x{bc:X})" if bc else "Crash (bugcheck)"
-                elif pbt:
-                    sub = "Power button long-press"
-                elif sip or sleep_open:
+                elif held:   # a shutdown or restart that hung, ended by holding the button: both are said
+                    sub = f"Power button long-press after a hung {asked or 'shutdown'}" if started else "Power button long-press"
+                elif asleep:
                     sub = "Power lost during sleep/hibernate"
                 elif stop:
                     sub = "Shutdown started but did not complete (hang)"
@@ -863,19 +947,24 @@ class Analyzer:
                 t.update(type="hard", subtype=sub)
                 expected = ["KP_UNEXPECTED", "UNEXPECTED_PREV"]
             elif stop:
-                kind, explicit = None, False
-                if "SHUTDOWN_REQUEST" in stop:
-                    kind = self._shutdown_kind_from_1074(stop["SHUTDOWN_REQUEST"])
-                    explicit = kind is not None
+                kind = None
+                if k109:
+                    kind, how = k109, "109"
+                    if k1074 and k1074 != k109:
+                        flags.append(_flag("info", f"The request (1074) says {k1074}, the kernel's shutdown (109) says "
+                                                   f"{k109}: 109 is taken"))
+                elif k1074:
+                    kind, how = k1074, "1074"
                 gap = bstart - stop_time if stop_time else None
                 if boot_type == 1:
                     if kind == "restart":
-                        flags.append(_flag("warn", "1074 says restart, but next boot is a Fast Startup hybrid boot"))
-                    kind, explicit = "shutdown", True
+                        flags.append(_flag("warn", "A restart was asked for, but next boot is a Fast Startup hybrid boot"))
+                    kind, how = "shutdown", "fast"
                 if kind is None:
-                    kind = "restart" if gap is not None and gap <= s["restart_gap_s"] else "shutdown"
+                    kind, how = ("restart" if gap is not None and gap <= s["restart_gap_s"] else "shutdown"), "gap"
                     flags.append(_flag("info", f"Restart vs shutdown inferred from {_fmt_dur(gap)} gap "
                                                f"(1074 type not available)"))
+                explicit = how != "gap"
                 if kind == "restart" and gap is not None and gap > s["long_restart_gap_s"]:
                     flags.append(_flag("warn", f"Restart requested but next boot came {_fmt_dur(gap)} later"))
                 score = clean_score + (W["explicit_type_bonus"] if explicit else 0)
@@ -906,9 +995,48 @@ class Analyzer:
                     score = W["silent_end"]
                     flags.append(_flag("warn", SILENT_END_FLAG))
 
+            # Windows' own verdict at boot (Kernel-Boot 20): it agrees, contradicts, or decides a boundary whose
+            # events are lost
+            if shut_good is not None:
+                if t["type"] in ("shutdown", "restart") and shut_good is False:
+                    if "OS_STOP" not in stop and "LOG_STOP" not in stop:
+                        t.update(type="hard", subtype="Shutdown started but did not complete (hang)")
+                        score = W["boot_status"] + W["silent_end"]
+                        expected = ["OS_STOP", "LOG_STOP", "KP_UNEXPECTED", "UNEXPECTED_PREV"]
+                        flags.append(_flag("warn", "Windows says the last shutdown did not complete (Kernel-Boot 20), "
+                                                   "and its stop events (13 / 6006) were never logged"))
+                    else:
+                        score -= W["conflict_penalty"]
+                        flags.append(_flag("warn", "Stop events were logged, yet Windows says the last shutdown did not "
+                                                   "complete (Kernel-Boot 20) - check manually"))
+                elif t["type"] == "hard" and shut_good:
+                    if t["subtype"] == SILENT_END:
+                        t.update(type="unknown", subtype="No stop events, but Windows says the shutdown completed")
+                        score = 0.3
+                        flags.append(_flag("warn", "No stop events were logged, but Windows says the last shutdown "
+                                                   "completed (Kernel-Boot 20) - check manually"))
+                    elif t["subtype"] != SILENT_SLEEP:   # a hibernate that completed before the power went is consistent
+                        score -= W["conflict_penalty"]
+                        flags.append(_flag("warn", "Windows says the last shutdown completed (Kernel-Boot 20), yet the "
+                                                   "boot reports it unclean - check manually"))
+                elif t["type"] == "hard":
+                    score += W["boot_status"]
+                    flags.append(_flag("info", "Windows confirms it: the last shutdown did not complete (Kernel-Boot 20)"))
+                elif t["type"] == "unknown" and t["subtype"] == "Log gap at boundary" and shut_good is False:
+                    t.update(type="hard", subtype="Power loss / hang / forced reset")
+                    score = W["boot_status"]
+                    flags.append(_flag("warn", "Judged from Kernel-Boot 20 alone: Windows says the last shutdown did not "
+                                               "complete; its other events are lost in the log gap"))
             if integrity_issue and t["type"] != "unknown":
                 score -= W["integrity_penalty"]
-            conf = _clamp(score)
+            # one confidence per question: how it ended, and - for an orderly stop - restart or shutdown. The verdict's
+            # confidence is the lowest of them: a guessed type can't hide behind a clean ending
+            parts = [{"q": "ended", "value": _clamp(score),
+                      "label": {"shutdown": "Ended cleanly", "restart": "Ended cleanly", "hard": "Ended hard"}.get(t["type"], "How it ended")}]
+            if t["type"] in ("shutdown", "restart"):
+                kc, why = self._kind_confidence(how, gap)
+                parts.append({"q": "kind", "label": "Restart or shutdown", "value": kc, "why": why})
+            conf = min(p["value"] for p in parts)
             missing = [self.labels[x] for x in expected if x not in stop and x not in hard]
             alive_ts = last_alive.ts if last_alive else None
             gap_s = bstart - alive_ts if alive_ts else None
@@ -923,7 +1051,8 @@ class Analyzer:
                 "gap_s": round(gap_s) if gap_s is not None else None,
                 "gap": _fmt_dur(gap_s) if gap_s is not None else "?",
                 "bugcheck": bc or None,
-                "confidence": conf, "evidence_found": found, "evidence_missing": missing, "flags": flags,
+                "confidence": conf, "confidence_parts": parts,
+                "evidence_found": found, "evidence_missing": missing, "flags": flags,
             })
             transitions.append(t)
         self.transitions = transitions
@@ -1511,7 +1640,7 @@ class Analyzer:
         return {
             "lens_version": __version__,
             "generated": iso(datetime.now(timezone.utc)),
-            "computer": computers.most_common(1)[0][0] if computers else "",
+            "computer": self.prep.get("computer") or (computers.most_common(1)[0][0] if computers else ""),
             "event_count": len(self.events),
             "coverage": {"start": iso(self.events[0].time) if self.events else None,
                          "end": iso(self.events[-1].time) if self.events else None,

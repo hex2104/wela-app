@@ -398,7 +398,7 @@ function renderCase() {
   document.title = `${c.case_name} · LENS`;
   const n = c.counts, integ = c.integrity;
   const dq = integ.missing_channels.length + integ.record_gaps.length + integ.clears.length + integ.time_changes.length +
-    integ.unreadable_files.length + integ.clock_backwards.length;
+    integ.unreadable_files.length + integ.clock_backwards.length + (integ.other_computers || []).length + (integ.time_fixes || []).length;
   const tabs = [["overview", "Overview"], ["timeline", "Timeline"], ["cycles", "Power cycles", c.items.length],
     ["drive", "Drive", stProblems(c)], ["software", "Apps & updates", n.software_events],
     ["quality", "Data quality", dq, dq > 0], ["refs", "References"]];
@@ -480,6 +480,7 @@ function tabOverview() {
           <div class="track"><b class="${ch.kind}" style="left:${((ch.start_ts - t0) / span) * 100}%;width:${Math.max(0.6, ((ch.end_ts - ch.start_ts) / span) * 100)}%"></b></div></div>`).join("")}</div>
           <div class="cov-d" id="covD"></div>
           ${c.integrity.missing_channels.length ? `<div class="flagbox warn" style="margin-top:10px">${ICON.warn}<span>Missing: ${esc(c.integrity.missing_channels.join(", "))} log — related checks are limited.</span></div>` : ""}
+          ${(c.integrity.other_computers || []).length ? `<div class="flagbox warn" style="margin-top:10px">${ICON.warn}<span>Logs from another PC (${esc(c.integrity.other_computers.map((o) => o.computer).join(", "))}) were left out — analyse each PC on its own.</span></div>` : ""}
         </div></div>
     </div>`;
   $$(".tile").forEach((t) => (t.onclick = () => { S.filter = t.dataset.f; S.tab = "cycles"; renderCase(); }));
@@ -764,6 +765,7 @@ function openDetail(id) {
       <div class="sec"><h4>Confidence</h4>
         <div class="bigconf"><strong style="color:${confColor(it.confidence)}">${Math.round(it.confidence * 100)}%</strong>
           <div class="bar"><b style="width:${it.confidence * 100}%;background:${confColor(it.confidence)}"></b></div></div>
+        ${(it.confidence_parts || []).length > 1 ? `<div class="cparts">${it.confidence_parts.map((p) => `<div><span>${esc(p.label)}</span><b style="color:${confColor(p.value)}">${Math.round(p.value * 100)}%</b>${p.why ? `<span class="muted">${esc(p.why)}</span>` : ""}</div>`).join("")}</div>` : ""}
         <div class="muted small" style="margin-top:6px">${nFound} signal(s) found${it.evidence_missing.length ? `, ${it.evidence_missing.length} expected signal(s) not logged` : ", nothing expected is missing"}.</div></div>
       ${it.flags.length ? `<div class="sec"><h4>Flags</h4>${it.flags.map((f) => `<div class="flagbox ${f.severity}">${f.severity === "warn" ? ICON.warn : ICON.info}<span>${esc(f.text)}</span></div>`).join("")}</div>` : ""}
       <div class="sec"><h4>Evidence found</h4>${it.evidence_found.length ? it.evidence_found.map((e) => `
@@ -1671,6 +1673,11 @@ function tabQuality() {
   checks.push(g.missing_channels.length ? ["warn", `Missing log(s): <b>${esc(g.missing_channels.join(", "))}</b>`, "Ask the customer for these; related checks are limited without them."]
     : ["ok", "System, Application and Storport logs are all present", ""]);
   if (g.unreadable_files.length) checks.push(["warn", `${g.unreadable_files.length} file(s) could not be read`, g.unreadable_files.map((f) => `${esc(f.file)}: ${esc(f.error)}`).join("<br>")]);
+  const others = g.other_computers || [], fixes = g.time_fixes || [];
+  if (others.length) checks.push(["warn", `Logs from ${others.length} other PC${others.length > 1 ? "s" : ""} left out`, others.map((o) => `${esc(o.computer)}: ${o.events.toLocaleString()} events`).join("<br>") + "<br>A power cycle can't be built from two PCs' logs: analyse each PC on its own."]);
+  if ((g.renamed || []).length) checks.push(["info", `The PC was also logged as ${g.renamed.map(esc).join(", ")}`, "The same PC under another name earlier (renamed, or joined to a domain): its events are kept."]);
+  if (g.duplicates) checks.push(["info", `${g.duplicates.toLocaleString()} duplicate event${g.duplicates > 1 ? "s" : ""} counted once`, "The same events were given twice: a log and its copy, or an archive overlapping the live log."]);
+  if (fixes.length) checks.push(["info", `Clock wrong at ${fixes.length} boot${fixes.length > 1 ? "s" : ""}: times corrected`, fixes.map((x) => `Boot at ${fmt(x.time)}: ${x.events} event${x.events > 1 ? "s" : ""} moved by ${esc(x.delta)}${x.other_logs ? "" : " (System log only: the other logs' times there can't be told apart)"}`).join("<br>") + "<br>Windows corrected the clock after the boot; each moved event keeps the time it was logged with (TimeAsLogged)."]);
   checks.push(g.record_gaps.length ? ["warn", `${g.record_gaps.reduce((a, x) => a + x.missing, 0)} event records missing in ${g.record_gaps.length} gap(s)`, "Events inside these gaps are lost; verdicts near them are marked undetermined or lower confidence."]
     : ["ok", "No missing records (record IDs are continuous)", ""]);
   checks.push(g.clears.length ? ["warn", `Log cleared ${g.clears.length} time(s)`, g.clears.map((x) => fmt(x.time)).join(", ")] : ["ok", "Logs were not cleared", ""]);

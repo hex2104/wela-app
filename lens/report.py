@@ -702,6 +702,10 @@ def _detail_html(it: dict, result: dict, offset_min: int, tz: str) -> str:
     miss = it.get("evidence_missing", [])
     out.append(f"<h4>Confidence</h4><div><b>{int(it['confidence'] * 100)}%</b> <span class='small'>{n_found} signal(s) found"
                + (f", {len(miss)} expected signal(s) not logged" if miss else ", nothing expected is missing") + "</span></div>")
+    parts = it.get("confidence_parts") or []
+    if len(parts) > 1:   # one confidence per question: how it ended, restart or shutdown
+        out.append("<div class='small'>" + " &middot; ".join(
+            f"{e(p['label'])} <b>{int(p['value'] * 100)}%</b>" + (f" ({e(p['why'])})" if p.get("why") else "") for p in parts) + "</div>")
     if it.get("flags"):
         out.append("<h4>Flags</h4><ul>" + "".join(f"<li class='{'flag' if x.get('severity') == 'warn' else ''}'>{e(x['text'])}</li>"
                                                   for x in it["flags"]) + "</ul>")
@@ -768,6 +772,13 @@ def _quality_html(result: dict, offset_min: int) -> list:
         notes.append(f"Log cleared at {_fmt(x['time'], offset_min)}")
     for x in integ["time_changes"]:
         notes.append(f"System clock changed by {x['delta']} at {_fmt(x['time'], offset_min)}")
+    for o in integ.get("other_computers") or []:
+        notes.append(f"Logs from another PC left out: {o['computer']} ({o['events']:,} events) - analyse each PC on its own")
+    if integ.get("duplicates"):
+        notes.append(f"{integ['duplicates']:,} duplicate events counted once")
+    for x in integ.get("time_fixes") or []:
+        notes.append(f"Clock wrong at the boot of {_fmt(x['time'], offset_min)}: {x['events']} events moved by {x['delta']}"
+                     + ("" if x.get("other_logs") else " (System log only)"))
     out.append("<h2>Data quality</h2>" + (_table(["Finding"], [f"<tr><td>{e(n)}</td></tr>" for n in notes]) if notes
                                           else "<div class='none'>No missing logs or records, no cleared logs, no clock changes.</div>"))
     return out
