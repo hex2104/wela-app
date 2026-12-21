@@ -26,7 +26,7 @@ PARTS = ("summary", "cycles", "details", "drive", "apps", "quality", "ai")
 REPORT_PARTS = {"summary": True, "cycles": True, "details": True, "drive": False, "apps": False, "quality": True, "ai": True}
 # the decision layer (lens/decision.py), when the export carries it as result["ai"]
 AI_CAUSE = {"drive": "The drive", "software": "Software", "user": "A person", "power": "Power", "unknown": "Can't tell"}
-AI_STATUS = {"agree": "Agreed", "partial": "Rules and model agree", "review": "Needs review", "confirmed": "Engineer"}
+AI_STATUS = {"agree": "Agreed", "partial": "Rules and model agree", "review": "They differ", "confirmed": "Engineer"}
 
 
 # the export dialog's four parts -> the report's own: the case overview (counts, causes, triggers, the AI's summary, log
@@ -153,7 +153,6 @@ def rows(result: dict, offset_min: int = 0):
             "Type": TYPE_LABEL.get(it["type"], it["type"]),
             "Detail": it.get("subtype") or "",
             "Confidence": it["confidence"],
-            "Needs review": "yes" if it.get("needs_review") else "",
             "Drive state": drv.get("state", ""),
             "Drive caused it?": drv.get("cause_label", ""),
             f"{hv} drive?": drv.get("highlight_label", ""),
@@ -358,7 +357,7 @@ def to_xlsx(result: dict, offset_min: int = 0, include=None) -> bytes:
                ["Normal shutdowns", c["shutdown"]], ["Restarts", c["restart"]],
                ["Hard shutdowns", c["hard"]], ["Undetermined", c["unknown"]],
                ["Sleep (S3)", c["sleep"]], ["Hibernate", c["hibernate"]],
-               ["Modern Standby", c["modern_standby"]], ["Needs review", c["needs_review"]],
+               ["Modern Standby", c["modern_standby"]],
                ["Drive caused it - likely", c.get("drive_likely", "")],
                ["Drive caused it - possibly", c.get("drive_possible", "")],
                ["Drive caused it - no drive evidence", c.get("drive_no_evidence", "")],
@@ -377,7 +376,8 @@ def to_xlsx(result: dict, offset_min: int = 0, include=None) -> bytes:
     if ac:
         summary += [["AI decision - agreed (rules, model and AI reviewer)", ac.get("agree", 0)],
                     ["AI decision - rules and model agree, AI reviewer not asked", ac.get("partial", 0)],
-                    ["AI decision - needs review", ac.get("review", 0)], ["AI decision - confirmed by an engineer", ac.get("confirmed", 0)]]
+                    ["AI decision - rules, model and AI reviewer differ", ac.get("review", 0)],
+                    ["AI decision - confirmed by an engineer", ac.get("confirmed", 0)]]
     if scope_text(result):
         summary.insert(2, ["Power cycles in this export", scope_text(result)])
     if inc["summary"]:
@@ -513,7 +513,7 @@ def _summary_html(result: dict) -> list:
     tiles = [("Normal shutdowns", c["shutdown"], "var(--ok)"), ("Restarts", c["restart"], "var(--accent)"),
              ("Hard shutdowns", c["hard"], "var(--bad)"),
              ("Sleep / hibernate", c["sleep"] + c["hibernate"] + c["modern_standby"], "var(--purple)"),
-             ("Undetermined", c["unknown"], "var(--grey)"), ("Needs review", c["needs_review"], "var(--warn)")]
+             ("Undetermined", c["unknown"], "var(--grey)")]
     out = ["<div class='tiles'>"] + [f"<div class='tile' style='--c:{col}'><b>{val}</b><span>{label}</span></div>"
                                     for label, val, col in tiles] + ["</div>"]
     hard = sorted(result.get("hard_breakdown", {}).items(), key=lambda kv: -kv[1])
@@ -545,7 +545,7 @@ def _cycles_html(result: dict, offset_min: int, tz: str) -> list:
         rows_.append(f"<tr{_SAM if sam else ''}><td class='cid'>{it['id']}</td><td>{_fmt(it.get('time'), offset_min)}</td>"
                      f"<td>{_chip(it['type'], TYPE_LABEL.get(it['type'], it['type']))} {e(it.get('subtype') or '')}"
                      f"<div class='small'>{e(off)}</div>{flags}</td><td>{drive}</td><td>{swc}</td>"
-                     f"<td>{int(it['confidence'] * 100)}%{'<div class=small>needs review</div>' if it.get('needs_review') else ''}</td></tr>")
+                     f"<td>{int(it['confidence'] * 100)}%</td></tr>")
     return [f"<h2>Power cycles</h2><div class='legend'>Highlighted rows: problems on the {e(hv)} drive</div>",
             _table(["ID", f"When ({tz})", "What happened", "Drive", "Trigger", "Conf."], rows_)]
 
@@ -567,7 +567,7 @@ def _ai_html(result: dict, offset_min: int, tz: str, summary: bool = True) -> li
     e, ai = html.escape, result["ai"]
     out = ["<h2>AI decisions</h2><div class='legend'>For each shutdown: LENS's rules, its ML model"
            + (f" (v{ai['model_v']})" if ai.get("model_v") else "") + " and the AI reviewer (CodeMate). All three agree: the "
-           "verdict, with the model's probability. Otherwise an engineer reviews it. Engineers' answers settle it.</div>"]
+           "verdict, with the model's probability. Otherwise each one's answer is shown and an engineer decides.</div>"]
     if summary:
         out = _ai_summary_html(result) + out
     rows_ = []
@@ -576,11 +576,12 @@ def _ai_html(result: dict, offset_min: int, tz: str, summary: bool = True) -> li
         if not a:
             continue
         cols, d = _ai_cols(a), a.get("decision") or {}
-        cls = {"agree": "healthy", "partial": "restart", "review": "warning", "confirmed": "healthy"}.get(d.get("status"), "info")
+        cls = {"agree": "healthy", "partial": "restart", "confirmed": "healthy"}.get(d.get("status"), "info")
         prob = f" {round(d['probability'] * 100)}%" if d.get("probability") is not None else ""
         voices = f"Rules: {cols['Rules say']} · Model: {cols['Model says'] or '-'} · AI: {cols['AI reviewer says']}"
+        tag = "" if d.get("status") == "review" else _chip(cls, cols["AI decision"] + prob)   # they differ: who said what
         rows_.append(f"<tr><td class='cid'>{it['id']}</td><td>{_fmt(it.get('time'), offset_min)}</td>"
-                     f"<td>{_chip(cls, cols['AI decision'] + prob)}<div class='small'>{e(voices)}</div></td>"
+                     f"<td>{tag}<div class='small'>{e(voices)}</div></td>"
                      f"<td>{e(_plain(cols['What the AI says'])) or '<span class=small>Not read by the AI</span>'}</td><td>{e(cols['Engineer'])}</td></tr>")
     out.append(_table(["ID", f"When ({tz})", "Decision", "What the AI says", "Engineer"], rows_, [6, 15, 29, 34, 16])
                if rows_ else "<div class='none'>No shutdowns among the power cycles chosen.</div>")
@@ -592,9 +593,10 @@ def _ai_block(a: dict) -> str:
     and the engineer's answer."""
     e, cols, d = html.escape, _ai_cols(a), a.get("decision") or {}
     prob = f" {round(d['probability'] * 100)}%" if d.get("probability") is not None else ""
-    cls = {"agree": "healthy", "partial": "restart", "review": "warning", "confirmed": "healthy"}.get(d.get("status"), "info")
+    cls = {"agree": "healthy", "partial": "restart", "confirmed": "healthy"}.get(d.get("status"), "info")
     said = _plain((a.get("said") or {}).get("technical") or "")
-    out = [f"<h4>AI review</h4><div>{_chip(cls, cols['AI decision'] + prob)} <span class='small'>Rules: {e(cols['Rules say'])} &middot; "
+    tag = "" if d.get("status") == "review" else _chip(cls, cols["AI decision"] + prob) + " "
+    out = [f"<h4>AI review</h4><div>{tag}<span class='small'>Rules: {e(cols['Rules say'])} &middot; "
            f"Model: {e(cols['Model says'] or '-')} &middot; AI reviewer: {e(cols['AI reviewer says'])}</span></div>",
            f"<div class='brief'>{e(said)}</div>" if said else "<div class='small'>Not read by the AI.</div>"]
     if cols["Engineer"]:
@@ -623,9 +625,8 @@ def _detail_html(it: dict, result: dict, offset_min: int, tz: str) -> str:
            ("Wake source", it.get("wake_source"))] if sleep else
           [("Last sign of life", f(it.get("last_alive"))), ("Clean stop logged", f(it.get("stop_time")) or "none"),
            ("Next boot", f(it.get("boot_time"))), ("Off for", it.get("gap")), ("Boot type", it.get("boot_type") or "not logged")])
-    review = " &middot; needs review" if it.get("needs_review") else ""
     out = [f"<div class='cy'><h3><span class='cid'>{it['id']}</span>{_chip(it['type'], TYPE_LABEL.get(it['type'], it['type']))}"
-           f"{e(it.get('subtype') or '')}<span class='small'>{f(it.get('time'))} {tz} &middot; {int(it['confidence'] * 100)}% confidence{review}</span></h3>",
+           f"{e(it.get('subtype') or '')}<span class='small'>{f(it.get('time'))} {tz} &middot; {int(it['confidence'] * 100)}% confidence</span></h3>",
            "<div class='kv'>" + "".join(f"<span><i>{k}</i> {e(str(v))}</span>" for k, v in kv if v) + "</div>"]
     off, on = ("before sleep", "after wake") if sleep else ("before power-off", "after boot")
     a = _ai_of(result, it["id"])

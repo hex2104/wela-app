@@ -105,8 +105,8 @@ function aiGoCite(el, cycle) {
 }
 
 /* ------------------------------------------------------------------ the power cycle picker: Chat (one), Summary (many) */
-/* P: {key, items: [{id, type, time, subtype, review, extra}], multi, q (what is typed), f (the chip: all, a kind, review),
-   sel (a Set when multi, else an id), review (offer a "Need review" chip)}. Typing an ID or its number puts that one first
+/* P: {key, items: [{id, type, time, subtype, extra}], multi, q (what is typed), f (the chip: all or a kind),
+   sel (a Set when multi, else an id)}. Typing an ID or its number puts that one first
    and the nearest numbers after it; anything else (a date, a word) narrows the list. */
 const CP_KINDS = [["hard", "Hard"], ["restart", "Restart"], ["shutdown", "Shutdown"], ["sleep", "Sleep"], ["unknown", "Undetermined"]];
 const CP_MAX = 300;   // rows drawn at once: typing finds the rest
@@ -120,10 +120,10 @@ function cpMatch(items, raw) {
   }
   return items.filter((x) => `${x.id} ${TYPES[x.type]?.label || ""} ${x.subtype || ""} ${fmt(x.time, false)}`.toLowerCase().includes(q));
 }
-const cpShown = (P) => cpMatch(P.items.filter((x) => P.f === "all" || (P.f === "review" ? x.review : x.type === P.f)), P.q);
+const cpShown = (P) => cpMatch(P.items.filter((x) => P.f === "all" || x.type === P.f), P.q);
 function cpChips(P) {
-  const n = (f) => P.items.filter((x) => (f === "review" ? x.review : x.type === f)).length;
-  return [["all", "All", P.items.length], ...(P.review ? [["review", "Need review", n("review")]] : []), ...CP_KINDS.map(([k, l]) => [k, l, n(k)])]
+  const n = (f) => P.items.filter((x) => x.type === f).length;
+  return [["all", "All", P.items.length], ...CP_KINDS.map(([k, l]) => [k, l, n(k)])]
     .filter(([k, , c]) => k === "all" || c)
     .map(([k, l, c]) => `<button class="fchip ${P.f === k ? "on" : ""}" data-cpf="${k}">${l}<span class="badge">${c}</span></button>`).join("");
 }

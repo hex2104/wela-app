@@ -8,8 +8,7 @@
 const DEC = { view: null, for: null, p: null, busy: null, prog: null, fix: null, fixCause: null, ask: null, more: null,
   case: null, mode: "case", cp: null, sel: {}, allTypes: false };
 const SUM_MAX = 30;   // power cycles one summary reads at most: the AI reads each one it has not read yet
-const DEC_STATUS = { agree: ["Agreed", "d-agree"], partial: ["Rules + model", "d-partial"], review: ["Needs review", "d-review"],
-  confirmed: ["Engineer", "d-conf"] };
+const DEC_STATUS = { agree: ["Agreed", "d-agree"], partial: ["Rules + model", "d-partial"], confirmed: ["Engineer", "d-conf"] };
 const DEC_CAUSES = ["drive", "software", "user", "power", "unknown"];
 const DEC_SAY = { drive: "the drive", software: "software", user: "a person", power: "a power loss", unknown: "can't tell" };
 const DEC_WHY = { drive: "Why the drive?", software: "Why software?", user: "Why do you think a person did it?", power: "Why a power loss?" };
@@ -52,17 +51,18 @@ function decRefs(rv) {
 }
 const decText = (rv) => (rv && decValid(rv) ? (AI.audience === "simple" ? rv.simple || rv.technical : rv.technical || rv.simple) : "");
 function decChip(d) {
+  if (d.status === "review") return "";   // they differ: no tag - the card says who said what
   const [l, cls] = DEC_STATUS[d.status] || ["—", ""];
-  const icon = d.status === "agree" || d.status === "confirmed" ? ICON.check : d.status === "review" ? ICON.warn : "";
+  const icon = d.status === "agree" || d.status === "confirmed" ? ICON.check : "";
   return `<span class="chip dec ${cls}" title="${esc(d.why || "")}">${icon}${esc(l)}${d.cause ? ` · ${esc(aiCauseWord(d.cause))}` : ""}${d.probability != null ? `<em>${aiPct(d.probability)}</em>` : ""}</span>`;
 }
-/* the same, short (the picker's rows): needs review, the engineer's cause, else the cause decided */
+/* the same, short (the picker's rows): the engineer's cause, else the cause decided; nothing while they differ */
 function decMini(d) {
-  if (d.status === "review") return `<span class="chip dec d-review" title="${esc(d.why || "")}">${ICON.warn}Needs review</span>`;
+  if (d.status === "review") return "";
   if (d.status === "confirmed") return `<span class="chip dec d-conf" title="${esc(d.why || "")}">${ICON.check}${esc(aiCauseWord(d.cause))}</span>`;
   return aiCauseChip(d.cause);
 }
-/* why it needs review, in a few words: who says what */
+/* who says what, in a few words, when the rules, the model and the AI differ */
 function decWhyShort(x) {
   if (x.reviewer && !decValid(x.reviewer)) return "the AI's answer could not be checked";
   const said = [["the rules", x.rules?.cause], ["the model", x.model?.cause], ["the AI", decValid(x.reviewer) ? x.reviewer.cause : null]].filter(([, c]) => c);
@@ -146,14 +146,14 @@ function fillCycleSec(id) {
   const d = x.decision, rv = x.reviewer, cf = x.confirmed, ready = AI.st?.ready, simple = AI.audience === "simple";
   const reading = DEC.busy?.task === "review" && DEC.busy.cycle === id, text = decText(rv);
   const head = cf ? `<b>Cause</b>${aiCauseChip(cf.cause)}<span class="muted small">${esc(d.why)} · ${esc(aiWhen(cf.when))}</span><span class="spacer"></span><button class="lnk" data-undo="1">Undo</button>`
-    : d.status === "review" ? `<b class="warn">Needs review</b><span class="muted small">${esc(decWhyShort(x))}</span>`
+    : d.status === "review" ? `<b>Cause</b><span class="muted small">${esc(decWhyShort(x).replace(/^./, (ch) => ch.toUpperCase()))}</span>`
       : `<b>Likely cause</b>${aiCauseChip(d.cause, d.probability)}<span class="muted small">${d.status === "agree" ? "the rules, the model and the AI agree" : "the rules and the model agree"}</span>`;
   const sum = reading ? `<div class="aib-wait"><span class="dots"><i></i><i></i><i></i></span><span class="muted small">The AI is reading ${esc(id)}'s events… <b id="decClock2">${fmtDur((Date.now() - DEC.busy.t0) / 1000)}</b></span><button class="lnk" data-stop="1">Cancel</button></div>`
     : text ? aiMd(text, decRefs(rv), rv.masked)
       : rv ? `<div class="muted small">The AI's answer could not be checked${rv.problems?.length ? `: ${esc(rv.problems.join(" · "))}` : ""}. ${ready ? '<button class="lnk" data-sum="1">Ask again</button>' : ""}</div>`
         : ready ? `<div class="aib-go"><button class="btn small primary" data-sum="1" ${aiAnyBusy() ? "disabled" : ""}>${ICON.ai} Summarize with AI</button><span class="muted small">CodeMate reads this power cycle's own events and cites them</span></div>`
           : `<div class="muted small">The AI is not connected: the cause above is the rules' and the model's. <a data-ai="conn">Connect the AI ›</a></div>`;
-  box.innerHTML = `<div class="aib ${cf ? "done" : d.status === "review" ? "rv" : ""}">
+  box.innerHTML = `<div class="aib ${cf ? "done" : ""}">
       <div class="aib-h"><span class="chip ai">${ICON.ai}AI</span>${head}</div>
       ${cf?.note ? `<div class="aib-note">“${esc(cf.note)}”</div>` : ""}
       <div class="aib-s">${sum}</div>
@@ -293,8 +293,8 @@ async function decConfirm(id, cause, note) {
 /* ------------------------------------------------------------------ the AI panel: Summary */
 /* the Summary's picker: the case's shutdowns (sleeps are not judged), many, kept while the case is open */
 function decSumPicker() {
-  if (DEC.cp?.case !== S.c.id) DEC.cp = { case: S.c.id, key: "sum", multi: true, q: "", f: "all", sel: new Set(), review: true };
-  DEC.cp.items = DEC.view.items.map((x) => ({ id: x.id, type: x.type, time: x.time, subtype: x.subtype, review: x.decision.status === "review",
+  if (DEC.cp?.case !== S.c.id) DEC.cp = { case: S.c.id, key: "sum", multi: true, q: "", f: "all", sel: new Set() };
+  DEC.cp.items = DEC.view.items.map((x) => ({ id: x.id, type: x.type, time: x.time, subtype: x.subtype,
     extra: decMini(x.decision) }));
   return DEC.cp;
 }
@@ -308,7 +308,7 @@ function decTarget() {
   return cpShown(P).map((x) => x.id);
 }
 const DEC_PL = { hard: ["hard shutdown", "hard shutdowns"], restart: ["restart", "restarts"], shutdown: ["normal shutdown", "normal shutdowns"],
-  unknown: ["undetermined one", "undetermined"], review: ["one that needs review", "that need review"] };
+  unknown: ["undetermined one", "undetermined"] };
 function decSummaryHtml() {
   if (!S.c) return '<div class="note">Open a case: here the AI sums up the whole case, or the power cycles you choose, with what LENS decided about each.</div>';
   if (DEC.for !== S.c.id || !DEC.view) {
@@ -319,7 +319,7 @@ function decSummaryHtml() {
   if (DEC.case !== S.c.id) { DEC.case = S.c.id; DEC.mode = "case"; }
   const v = DEC.view, c = v.counts, st = AI.st || {}, busy = DEC.busy?.task === "summarize";
   return `<div class="sum-st"><b>${esc(S.c.case_name)}</b><span class="muted small">${v.items.length} shutdowns</span><span class="spacer"></span>
-      <span class="chip d-agree">${ICON.check}${c.agree + c.partial} agreed</span><span class="chip d-review">${ICON.warn}${c.review} need review</span><span class="chip d-conf">${c.confirmed} confirmed</span></div>
+      <span class="chip d-agree">${ICON.check}${c.agree + c.partial} agreed</span><span class="chip d-conf">${c.confirmed} confirmed</span></div>
     <div class="sum-q"><span class="dec-l">What should the AI sum up?</span><div class="seg mini" id="sumMode">${[["case", "Whole case"], ["cycles", "Power cycles"]].map(([k, l]) => `<button data-m="${k}" class="${DEC.mode === k ? "on" : ""}">${l}</button>`).join("")}</div></div>
     ${DEC.mode === "cycles" ? cpHtml(decSumPicker()) : ""}
     <div class="sum-go"><div class="seg mini" id="sumAud" title="Who the summary is for">${[["technical", "Engineer"], ["simple", "Simple"]].map(([k, l]) => `<button data-a="${k}" class="${AI.audience === k ? "on" : ""}">${l}</button>`).join("")}</div>

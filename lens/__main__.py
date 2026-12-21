@@ -78,8 +78,7 @@ def main(argv=None):
     c = r["counts"]
     print(f"\n  {r['computer']}  {r['coverage']['start']} .. {r['coverage']['end']}")
     print(f"  shutdown {c['shutdown']}  restart {c['restart']}  hard {c['hard']}  undetermined {c['unknown']}  "
-          f"sleep {c['sleep']}  hibernate {c['hibernate']}  modern-standby {c['modern_standby']}  "
-          f"needs review {c['needs_review']}")
+          f"sleep {c['sleep']}  hibernate {c['hibernate']}  modern-standby {c['modern_standby']}")
     hv = r["highlight_vendor"]
     print(f"  drive caused it: likely {c['drive_likely']}  possibly {c['drive_possible']}  "
           f"no drive evidence {c['drive_no_evidence']}  can't tell {c['drive_unknown']}  "

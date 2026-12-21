@@ -3,7 +3,7 @@
   rules      the rule engine's verdict, as a cause (rule_cause);
   model      the ML model's most likely cause and its probability (lens/ml.py);
   reviewer   the LLM's verdict and cause, its citations checked (lens/ai_tasks.py), kept per case in cases/<id>/ai.json;
-  decision   all three agree -> the verdict, with the model's probability; any of them disagrees -> needs review;
+  decision   all three agree -> the verdict, with the model's probability; any of them disagrees -> each one's answer is shown;
              an engineer's confirmation or correction settles it.
 
 The causes: drive, software (an app, update, installer, service or system process), user (a person asked for it), power

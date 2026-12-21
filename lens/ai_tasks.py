@@ -367,8 +367,7 @@ def summary(result: dict, mask: bool = True, decisions: Dict[str, dict] = None, 
                                                      dk.get("highlight") and f"the {result.get('highlight_vendor')} drive LENS highlights") if x))
     sleeps = c.get("sleep", 0) + c.get("hibernate", 0) + c.get("modern_standby", 0)
     out.append(f"Power cycles: {c.get('power_cycles', 0)} - {c.get('shutdown', 0)} normal shutdowns, {c.get('restart', 0)} restarts, "
-               f"{c.get('hard', 0)} hard shutdowns, {c.get('unknown', 0)} undetermined; and {sleeps} sleeps. "
-               f"{c.get('needs_review', 0)} need review.")
+               f"{c.get('hard', 0)} hard shutdowns, {c.get('unknown', 0)} undetermined; and {sleeps} sleeps.")
     hb = sorted((result.get("hard_breakdown") or {}).items(), key=lambda x: -x[1])
     if hb:
         out.append("Hard shutdown kinds: " + "; ".join(f"{k} x{v}" for k, v in hb))
@@ -391,7 +390,7 @@ def summary(result: dict, mask: bool = True, decisions: Dict[str, dict] = None, 
     if dec:
         st = [d.get("status") for d in dec.values()]
         out.append(f"LENS's decision layer (its rules, its ML model and an AI reviewer): {st.count('agree') + st.count('partial')} "
-                   f"verdicts agreed, {st.count('review')} need an engineer's review, {st.count('confirmed')} confirmed by an engineer.")
+                   f"verdicts agreed, {st.count('review')} where they differ and an engineer decides, {st.count('confirmed')} confirmed by an engineer.")
     if ids:
         pick = [x for x in result.get("items") or [] if x.get("id") in set(ids)]
         out.append(f"\nTHE {len(pick)} POWER CYCLES TO SUMMARIZE (LENS's verdicts)")
@@ -399,7 +398,7 @@ def summary(result: dict, mask: bool = True, decisions: Dict[str, dict] = None, 
         pick = [x for x in result.get("items") or [] if x.get("type") in ("hard", "unknown") or x.get("needs_review")
                 or (dec.get(x.get("id")) or {}).get("status") == "review"][:30]
         if pick:
-            out.append("\nHARD AND UNDETERMINED POWER CYCLES, AND ANY THAT NEED REVIEW (LENS's verdicts)")
+            out.append("\nHARD AND UNDETERMINED POWER CYCLES, AND ANY THE CHECKS DIFFER ON (LENS's verdicts)")
     if pick:
         for x in pick:
             d, s = x.get("drive") or {}, x.get("software") or {}
@@ -407,7 +406,6 @@ def summary(result: dict, mask: bool = True, decisions: Dict[str, dict] = None, 
             out.append(" | ".join([x["id"], _t(x.get("time")), f"{TYPE_WORDS.get(x.get('type'), x.get('type'))} - {x.get('subtype')}",
                                    f"drive caused it? {d.get('cause_label', '?')}{hl}", f"trigger: {s.get('label', '?')}",
                                    f"confidence {round((x.get('confidence') or 0) * 100)}%"]
-                                  + (["needs review"] if x.get("needs_review") else [])
                                   + ([_dec_text(dec[x["id"]])] if x.get("id") in dec else [])))
     body = m("\n".join(out))
     what = (f"Summarize these {len(pick)} power cycles twice: what happened to them, what they have in common, the drive's "
@@ -430,7 +428,7 @@ def check_summary(answer: str, q: dict) -> dict:
 def _dec_text(d: dict) -> str:
     st, said = d.get("status"), f" | the AI reviewer said: {_clip(d['said'], 240)}" if d.get("said") else ""
     if st == "review":
-        return "decision layer: needs review" + said
+        return "decision layer: the rules, the model and the AI reviewer differ" + said
     word = {"agree": "agreed", "partial": "rules and model agree", "confirmed": "confirmed by an engineer"}.get(st, st)
     return f"decision layer: {word} - {d.get('cause')}{said}"
 

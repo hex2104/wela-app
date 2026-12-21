@@ -180,7 +180,7 @@ details.adv summary{cursor:pointer;color:var(--muted);font-weight:600;font-size:
 .chip.hard,.chip.reset,.chip.error,.chip.missing{background:var(--bad-soft);color:var(--bad)}
 .chip.sleep{background:var(--purple-soft);color:var(--purple)}
 .chip.unknown,.chip.nodata{background:var(--grey-soft);color:var(--grey)}
-.chip.slow,.chip.warning,.chip.review{background:var(--warn-soft);color:var(--warn)}
+.chip.slow,.chip.warning{background:var(--warn-soft);color:var(--warn)}
 .chip i{width:6px;height:6px;border-radius:50%;background:currentColor;display:inline-block}
 .chip.info{background:var(--grey-soft);color:var(--grey)}
 .chip.other{background:var(--grey-soft);color:var(--ink-2)}
@@ -563,7 +563,7 @@ body.out .topbar,body.out .layout{display:none}
 .c-user{background:var(--ok-soft);color:var(--ok)}.c-power{background:var(--warn-soft);color:var(--warn)}.c-unk{background:var(--grey-soft);color:var(--grey)}
 .chip.dec svg,.chip.ai svg{width:12px;height:12px;stroke-width:2.6}.chip.dec em{font-style:normal;opacity:.8;margin-left:4px}
 .d-agree{background:var(--ok-soft);color:var(--ok)}.d-partial{background:var(--panel);color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
-.d-review{background:var(--warn-soft);color:var(--warn)}.d-conf{background:var(--ok);color:#fff}
+.d-conf{background:var(--ok);color:#fff}
 :root[data-theme="dark"] .d-conf{color:#0f1320}
 /* the AI button's dot: ready, reachable but not ready, not reachable */
 #aiBtn{position:relative}#aiBtn::after{content:"";position:absolute;right:4px;top:4px;width:7px;height:7px;border-radius:50%;box-shadow:0 0 0 2px var(--panel);background:transparent}
@@ -652,7 +652,7 @@ a.cite-c{font:600 12px var(--mono);color:var(--accent);cursor:pointer;text-decor
 .sum-c-h{display:flex;gap:8px;align-items:center}.sum-c .lnk{align-self:flex-start}.sum-c .md{font-size:13px}
 /* the AI card at the top of a power cycle's panel */
 .aib{border:1px solid var(--line-2);border-radius:12px;background:var(--panel-2);padding:12px 14px;display:flex;flex-direction:column;gap:10px}
-.aib.rv{border-color:var(--warn);box-shadow:inset 3px 0 0 var(--warn)}.aib.done{box-shadow:inset 3px 0 0 var(--ok)}
+.aib.done{box-shadow:inset 3px 0 0 var(--ok)}
 .aib-h{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.aib-h>b{font-size:13.5px}.aib-h b.warn{color:var(--warn)}
 .aib-s .md{font-size:13.5px}.aib-go{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.aib-go .btn svg{width:14px;height:14px}
 .aib-wait{display:flex;gap:10px;align-items:center}.aib-note{font-size:13px;color:var(--ink-2);font-style:italic;margin-top:-4px}

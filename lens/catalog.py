@@ -261,7 +261,7 @@ DEFAULTS = {
         "pt1_merge_s": 300,           # Power-Troubleshooter 1 merges into a nearby resume
         "unexplained_gap_s": 7200,    # quiet gap inside a session worth flagging
         "time_change_flag_s": 300,    # clock jump bigger than this is flagged
-        "review_threshold": 0.6,      # confidence below this -> needs review
+        "review_threshold": 0.6,      # below this (or with a warning) a power cycle is read first by the AI; not shown
     },
 
     # localised words found in 1074 "shutdown type" (param5)

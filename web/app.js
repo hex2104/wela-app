@@ -199,8 +199,7 @@ async function loadCases() {
     <div class="case-item ${S.c && S.c.id === c.id ? "active" : ""}" data-id="${esc(c.id)}">
       <div class="t">${esc(c.name)}</div>
       <div class="m"><span>${esc(fmt(c.generated, false))}</span>
-        <span class="dotc" title="Hard shutdowns"><i style="background:var(--bad)"></i>${c.counts?.hard ?? 0}</span>
-        <span class="dotc" title="Need review"><i style="background:var(--warn)"></i>${c.counts?.needs_review ?? 0}</span></div>
+        <span class="dotc" title="Hard shutdowns"><i style="background:var(--bad)"></i>${c.counts?.hard ?? 0}</span></div>
     </div>`).join("");
   $$(".case-item", el).forEach((n) => n.addEventListener("click", () => openCase(n.dataset.id)));
 }
@@ -234,7 +233,6 @@ function renderHome() {
           <label>Drive window before power-off &amp; after boot (seconds)<input type="number" id="s_drive" value="${st.drive_window_s ?? 60}" min="5"></label>
           <label>Software trigger window before power-off (seconds)<input type="number" id="s_sw" value="${st.software_window_s ?? 900}" min="60"></label>
           <label>Restart if stop → boot gap below (seconds)<input type="number" id="s_restart" value="${st.restart_gap_s ?? 300}" min="10"></label>
-          <label>Flag for review below confidence<input type="number" id="s_review" value="${st.review_threshold ?? 0.6}" step="0.05" min="0" max="1"></label>
           <label>Flag quiet gaps longer than (seconds)<input type="number" id="s_gap" value="${st.unexplained_gap_s ?? 7200}" min="600"></label>
         </div>
         <div class="note" style="margin-top:12px">Event rules and weights live in <span class="mono">lens/catalog.py</span>; override any of them with a <span class="mono">lens_config.json</span> next to <span class="mono">run_lens.py</span>.</div>
@@ -256,7 +254,7 @@ function renderHome() {
 }
 function readSettings() {
   const n = (id) => parseFloat($(id)?.value);
-  const o = { drive_window_s: n("#s_drive"), software_window_s: n("#s_sw"), restart_gap_s: n("#s_restart"), review_threshold: n("#s_review"), unexplained_gap_s: n("#s_gap") };
+  const o = { drive_window_s: n("#s_drive"), software_window_s: n("#s_sw"), restart_gap_s: n("#s_restart"), unexplained_gap_s: n("#s_gap") };
   Object.keys(o).forEach((k) => Number.isNaN(o[k]) && delete o[k]);
   return o;
 }
@@ -317,7 +315,7 @@ function progressView(job) {
     merge: ["Merging the logs into one timeline", found(s)],
     classify: ["Rebuilding the power cycles", found(s)],
     correlate: ["Checking the drive and the apps around each one", found(s)],
-    review: ["Scoring each verdict, flagging what needs review", found(s)],
+    review: ["Scoring each verdict", found(s)],
     save: ["Saving the case", found(s)],
     done: ["Done", found(s)],
   })[s.step] || [String(s.step), ""];
@@ -452,7 +450,7 @@ function tabOverview() {
   const maxSw = Math.max(1, ...swc.map((x) => x[1]));
   const disk = c.disks.find((d) => d.highlight) || c.disks[0];
   const rerun = '<div class="muted">Re-run the analysis to get this for the case.</div>';
-  /* counts and summaries only: what drove each power cycle is in the Power cycles tab, what needs review under its More */
+  /* counts and summaries only: what drove each power cycle is in the Power cycles tab */
   $("#tabBody").innerHTML = `
     <div class="tiles">${tiles.map(([k, v, l, s]) => `
       <div class="card tile" data-f="${k}" style="--c:${TYPES[k].color}">
@@ -524,13 +522,12 @@ function filtered() {
   const m = matcher(S.v.cyQ);
   const sw = S.filter.startsWith("sw:") ? S.filter.slice(3) : null;
   return S.c.items.filter((it) => {
-    if (S.filter === "review" && !it.needs_review) return false;
     if (S.filter === "drive" && !isSuspect(it)) return false;
     if (S.filter === "effect" && !hitAfter(it)) return false;
     if (S.filter === "samsung" && !hlCycle(it)) return false;
     if (S.filter === "software" && !isSoftware(it)) return false;
     if (sw !== null && (it.type === "sleep" || it.software?.trigger !== sw)) return false;
-    if (sw === null && !["all", "review", "drive", "effect", "samsung", "software"].includes(S.filter) && it.type !== S.filter) return false;
+    if (sw === null && !["all", "drive", "effect", "samsung", "software"].includes(S.filter) && it.type !== S.filter) return false;
     if (!m) return true;
     const q = cycleQ(it);
     return m(q.eids, q.text);
@@ -542,7 +539,7 @@ function tabCycles() {
      short; the button names the one in use */
   const main = [["all", "All", S.c.items.length], ["shutdown", "Shutdown", n.shutdown], ["restart", "Restart", n.restart],
     ["hard", "Hard", n.hard], ["sleep", "Sleep", n.sleep + n.hibernate + n.modern_standby]];
-  const more = [["unknown", "Undetermined", n.unknown], ["review", "Needs review", n.needs_review],
+  const more = [["unknown", "Undetermined", n.unknown],
     ["drive", "Drive suspected", (n.drive_likely ?? 0) + (n.drive_possible ?? 0)],
     ...(n.hl_cycles !== undefined ? [["samsung", `${HV()} drive`, n.hl_cycles]] : []), ["effect", "Drive errors after", n.drive_effect ?? 0]];
   if (n.software !== undefined) more.push(["software", "Triggered by software", n.software]);
@@ -751,7 +748,7 @@ function openDetail(id) {
   const anchor = (it.evidence_found[it.evidence_found.length - 1] || it.evidence_found[0])?.idx;
   openDrawer(`
     <div class="dr-h"><div style="flex:1;min-width:0">
-        <div class="row" style="gap:6px">${chip(it.type, TYPES[it.type].label)}${it.needs_review ? chip("review", "Needs review") : ""}<span class="muted small mono">${it.id}</span></div>
+        <div class="row" style="gap:6px">${chip(it.type, TYPES[it.type].label)}<span class="muted small mono">${it.id}</span></div>
         <h2>${esc(it.subtype)}</h2><div class="muted small">${fmt(it.time)} ${tzLabel()}</div></div>
       ${wins.length ? searchBox("drQ", "dr-q") : ""}
       ${isSleep ? "" : `<button class="icon-btn" id="drAI" title="What the AI makes of this power cycle" aria-label="AI">${ICON.ai}</button>`}
@@ -865,7 +862,7 @@ function expSets() {
   const items = S.c.items, shown = filtered();
   const sets = [["all", "All power cycles", items]];
   if (shown.length !== items.length) sets.push(["shown", "As shown in Power cycles", shown]);
-  sets.push(["hard", "Hard shutdowns", items.filter((x) => x.type === "hard")], ["review", "Needs review", items.filter((x) => x.needs_review)],
+  sets.push(["hard", "Hard shutdowns", items.filter((x) => x.type === "hard")],
     ["drive", "Drive suspected", items.filter(isSuspect)], ["samsung", `${HV()} drive`, items.filter(hlCycle)],
     ["software", "Triggered by software", items.filter(isSoftware)]);
   return sets.filter(([k, , l]) => k === "all" || l.length);
@@ -1175,22 +1172,21 @@ function drawTimeline() {
     else { flush(); run = { a, b, n: 1, first: s, end: s.end_ts }; }
   });
   flush();
-  // transitions and sleeps: a hard shutdown or one that needs review wins its pixel
+  // transitions and sleeps: a hard shutdown wins its pixel
   const L1 = L.trans, L2 = L.sleep, TR = { hard: 4, unknown: 3, restart: 2, shutdown: 1 };
-  const tipOf = (it) => `<b>${it.id} · ${TYPES[it.type].label}</b>${esc(it.subtype)}<br>${fmtTs(it.time_ts)} · ${Math.round(it.confidence * 100)}%${it.needs_review ? " · needs review" : ""}${isSuspect(it) ? `<br>Drive caused it? ${esc(it.drive.cause_label)}` : ""}${hlCycle(it) ? ` · ${esc(it.drive.highlight_label)}` : ""}${it.software && it.type !== "sleep" && SW_CLS[it.software.strength] ? `<br>Trigger: ${esc(it.software.label)} (${esc(it.software.strength_label)})` : ""}`;
+  const tipOf = (it) => `<b>${it.id} · ${TYPES[it.type].label}</b>${esc(it.subtype)}<br>${fmtTs(it.time_ts)} · ${Math.round(it.confidence * 100)}%${isSuspect(it) ? `<br>Drive caused it? ${esc(it.drive.cause_label)}` : ""}${hlCycle(it) ? ` · ${esc(it.drive.highlight_label)}` : ""}${it.software && it.type !== "sleep" && SW_CLS[it.software.strength] ? `<br>Trigger: ${esc(it.software.label)} (${esc(it.software.strength_label)})` : ""}`;
   const span2 = (it) => (it.type === "sleep" ? [it.start_ts || it.end_ts, it.end_ts || it.start_ts] : [it.last_alive_ts || it.boot_ts, it.boot_ts]);
   const sleeps = [], trans = [];
   c.items.forEach((it) => { const [a, b] = span2(it); if (vis(a, b)) (it.type === "sleep" ? sleeps : trans).push(it); });
-  bin(sleeps, (it) => clipX(...span2(it))[0], (it) => (it.open ? 2 : 0) + (it.needs_review ? 1 : 0)).forEach(({ m: it, n }) => {
+  bin(sleeps, (it) => clipX(...span2(it))[0], (it) => (it.open ? 1 : 0)).forEach(({ m: it, n }) => {
     const [xa, xb] = clipX(...span2(it)), col = TYPES.sleep.color;
-    out.push(`<rect class="hit mk" data-id="${it.id}" data-tip="${esc(tipOf(it) + more(n))}" x="${xa}" y="${L2.y + 5}" width="${Math.max(5, xb - xa)}" height="${L2.h - 10}" rx="3" fill="${col}" opacity="${it.needs_review ? .55 : .85}"/>`);
+    out.push(`<rect class="hit mk" data-id="${it.id}" data-tip="${esc(tipOf(it) + more(n))}" x="${xa}" y="${L2.y + 5}" width="${Math.max(5, xb - xa)}" height="${L2.h - 10}" rx="3" fill="${col}" opacity=".85"/>`);
     if (it.open) out.push(`<text x="${xb + 4}" y="${L2.y + L2.h / 2 + 4}" font-size="11" fill="${col}">no resume</text>`);
   });
-  bin(trans, (it) => x(span2(it)[0]), (it) => (it.needs_review ? 10 : 0) + (TR[it.type] || 0), 6).forEach(({ m: it, n }) => {
+  bin(trans, (it) => x(span2(it)[0]), (it) => TR[it.type] || 0, 6).forEach(({ m: it, n }) => {
     const [a, b] = span2(it), [xa, xb] = clipX(a, b), cy = L1.y + L1.h / 2, col = TYPES[it.type].color;
     if (xb - xa >= 1) out.push(`<line x1="${xa}" x2="${xb}" y1="${cy}" y2="${cy}" stroke="${col}" stroke-width="2" stroke-dasharray="3 3" opacity=".7"/>`);
-    out.push(`<g class="hit mk" data-id="${it.id}" data-tip="${esc(tipOf(it) + more(n))}" transform="translate(${x(a)},${cy})"><circle r="${it.needs_review ? 8 : 7}" fill="${col}" stroke="var(--panel)" stroke-width="2"/>
-      ${it.needs_review ? '<circle r="11" fill="none" stroke="var(--warn)" stroke-width="1.5"/>' : ""}</g>`);
+    out.push(`<g class="hit mk" data-id="${it.id}" data-tip="${esc(tipOf(it) + more(n))}" transform="translate(${x(a)},${cy})"><circle r="7" fill="${col}" stroke="var(--panel)" stroke-width="2"/></g>`);
   });
   // drive events: the highlighted vendor's drive on its own lane; the worst state wins its pixel, and normal activity
   // (Information events) is a thin green tick drawn under the problems
