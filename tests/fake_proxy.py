@@ -118,20 +118,20 @@ def summary(prompt):
         rev = re.findall(r"(?m)^(T\d+) \|[^\n]*decision layer: needs review", part)
         cite = lambda xs: ", ".join(f"[{i}]" for i in xs) or "none"
         return json.dumps({
-            "technical": f"Of these {len(ids)} power cycles ({cite(ids)}), {len(rev)} need an engineer's decision: the rules, the model "
-                         "and the AI reviewer do not agree on them, or the logs cannot tell. Read each one's drive list first. "
-                         "(Test stand-in, not CodeMate.)",
-            "simple": f"{len(rev)} of these {len(ids)} shutdowns are not clear from the logs alone, so an engineer should look at them. "
-                      "(Test stand-in, not CodeMate.)"})
+            "technical": [f"**What happened:** {len(ids)} power cycles ({cite(ids)}).",
+                          f"**Logged before:** {len(rev)} need an engineer's decision: the rules, the model and the AI reviewer do not agree.",
+                          "**Check next:** each one's drive list. (Test stand-in, not CodeMate.)"],
+            "simple": [f"{len(rev)} of these {len(ids)} shutdowns are not clear from the logs alone.",
+                       "An engineer should look at them. (Test stand-in, not CodeMate.)"]})
     line = (re.search(r"(?m)^Power cycles: (.*)$", prompt) or [None, "?"])[1]
-    drive = re.findall(r"(?m)^(T\d+) \|[^\n]*drive caused it\? (?:Likely|Possibly)", prompt)
+    drive = re.findall(r"(?m)^(T\d+) \|[^\n]*drive before it: (?:Drive |I/O |Crash |Hardware )", prompt)
     hard = re.findall(r"(?m)^(T\d+) \| [^|]+\| Hard shutdown", prompt)
     cite = lambda ids: ", ".join(f"[{i}]" for i in ids[:3]) or "none"
     return json.dumps({
-        "technical": f"{line} The drive logged problems right before {cite(drive)}; the other hard shutdowns ({cite([h for h in hard if h not in drive])}) "
-                     "show no drive trouble first. Check the drive's SMART and error logs for those times. (Test stand-in, not CodeMate.)",
-        "simple": f"The PC was switched off without warning {len(hard)} times. Before {len(drive)} of them its drive had trouble, so "
-                  "those are worth a closer look. (Test stand-in, not CodeMate.)"})
+        "technical": [f"**What happened:** {line}", f"**Logged before:** drive problems right before {cite(drive)}.",
+                      f"**The drive:** {cite([h for h in hard if h not in drive])} show no drive trouble first. (Test stand-in, not CodeMate.)"],
+        "simple": [f"The PC went off without warning {len(hard)} times.",
+                   f"Before {len(drive)} of them its drive had trouble. (Test stand-in, not CodeMate.)"]})
 
 
 def chat(prompt):
@@ -139,8 +139,8 @@ def chat(prompt):
     if focus:
         block = prompt[focus.start():]
         r = json.loads(review(block, set()))
-        why = {"drive": "the drive is the most likely cause: it reported problems in the seconds before the PC went off",
-               "software": "software is the most likely cause: apps or updates failed right before it",
+        why = {"drive": "its drive reported problems in the seconds before the PC went off",
+               "software": "apps or updates failed right before it",
                "user": "a person asked for it from Windows", "power": "power was lost or held down: nothing failed first",
                "unknown": "the logs do not show what caused it"}[r["cause"]]
         tags = dict(re.findall(r"(?m)^(E\d+) \| (.*)$", block))

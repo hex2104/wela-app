@@ -37,6 +37,10 @@ DEFAULTS = {
         "LOG_CLEARED":       [["Microsoft-Windows-Eventlog", 104],
                               ["Microsoft-Windows-Eventlog", 1102]],
         "BOOT_STATUS":       [["Microsoft-Windows-Kernel-Boot", 20]],
+        "FAST_FAILED":       [["Microsoft-Windows-Kernel-Boot", 29]],
+        "HIB_FAILED":        [["Microsoft-Windows-Kernel-Boot", 16]],
+        # FAST_STOP, FAST_RESUME and FAST_REPORT are Kernel-Power 42, 107 and Power-Troubleshooter 1 whose target state
+        # is 6 (shutdown): a Fast Startup shutdown and the start after it, not a sleep (engine.py, _power_tag)
     },
     "signal_labels": {
         "BOOT_OS_START": "OS started (Kernel-General 12)",
@@ -60,18 +64,63 @@ DEFAULTS = {
         "TIME_CHANGE": "System time changed (Kernel-General 1)",
         "LOG_CLEARED": "Log cleared (104/1102)",
         "BOOT_STATUS": "Last shutdown status (Kernel-Boot 20)",
+        "FAST_STOP": "Fast Startup shutdown (Kernel-Power 42)",
+        "FAST_RESUME": "Started from Fast Startup (Kernel-Power 107)",
+        "FAST_REPORT": "Fast Startup report (Power-Troubleshooter 1)",
+        "FAST_FAILED": "Fast Startup failed (Kernel-Boot 29)",
+        "HIB_FAILED": "Resume from hibernate failed (Kernel-Boot 16)",
     },
 
-    # ---- evidence weights (sum is capped at 1.0) -----------------------------
+    # ---- confidence: every verdict starts at 100% and loses these points, each with its reason written beside the score
+    # (lens/confidence.py has the words). Everything Windows should log is there and nothing contradicts it = 100%
+    "confidence": {
+        # an orderly stop
+        "no_13": 10,                  # 13 or 6006 is missing, the other one was logged
+        "no_6006": 10,
+        "no_stop_events_ok": 15,      # both are missing, but the next boot says the shutdown completed (Kernel-Boot 20)
+        "status_bad": 30,             # they were logged, but Kernel-Boot 20 says the shutdown did not complete
+        "only_6008": 20,              # they were logged, but the next boot has a 6008 (and no 41)
+        "fast_not_logged": 10,        # a Fast Startup boot, with nothing logged at the shutdown itself
+        "fast_not_resumed": 10,       # a Fast Startup shutdown, and the next boot started from scratch
+        "no_42_fast": 10,             # the same, and only the next start (41 or Kernel-Boot 29) shows that it was one
+        "press_or_hold": 10,          # the button was pressed at the start of a shutdown or sleep: to ask for it, or a hold
+        "back_at_once": 20,           # ... and the PC was starting again within a minute
+        # restart or shutdown?
+        "kind_109_learned": 5,        # from 109, which matched the requests (1074) of this same log
+        "kind_109_assumed": 15,       # from 109, with nothing in the log to check it against
+        "kind_gap_clear": 30,         # not logged, counted by the time it was off: back within a minute, or off over an hour
+        "kind_gap": 15,               # the same, in between: both fit, and it is named as either
+        "kind_conflict": 15,          # the request and 109 disagree
+        "restart_then_fast": 20,      # a restart was asked for, but the next start was a Fast Startup
+        "restart_late": 10,           # a restart was asked for, but the PC came back much later
+        # a hard shutdown
+        "only_41": 10,                # only 41 reports it, not 6008 as well
+        "no_41": 20,                  # 41 is missing, which says how it went off (a crash, the power button, asleep)
+        "no_dump": 10,                # Windows could not save crash dumps: a crash would leave no code in event 41
+        "crash_no_code": 10,          # it failed to write the dump of a crash (volmgr 161), and 41 has no code: which crash is open
+        "no_41_crash": 10,            # ... but the crash report (1001) does
+        "only_1001": 20,              # only the crash report shows it
+        "only_status": 40,            # only Kernel-Boot 20 says so
+        "press_not_long": 10,         # 41 has the time of a button press, and says that it was no long one
+        "stopped_first": 15,          # 13 and 6006 were both logged before it
+        "status_good": 25,            # Kernel-Boot 20 says the shutdown completed
+        "fast_conflict": 25,          # the next start was a Fast Startup, which only follows a completed shutdown
+        # any of them
+        "log_gap": 20,                # records are missing from the System log around it
+        "log_gap_hard": 25,           # the same, when Windows reports the hard shutdown itself: how it went off is less sure
+        "system_ends_early": 20,      # the System log does not reach the end of the session
+        "boot_not_logged": 10,        # the start itself was not logged: only what comes right after one shows it
+        "uptime_differs": 20,         # Windows' uptime counter (6013) says there was no start here
+        # sleep
+        "sleep_entry_missing": 10,    # its start was not logged, but the wake report gives the time
+        "sleep_start_unknown": 40,    # its start was not logged at all
+        "wake_missing": 10,           # its wake was not logged, but the wake report gives the time
+        "wake_guessed": 30,           # neither was logged: the PC was simply logging again later
+        "never_woke": 20,             # no wake at all: the next thing logged is a fresh start
+        "wake_before_next": 30,       # no wake before the next sleep, or before the shutdown that followed
+        "clock_moved": 20,            # the times don't fit: the clock was changed meanwhile
+    },
     "weights": {
-        "clean": {"SHUTDOWN_REQUEST": 0.35, "OS_STOP": 0.30, "LOG_STOP": 0.30,
-                  "KP_SHUTDOWN_INIT": 0.20, "USER_LOGOFF": 0.05},
-        "hard": {"KP_UNEXPECTED": 0.50, "UNEXPECTED_PREV": 0.40, "BUGCHECK": 0.20},
-        "silent_end": 0.30,          # session ends with no stop signal at all
-        "explicit_type_bonus": 0.10,  # 109 or 1074 states restart / power off
-        "boot_status": 0.30,          # Windows' own verdict at boot (Kernel-Boot 20 LastShutdownGood) agrees
-        "conflict_penalty": 0.25,
-        "integrity_penalty": 0.30,
         # "what triggered it?" (software) - same 0..1 scale, capped at 1.0
         "software": {
             "initiator": 0.70,          # 1074 names the process that asked for the shutdown / restart
@@ -84,6 +133,8 @@ DEFAULTS = {
             "work_in_progress": 0.40,   # an update / install was still running when it went down
             "hang": 0.35,               # apps or services hung right before a hang / forced power-off
             "driver": 0.30,             # display driver stopped responding before it
+            "battery": 0.60,            # Windows logged a critically low battery, or that it was too hot, before it
+                                        # went off
             "crash": 0.25,              # an ordinary app crashed before it
             "drive_conflict": 0.15,     # drive also had problems: the software events may only be a symptom
         },
@@ -111,8 +162,6 @@ DEFAULTS = {
         ["Microsoft-Windows-Ntfs", 98, "Volume needs repair", "error", "Volume checked - healthy"],
         ["Microsoft-Windows-Ntfs", 140, "Failed to flush log", "error"],
         ["Microsoft-Windows-Ntfs", 50, "Delayed write failed", "error"],
-        ["volmgr", 161, "Dump file creation failed", "error"],
-        ["volmgr", 46, "Crash dump init failed", "warning"],
         ["Microsoft-Windows-WHEA-Logger", 17, "Corrected PCIe error", "warning"],
         ["Microsoft-Windows-WHEA-Logger", 18, "Fatal hardware error", "error"],
         ["Microsoft-Windows-WHEA-Logger", 19, "Corrected hardware error", "warning"],
@@ -125,20 +174,31 @@ DEFAULTS = {
     # events are the drive's normal activity
     "storage_provider_hints": ["stornvme", "storahci", "storport", "nvme", "iastor", "disk"],
     # providers that describe the platform (CPU / PCIe / memory) rather than the drive itself:
-    # on their own they can make "did the drive cause it?" a *possibly*, never a *likely*
+    # on their own they are hardware errors before it, never drive errors
     "platform_provider_hints": ["whea"],
-    # crash (bugcheck) codes that point at storage: "strong" -> likely drive-related, "possible" -> possibly
-    "storage_bugchecks": {
-        "0x7A": ["KERNEL_DATA_INPAGE_ERROR", "strong"],
-        "0x77": ["KERNEL_STACK_INPAGE_ERROR", "strong"],
-        "0x7B": ["INACCESSIBLE_BOOT_DEVICE", "strong"],
-        "0xED": ["UNMOUNTABLE_BOOT_VOLUME", "strong"],
-        "0xF4": ["CRITICAL_OBJECT_TERMINATION", "strong"],
-        "0x24": ["NTFS_FILE_SYSTEM", "possible"],
-        "0x9F": ["DRIVER_POWER_STATE_FAILURE", "possible"],
-        "0xEF": ["CRITICAL_PROCESS_DIED", "possible"],
-        "0x133": ["DPC_WATCHDOG_VIOLATION", "possible"],
-        "0x154": ["UNEXPECTED_STORE_EXCEPTION", "possible"],
+    # further crash (bugcheck) codes to hold against the drive: {"0x154": "why"}. The ones whose page at Microsoft names the
+    # disk or the storage driver are in lens/codes.py
+    "storage_bugchecks": {},
+
+    # Windows' own names for the common crash codes, as Microsoft lists them:
+    # https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/bug-check-code-reference2
+    "bugcheck_names": {
+        "0xA": "IRQL_NOT_LESS_OR_EQUAL", "0x23": "FAT_FILE_SYSTEM", "0xF0": "STORAGE_MINIPORT_ERROR",
+        "0x140": "STORAGE_DEVICE_ABNORMALITY_DETECTED", "0x19": "BAD_POOL_HEADER", "0x1A": "MEMORY_MANAGEMENT",
+        "0x1E": "KMODE_EXCEPTION_NOT_HANDLED", "0x24": "NTFS_FILE_SYSTEM", "0x3B": "SYSTEM_SERVICE_EXCEPTION",
+        "0x50": "PAGE_FAULT_IN_NONPAGED_AREA", "0x77": "KERNEL_STACK_INPAGE_ERROR", "0x7A": "KERNEL_DATA_INPAGE_ERROR",
+        "0x7B": "INACCESSIBLE_BOOT_DEVICE", "0x7E": "SYSTEM_THREAD_EXCEPTION_NOT_HANDLED", "0x7F": "UNEXPECTED_KERNEL_MODE_TRAP",
+        "0x80": "NMI_HARDWARE_FAILURE", "0x9C": "MACHINE_CHECK_EXCEPTION", "0x9F": "DRIVER_POWER_STATE_FAILURE",
+        "0xA0": "INTERNAL_POWER_ERROR", "0xC2": "BAD_POOL_CALLER", "0xC4": "DRIVER_VERIFIER_DETECTED_VIOLATION",
+        "0xC5": "DRIVER_CORRUPTED_EXPOOL", "0xD1": "DRIVER_IRQL_NOT_LESS_OR_EQUAL", "0xE2": "MANUALLY_INITIATED_CRASH",
+        "0xED": "UNMOUNTABLE_BOOT_VOLUME", "0xEF": "CRITICAL_PROCESS_DIED", "0xF4": "CRITICAL_OBJECT_TERMINATION",
+        "0xF7": "DRIVER_OVERRAN_STACK_BUFFER", "0xFE": "BUGCODE_USB_DRIVER", "0x101": "CLOCK_WATCHDOG_TIMEOUT",
+        "0x109": "CRITICAL_STRUCTURE_CORRUPTION", "0x10D": "WDF_VIOLATION", "0x116": "VIDEO_TDR_FAILURE",
+        "0x119": "VIDEO_SCHEDULER_INTERNAL_ERROR", "0x124": "WHEA_UNCORRECTABLE_ERROR", "0x12B": "FAULTY_HARDWARE_CORRUPTED_PAGE",
+        "0x133": "DPC_WATCHDOG_VIOLATION", "0x139": "KERNEL_SECURITY_CHECK_FAILURE", "0x13A": "KERNEL_MODE_HEAP_CORRUPTION",
+        "0x144": "BUGCODE_USB3_DRIVER", "0x14F": "PDC_WATCHDOG_TIMEOUT", "0x154": "UNEXPECTED_STORE_EXCEPTION",
+        "0x18B": "SECURE_KERNEL_ERROR", "0x1C8": "MANUALLY_INITIATED_POWER_BUTTON_HOLD", "0x1CA": "SYNTHETIC_WATCHDOG_TIMEOUT",
+        "0x1D3": "WFP_INVALID_OPERATION", "0xC000021A": "WINLOGON_FATAL_ERROR",
     },
 
     # ---- which drive an event belongs to -------------------------------------
@@ -169,7 +229,7 @@ DEFAULTS = {
     # ---- software / application events: [provider, event id, label, group, kind]
     # group: app / update / install / service / system
     # kind:  crash, hang, report, done, start, end, fail, restart (waiting for a restart),
-    #        reboot (restarts the PC itself), driver, memory, power
+    #        reboot (restarts the PC itself), driver, memory, power, battery, heat
     # The engine refines some rows from their data: Windows Error Reporting 1001 by its event name
     # (BlueScreen, APPCRASH, AppHangB1 ...), a crash of a critical_processes entry, and 7031 whose
     # recovery action is "Restart the computer".
@@ -207,6 +267,9 @@ DEFAULTS = {
         ["Display", 4101, "Display driver stopped responding", "system", "driver"],
         ["Microsoft-Windows-Resource-Exhaustion-Detector", 2004, "Low on memory", "system", "memory"],
         ["Microsoft-Windows-Kernel-Power", 105, "Power source changed", "system", "power"],
+        ["Microsoft-Windows-Kernel-Power", 524, "Battery critically low", "system", "battery"],
+        ["Microsoft-Windows-Kernel-Power", 86, "Shut down: too hot", "system", "heat"],
+        ["Microsoft-Windows-Kernel-Power", 88, "Hibernated: too hot", "system", "heat"],
     ],
     # a crash of one of these makes Windows crash (0xEF / 0xF4) or restart
     "critical_processes": ["csrss.exe", "wininit.exe", "winlogon.exe", "lsass.exe", "smss.exe", "services.exe"],
@@ -250,7 +313,8 @@ DEFAULTS = {
                                       # long after the first = one boot (a slow boot's 6005 can come minutes later)
         "boot_window_s": 900,         # look for 41/6008/1001 this long after boot
         "tail_window_s": 1800,        # look for stop signals this long before last event
-        "restart_gap_s": 300,         # stop -> boot gap below this = restart (when 1074 silent)
+        "restart_gap_s": 60,          # nothing says restart or shutdown: back within this = a restart ...
+        "shutdown_gap_s": 3600,       # ... off for at least this = a shutdown; in between it is said to be either
         "long_restart_gap_s": 1800,   # 1074 says restart but gap longer -> flag
         "drive_window_s": 60,         # drive window before power-off / sleep and after boot / wake
         "software_window_s": 900,     # "what triggered it?" reads app / update / service events this long before
@@ -261,7 +325,14 @@ DEFAULTS = {
         "pt1_merge_s": 300,           # Power-Troubleshooter 1 merges into a nearby resume
         "unexplained_gap_s": 7200,    # quiet gap inside a session worth flagging
         "time_change_flag_s": 300,    # clock jump bigger than this is flagged
-        "review_threshold": 0.6,      # below this (or with a warning) a power cycle is read first by the AI; not shown
+        "review_threshold": 0.85,     # below this (or with a warning) a power cycle is read first by the AI; not shown
+        "stale_request_s": 600,       # a request (1074) with nothing of a shutdown after it while the PC runs on this
+                                      # long was cancelled or blocked: it did not end the session
+        "button_hold_s": 30,          # the power button is held this long at most until the PC is off (4-10 s on most):
+                                      # when Windows logs anything later than that, the press did not switch it off
+        "back_at_once_s": 60,         # started again this soon after the button was pressed: somebody switched it off
+        "uptime_tolerance_s": 180,    # how far a boot may lie from where Windows' uptime counter (6013) puts it
+        "compare_window_s": 300,      # Timeline > Compare counts the events this long before power-off and after boot
     },
 
     # localised words found in 1074 "shutdown type" (param5)
@@ -271,8 +342,9 @@ DEFAULTS = {
     "poweroff_words": ["power off", "poweroff", "shutdown", "shut down", "herunterfahren",
                        "ausschalten", "arrêt", "arret", "apagar", "apagado", "spegni", "uitschakelen",
                        "シャットダウン", "关机", "關機", "종료", "전원 끄기", "выключ", "завершение"],
-    # Kernel-Power 109's ShutdownActionType (5 restart, 6 power off) decides restart or shutdown - in every language -
-    # only once real logs have shown Windows writes it that way: until then it is shown, and 1074's words decide
+    # Kernel-Power 109's ShutdownActionType is read when the request (1074) does not say restart or shutdown. Microsoft
+    # does not document its values for 109; they follow Windows' own POWER_ACTION list (5 restart, 6 power off). LENS
+    # checks that against the stops of the same log that say it in words; True: taken as certain, without that check
     "trust_109_action": False,
     "expected_channels": {
         "System": "system",
@@ -311,8 +383,9 @@ LEARNED_GROUPS = {"app": "app", "update": "update", "service": "service", "drive
 def _add_learned(cfg: dict) -> None:
     """The event types the AI learned, unless an engineer rejected them, added where the rules have nothing for them:
       * always a meaning - the References tab, the ID pop-up and the name of the event in lists;
-      * rated a warning or worse by the AI: a drive event (from a provider the drive rules do not already read), counted
-        at most as a warning, or an app / update / service event, listed and counted but never a trigger on its own.
+      * those that count (lens/learning.py: the logs of several PCs back what the AI says, or an engineer does): a drive
+        event (from a provider the drive rules do not already read), counted at most as a warning, or an app / update /
+        service event, listed and counted but never a trigger on its own.
     Only the times Windows logged it as a warning or an error count (engine.py), and its weight in a verdict comes from
     the ML model, which learns it from engineers' answers."""
     try:
@@ -328,7 +401,7 @@ def _add_learned(cfg: dict) -> None:
     soft = {(str(p).lower(), int(e)) for p, e, *_ in cfg["software_events"]}
     cfg["learned"] = []
     for r in rows if isinstance(rows, list) else []:
-        if not isinstance(r, dict) or r.get("status") != "active":
+        if not isinstance(r, dict) or r.get("status") == "rejected":
             continue
         try:
             prov, eid = str(r["provider"]), int(r["eid"])
@@ -339,7 +412,9 @@ def _add_learned(cfg: dict) -> None:
         if (p, eid) not in titled:
             cfg.setdefault("references", []).append([r.get("log") or "s", prov, eid, title, str(r.get("meaning") or "")])
             cfg.setdefault("learned_refs", []).append([p, eid])
-        if r.get("severity") not in ("warning", "error", "critical"):
+        # explained by an earlier LENS, which counted them on the AI's word alone: only those an engineer put back
+        backed = r.get("backed") or r.get("reviewed")
+        if r.get("status") != "active" or not backed or r.get("severity") not in ("warning", "error", "critical"):
             continue
         if r.get("drive_related") or r.get("category") == "storage":
             if (p, str(eid)) not in storage and p not in wild and not any(h in p for h in hints) and r.get("log") != "p":
@@ -354,3 +429,9 @@ def _merge(base: dict, over: dict) -> None:
             _merge(base[k], v)
         else:
             base[k] = v
+
+
+def crash_code(code: int) -> str:
+    """"0x9F DRIVER_POWER_STATE_FAILURE", or the number alone when it has no name here."""
+    name = DEFAULTS["bugcheck_names"].get(f"0x{code:X}")
+    return f"0x{code:X}" + (f" {name}" if name else "")

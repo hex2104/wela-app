@@ -27,8 +27,7 @@ REFERENCE = [
      "The clock was changed: by time sync (usually small), by a person or a program (named in the data), or at boot "
      "from the hardware clock. Big jumps make the times around it misleading."],
     ["s", "Microsoft-Windows-Kernel-General", 5, "Registry file recovered",
-     "A registry file was found damaged and recovered; some settings may be lost. Often follows a hard shutdown or "
-     "disk trouble."],
+     "A registry file was found damaged and was recovered. Often follows a hard shutdown or disk trouble."],
     ["s", "Microsoft-Windows-Kernel-General", 6, "Registry file not saved",
      "The registry could not write a registry file to disk. Points at disk or file system trouble."],
     ["s", "Microsoft-Windows-Kernel-General", 15, "Registry file reorganized", _ROUTINE],
@@ -55,11 +54,13 @@ REFERENCE = [
     ["s", "Microsoft-Windows-Kernel-Boot", 238, "Firmware clock at boot", _ROUTINE],
     ["s", "Microsoft-Windows-Kernel-Power", 41, "Rebooted without a clean shutdown",
      "The PC started again without shutting down cleanly: it crashed, hung, lost power or was switched off with the "
-     "power button. BugcheckCode not 0: a blue screen; PowerButtonTimestamp not 0: the power button was held; "
-     "SleepInProgress not 0: it was going to sleep."],
+     "power button. BugcheckCode not 0: a blue screen; PowerButtonTimestamp: when the power button was last pressed; "
+     "SleepInProgress: 4 going to sleep, 5 to hibernate, 6 shutting down with Fast Startup. A 6 with a BootAppStatus is "
+     "usually no crash: the PC had been shut down, and the next start could not use the state it had saved."],
     ["s", "Microsoft-Windows-Kernel-Power", 42, "Going to sleep",
-     "The PC is entering sleep (TargetState 4) or hibernate (TargetState 5); Reason says what started it."],
-    ["s", "Microsoft-Windows-Kernel-Power", 107, "Resumed from sleep", "The PC woke up from sleep or hibernate."],
+     "The PC is entering sleep (TargetState 4), hibernate (5) or a Fast Startup shutdown (6); Reason says what started it."],
+    ["s", "Microsoft-Windows-Kernel-Power", 107, "Resumed from sleep",
+     "The PC woke up from sleep or hibernate, or started from Fast Startup (TargetState 6)."],
     ["s", "Microsoft-Windows-Kernel-Power", 109, "Shutdown started by Windows",
      "The kernel power manager started a shutdown or restart: part of every clean shutdown, whoever asked for it."],
     ["s", "Microsoft-Windows-Kernel-Power", 105, "Power source changed",
@@ -89,6 +90,8 @@ REFERENCE = [
     ["s", "Microsoft-Windows-Kernel-Power", 40, "Driver stopped a power change",
      "A driver (named in the data) stopped a sleep or shutdown transition."],
     ["s", "Microsoft-Windows-Kernel-Power", 521, "Battery count changed", _ROUTINE],
+    ["s", "Microsoft-Windows-Kernel-Power", 524, "Battery critically low",
+     "The battery reached its critical level: Windows hibernates or shuts down, or the PC loses power."],
     ["s", "Microsoft-Windows-Power-Troubleshooter", 1, "Woke from sleep (report)",
      "The PC returned from a low-power state: when it went to sleep, when it woke, and what woke it (power button, lid, "
      "a USB device, a timer...)."],
@@ -148,14 +151,14 @@ REFERENCE = [
      "Logged as each volume mounts. As Information: healthy, no action needed. As a warning or error: the volume needs "
      "repair (chkdsk)."],
     ["s", "Microsoft-Windows-Ntfs", 140, "Journal not saved",
-     "NTFS could not write its transaction log to the disk; data may be corrupted. Often follows the drive not "
+     "NTFS could not write its transaction log to the disk: check the volume for damage. Often follows the drive not "
      "responding or disappearing."],
     ["s", "Ntfs|Microsoft-Windows-Ntfs", 50, "Delayed write failed",
-     "Windows could not save all the data for a file; data may be lost. Points at disk or connection trouble."],
+     "Windows could not save all the data for a file: that data is lost. Points at disk or connection trouble."],
     ["s", "Ntfs", 130, "File system repaired", "NTFS repaired the file system on the volume."],
     ["s", "Ntfs", 131, "File system cannot be repaired", "NTFS could not fix the volume's file system: run chkdsk."],
     ["s", "Microsoft-Windows-Ntfs", 150, "Bad clusters moved",
-     "An I/O failed, so NTFS moved the data and marked those clusters bad. May mean a failing disk."],
+     "An I/O failed, so NTFS moved the data and marked those clusters bad."],
     ["s", "Microsoft-Windows-Ntfs", 162, "Data read back differs",
      "Data read from the drive did not match what was written: a data integrity problem."],
     ["s", "Microsoft-Windows-Ntfs", 7, "Torn write in the file table",
@@ -165,7 +168,7 @@ REFERENCE = [
     ["s", "volmgr", 49, "Page file too small for dumps",
      "Crash dumps are not set up: no page file on the boot volume, or it is too small."],
     ["s", "volmgr", 161, "Crash dump not written",
-     "A crash dump could not be written during a crash: the drive may not have been working at that moment."],
+     "Windows failed to write a crash dump. It only writes one when it crashes, so the PC had crashed, also when event 41 has no crash code."],
     ["s", "volmgr", 162, "Crash dump written", "A crash dump was saved."],
     ["s", "Microsoft-Windows-WHEA-Logger", 1, "Fatal hardware error",
      "A fatal hardware error; the record is in the event's data. The PC stops with a blue screen."],
@@ -328,7 +331,7 @@ REFERENCE = [
     ["p", "Microsoft-Windows-StorPort", "516-524", "Miniport event (error)", _MINIPORT.format("an error")],
     ["p", "Microsoft-Windows-StorPort", 534, "Miniport event (error)", _MINIPORT.format("an error")],
     ["p", "Microsoft-Windows-StorPort", "525-533", "Miniport event (warning)", _MINIPORT.format("a warning")],
-    ["p", "Microsoft-Windows-StorPort", 535, "Drive may have failed", "The storage driver reports the drive potentially failed."],
+    ["p", "Microsoft-Windows-StorPort", 535, "Drive reported as failing", "The storage driver reports the drive potentially failed."],
     ["p", "Microsoft-Windows-StorPort", 536, "Drive failed, being removed",
      "The storage driver reports the drive failed and should be removed."],
     ["p", "Microsoft-Windows-StorPort", "537-542", "Miniport health event (error)", _MINIPORT.format("a health error")],

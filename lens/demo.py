@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import re
+import struct
 from datetime import datetime, timedelta, timezone
 from xml.sax.saxutils import escape
 
@@ -28,11 +29,11 @@ EXPECTED_TRANSITIONS = [
     ("T7", "hard", "Crash"),
     ("T8", "hard", "long-press"),
     ("T9", "hard", "during sleep"),
-    ("T10", "hard", "Unexpected shutdown"),      # nothing logged: no stop events, no 41/6008
+    ("T10", "unknown", "not logged"),            # nothing logged: no stop events, no 41/6008
     ("T11", "unknown", "Log gap"),
     ("T12", "shutdown", "Full shutdown"),
-    ("T13", "restart", "Restart"),                # no 1074, inferred from gap
-    ("T14", "shutdown", "Full shutdown"),
+    ("T13", "restart", "Restart"),                # no 1074: read from the kernel's event 109, and said so
+    ("T14", "shutdown", "next start failed"),     # 41 and 6008 after a normal shutdown: the Fast Startup failed, not the PC
     ("T15", "hard", "Power loss"),                # while an update was installing
     ("T16", "restart", "Restart"),                # lsass.exe crashed, Windows restarted
 ]
@@ -42,7 +43,7 @@ EXPECTED_TRIGGERS = [
     ("T3", "update", "confirmed"),
     ("T7", "crash", "possible"),
     ("T8", "hang", "possible"),
-    ("T10", "none", "none"),
+    ("T10", "unknown", "unknown"),
     ("T11", "unknown", "unknown"),
     ("T13", "installer", "likely"),
     ("T15", "update_running", "possible"),
@@ -70,6 +71,7 @@ MESSAGES = {
     ("Microsoft-Windows-Kernel-General", 1): lambda d: (f"The system time has changed to {d['NewTime']} from {d['OldTime']}."
                                                         "\n\nChange Reason: An application or system component changed the time."),
     ("Microsoft-Windows-Kernel-Boot", 27): lambda d: f"The boot type was 0x{int(d['BootType']):x}.",
+    ("Microsoft-Windows-Kernel-Boot", 29): lambda d: f"Windows failed fast startup with error status 0x{int(d['FailureStatus']):X}.",
     ("EventLog", 6005): lambda d: "The Event log service was started.",
     ("EventLog", 6006): lambda d: "The Event log service was stopped.",
     ("EventLog", 6008): lambda d: f"The previous system shutdown at {d[0]} on {d[1]} was unexpected.",
@@ -130,23 +132,35 @@ def _ts(t: datetime) -> str:
     return t.strftime("%Y-%m-%dT%H:%M:%S.") + f"{t.microsecond:06d}0Z"
 
 
+def _filetime(t: datetime) -> int:
+    """41's PowerButtonTimestamp: a Windows FILETIME."""
+    return int((t.timestamp() + 11644473600) * 10_000_000)
+
+
+def _last_alive(utc: datetime, local: datetime) -> str:
+    """6008's binary data: when Windows was last known running, in local time and in UTC, as Windows SYSTEMTIMEs."""
+    return b"".join(struct.pack("<8H", d.year, d.month, d.isoweekday() % 7, d.day, d.hour, d.minute, d.second, 0)
+                    for d in (local, utc)).hex().upper()
+
+
 class Log:
     def __init__(self):
         self.ev = []                       # (time, seq, channel, provider, id, level, data, qualifiers)
         self.skips = []
         self.rid = {SYS: 5000, APP: 12000, STP: 300, PART: 40}
 
-    def add(self, t, prov, eid, level=4, data=None, chan=SYS, qualifiers=None):
-        self.ev.append((t, len(self.ev), chan, prov, eid, level, data, qualifiers))
+    def add(self, t, prov, eid, level=4, data=None, chan=SYS, qualifiers=None, binary=""):
+        self.ev.append((t, len(self.ev), chan, prov, eid, level, data, qualifiers, binary))
 
     @staticmethod
-    def _xml(t, rid, chan, prov, eid, level, data, qualifiers):
+    def _xml(t, rid, chan, prov, eid, level, data, qualifiers, binary):
         if isinstance(data, dict):
             body = "".join(f'<Data Name="{k}">{escape(str(v))}</Data>' for k, v in data.items())
         elif isinstance(data, list):
             body = "".join(f"<Data>{escape(str(v))}</Data>" for v in data)
         else:
             body = ""
+        body += f"<Binary>{binary}</Binary>" if binary else ""
         q = f' Qualifiers="{qualifiers}"' if qualifiers is not None else ""
         msg = MESSAGES.get((prov, eid))
         msg = f'<RenderingInfo Culture="en-US"><Message>{escape(msg(data))}</Message></RenderingInfo>' if msg else ""
@@ -167,10 +181,31 @@ class Log:
         self.add(t + timedelta(seconds=1), "Microsoft-Windows-Kernel-Boot", 27, data={"BootType": boot_type, "LoadOptions": ""})
         self.add(t + timedelta(seconds=14), "EventLog", 6009, data=["10.00.", "22631", "", "Multiprocessor Free", "0"], qualifiers=32768)
         self.add(t + timedelta(seconds=14), "EventLog", 6005, data=[], qualifiers=32768)
+        self.add(t + timedelta(seconds=15), "EventLog", 6013, data=["", "", "", "", "15", "60", "India Standard Time"], qualifiers=32768)
         # NTFS checks the system volume as it mounts: logged as Information, the drive's normal activity
         self.add(t + timedelta(seconds=5), "Microsoft-Windows-Ntfs", 98, data={"DriveName": "C:", "DeviceName": "\\Device\\HarddiskVolume3"})
         if inventory:
             self.inventory(t + timedelta(seconds=3))
+
+    def fast_stop(self, t_off):
+        """Shut down with Fast Startup on: Windows signs out and saves its core to the hibernation file (Kernel-Power 42 with
+        target state 6) instead of stopping, so 13 and 6006 are not logged."""
+        self.add(t_off - timedelta(seconds=18), "User32", 1074, qualifiers=32768, data={
+            "param1": "C:\\Windows\\System32\\RuntimeBroker.exe (DEMO-LAPTOP-01)", "param2": HOST, "param3": "Other (Unplanned)",
+            "param4": "0x0", "param5": "power off", "param6": "", "param7": "DEMO\\engineer"})
+        self.add(t_off - timedelta(seconds=16), "Microsoft-Windows-Winlogon", 7002, data={"TSId": "1", "UserSid": "S-1-5-21-DEMO"})
+        self.add(t_off - timedelta(seconds=6), "Microsoft-Windows-Kernel-Power", 42, data={"TargetState": "6", "EffectiveState": "5",
+                                                                                          "Reason": "5", "Flags": "0"})
+
+    def fast_startup(self, t_off, t_on):
+        """The same, and started again from there: no 12 and no 6005."""
+        self.fast_stop(t_off)
+        self.add(t_on, "Microsoft-Windows-Kernel-Power", 107, data={"TargetState": "6", "EffectiveState": "5"})
+        self.add(t_on + timedelta(seconds=1), "Microsoft-Windows-Kernel-Boot", 27, data={"BootType": 1, "LoadOptions": ""})
+        self.add(t_on + timedelta(seconds=12), "Microsoft-Windows-Power-Troubleshooter", 1, data={
+            "SleepTime": _ts(t_off), "WakeTime": _ts(t_on), "TargetState": "6", "EffectiveState": "5",
+            "WakeSourceType": "0", "WakeSourceText": ""})
+        self.inventory(t_on + timedelta(seconds=3))
 
     def inventory(self, t, disk=0, drive=SSD, bus=17, parent="PCI\\VEN_144D&DEV_DEMO&SUBSYS_DEMO&REV_00\\4&DEMO&0&00E8"):
         self.add(t, "Microsoft-Windows-Partition", 1006, chan=PART, data={
@@ -185,21 +220,25 @@ class Log:
                 "param1": process, "param2": HOST, "param3": reason, "param4": code,
                 "param5": kind, "param6": comment, "param7": user})
         self.add(t - timedelta(seconds=4), "Microsoft-Windows-Kernel-Power", 109, data={
-            "ShutdownActionType": "5", "ShutdownEventCode": "0", "ShutdownReason": "1"})
+            "ShutdownActionType": "5" if kind == "restart" else "6", "ShutdownEventCode": "0", "ShutdownReason": "1"})
         self.add(t - timedelta(seconds=2), "Microsoft-Windows-Kernel-General", 13, data={"StopTime": _ts(t)})
         if with_6006:
             self.add(t, "EventLog", 6006, data=[], qualifiers=32768)
 
-    def k41(self, t, bugcheck=0, power_button=0, sleep=0):
+    def k41(self, t, bugcheck=0, held=None, sleep=0, boot_app=0):
+        """held: when the power button was held down. sleep: the state Windows was going to (4 sleep, 6 Fast Startup).
+        boot_app: why the next start could not go on from the saved state."""
         self.add(t, "Microsoft-Windows-Kernel-Power", 41, level=1, data={
             "BugcheckCode": bugcheck, "BugcheckParameter1": "0x0", "BugcheckParameter2": "0x0",
             "BugcheckParameter3": "0x0", "BugcheckParameter4": "0x0", "SleepInProgress": sleep,
-            "PowerButtonTimestamp": power_button, "BootAppStatus": "0", "Checkpoint": "0",
-            "ConnectedStandbyInProgress": "false", "SystemSleepTransitionsToOn": "0"})
+            "PowerButtonTimestamp": _filetime(held) if held else 0, "BootAppStatus": boot_app, "Checkpoint": 16 if boot_app else 0,
+            "ConnectedStandbyInProgress": "false", "SystemSleepTransitionsToOn": "0",
+            "LongPowerButtonPressDetected": "true" if held else "false"})
 
     def e6008(self, t, prev):
-        self.add(t, "EventLog", 6008, level=2, qualifiers=32768,
-                 data=[prev.strftime("%H:%M:%S"), prev.strftime("%d-%m-%Y"), "", "", "1234", "", ""])
+        local = prev + timedelta(hours=5, minutes=30)      # the demo PC is in India
+        self.add(t, "EventLog", 6008, level=2, qualifiers=32768, binary=_last_alive(prev, local),
+                 data=[local.strftime("%H:%M:%S"), local.strftime("%d-%m-%Y"), "", "", "1234", "", ""])
 
     def sleep(self, t_sleep, t_wake, enter=True, resume=True, report=True, target=4, wake="Power Button"):
         if enter:
@@ -296,8 +335,7 @@ def build(folder: str) -> list:
                  process="C:\\Windows\\servicing\\TrustedInstaller.exe (DEMO-LAPTOP-01)", user="NT AUTHORITY\\SYSTEM")
     L.boot(_t(2, "17:01", 25))                                              # -> T3 restart
     L.filler(_t(2, "17:01"), _t(2, "20:00"))
-    L.clean_stop(_t(2, "20:00"))
-    L.boot(_t(3, "09:00"), boot_type=1)                                     # -> T4 Fast Startup
+    L.fast_startup(_t(2, "20:00"), _t(3, "09:00"))                          # -> T4 Fast Startup
     L.filler(_t(3, "09:00"), _t(3, "11:41"), every_min=15)
     L.drive_trouble(_t(3, "11:41", 30))
     L.add(_t(3, "11:42", 12), "Service Control Manager", 7036, qualifiers=16384, data={"param1": "Windows Update", "param2": "running"})
@@ -329,7 +367,7 @@ def build(folder: str) -> list:
     L.app(_t(4, "12:58", 30), "Application Hang", 1002, level=2, data=["explorer.exe", "10.0.22621.1", "demo", "0"])
     L.app(_t(4, "12:58", 35), "Application Hang", 1002, level=2, data=["demo-editor.exe", "1.0", "demo", "0"])
     L.boot(_t(4, "13:03"))                                                  # -> T8 long-press
-    L.k41(_t(4, "13:03", 20), power_button=133700000000000000)
+    L.k41(_t(4, "13:03", 20), held=_t(4, "12:59", 5))
     L.e6008(_t(4, "13:03", 16), _t(4, "12:59"))
     L.filler(_t(4, "13:03"), _t(4, "16:00"))
     # a USB drive (another vendor) is plugged in: its errors must not be pinned on the internal drive
@@ -341,10 +379,10 @@ def build(folder: str) -> list:
     L.filler(_t(4, "16:40"), _t(4, "22:00"))
     L.sleep(_t(4, "22:00"), None, resume=False, report=False)               # never resumed
     L.boot(_t(5, "09:00"))                                                  # -> T9 power lost in sleep
-    L.k41(_t(5, "09:00", 20), sleep=1)
+    L.k41(_t(5, "09:00", 20), sleep=4)
     L.e6008(_t(5, "09:00", 16), _t(4, "22:00"))
     L.filler(_t(5, "09:00"), _t(5, "12:00"))
-    L.boot(_t(5, "12:20"))                                                  # -> T10 silent end: unexpected shutdown
+    L.boot(_t(5, "12:20"))                                                  # -> T10 silent end: how it ended is not logged
     L.filler(_t(5, "12:20"), _t(5, "17:00"))
     L.skip(SYS, 37, at=_t(5, "17:24"))                                                         # records lost
     L.boot(_t(5, "17:25"))                                                  # -> T11 log gap
@@ -361,11 +399,14 @@ def build(folder: str) -> list:
     L.app(_t(6, "17:58"), "MsiInstaller", 11707, data=["Product: DEMO Tools -- Installation completed successfully.", "", ""])
     L.app(_t(6, "17:58", 1), "MsiInstaller", 1038, data=["DEMO Tools", "1.0", "1033", "DEMO Corp", "1", "1"])
     L.app(_t(6, "17:59"), "MsiInstaller", 1005, data=["DEMO Tools", "1.0", "1033", "DEMO Corp"])
-    L.clean_stop(_t(6, "18:00"), with_1074=False)
-    L.boot(_t(6, "18:01"))                                                  # -> T13 restart inferred
+    L.clean_stop(_t(6, "18:00"), kind="restart", with_1074=False)
+    L.boot(_t(6, "18:01"))                                                  # -> T13 restart, no request logged
     L.filler(_t(6, "18:01"), _t(6, "18:30"))
-    L.clean_stop(_t(6, "18:30"))
-    L.boot(_t(7, "09:00"))                                                  # -> T14 full shutdown
+    L.fast_stop(_t(6, "18:30"))
+    L.boot(_t(7, "09:00"))                                                  # -> T14 normal shutdown, its Fast Startup failed
+    L.add(_t(7, "09:00", 1), "Microsoft-Windows-Kernel-Boot", 29, level=2, data={"FailureStatus": 0xC00000D4, "FailureMsgId": 0})
+    L.k41(_t(7, "09:00", 20), sleep=6, boot_app=0xC00000D4)
+    L.e6008(_t(7, "09:00", 16), _t(6, "18:29"))
     L.filler(_t(7, "09:00"), _t(7, "10:06"))
     L.windows_update(_t(7, "10:06"), "start", "2026-09 Cumulative Update for Windows 11 (KB5099002) DEMO")
     L.boot(_t(7, "10:25"))                                                  # -> T15 power lost mid-update

@@ -10,34 +10,36 @@ The causes: drive, software (an app, update, installer, service or system proces
 (power lost or held down with no sign of the drive or software), unknown (the logs cannot tell).
 
 Engineers' answers go to cases/_ai/library.json: the model's training data (self-training) and the past cases the AI
-reviewer reads. Event types the AI learned go to cases/_ai/learned.json; catalog.py adds them to the rules.
+reviewer reads. The event types the AI identifies, and when they count, are lens/learning.py's.
 """
 from __future__ import annotations
 
-import json
 import os
 import threading
 from collections import Counter
 from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 
-from . import catalog, engine, ml, reference, store
+from . import catalog, engine, learning, ml, reference, store
+from .learning import now as _now, read_json as _read, write_json as _write
 
 CAUSES = ml.CAUSES
 LABELS = {"drive": "The drive", "software": "Software", "user": "A person", "power": "Power", "unknown": "Can't tell"}
 TYPE_WORDS = {"shutdown": "Normal shutdown", "restart": "Restart", "hard": "Hard shutdown", "unknown": "Undetermined"}
 GOLD_W = 10.0           # an engineer's answer counts ten times a rule verdict ...
 SILVER_CAP = 10.0       # ... and a pattern the rules saw a thousand times counts at most as one engineer's answer
-RETRAIN_AFTER = 5       # this many new confirmations and the model retrains itself
+RETRAIN_AFTER = 5       # this many new confirmations and the model retrains itself; an answer that corrects it: at once
+GROWN = 1.25            # ... and in the background when the saved cases hold this many times the power cycles it learned from
+TRUST = {"rules": 0.85, "reviewer": 0.7}   # assumed until engineers' answers show it: how often a voice names the right cause
+TRUST_W = 10            # ... an assumption worth this many answers
+ALIKE = 0.7             # power cycles this much alike share an engineer's answer, the more alike the more
+SURE = 0.9              # the rules are sure of a verdict from here on: a new model must not disagree with those more often
+FOLDS = 5
 NEW_TYPES_MAX = 40      # event IDs with no rule, shown per case (errors and warnings first)
 
 _lock = threading.RLock()
 _train = threading.Lock()
 _first = threading.Lock()
-
-
-def _now() -> str:
-    return datetime.now().astimezone().isoformat(timespec="microseconds")
 
 
 def _ai_dir() -> str:
@@ -48,26 +50,10 @@ def models_dir() -> str:
     return os.path.join(_ai_dir(), "models")
 
 
-def _read(path: str, default):
-    try:
-        with open(path, "r", encoding="utf-8") as fh:
-            return json.load(fh)
-    except (OSError, ValueError):
-        return default
-
-
-def _write(path: str, obj) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.{threading.get_ident()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(obj, fh, ensure_ascii=False)
-    os.replace(tmp, path)
-
-
 # ------------------------------------------------------------------ the three voices and the decision
 def rule_cause(it: dict) -> Optional[str]:
     """The rules' verdict as a cause, in the words the model and the reviewer use. None for a sleep. For a hard
-    shutdown the drive comes first (as in the Power cycles tab's "Likely cause"), then software."""
+    shutdown the drive comes first (as in the Power cycles tab), then software."""
     t, d, s = it.get("type"), it.get("drive") or {}, it.get("software") or {}
     if t == "sleep":
         return None
@@ -78,7 +64,7 @@ def rule_cause(it: dict) -> Optional[str]:
     if s.get("strength") in ("confirmed", "likely", "possible"):
         return "user" if s.get("trigger") == "user" else "software"
     if t == "hard":
-        return "unknown" if it.get("bugcheck") else "power"
+        return "unknown" if engine.crash_text(it) else "power"
     return "unknown"
 
 
@@ -177,9 +163,9 @@ def confirm(cid: str, result: dict, cycle: str, cause: str, note: str = "", by: 
     v = voices or {}
     entry = {"case": cid, "case_name": result.get("case_name") or cid, "cycle": cycle, "cycle_time": it.get("time"),
              "type": it.get("type"), "subtype": it.get("subtype"), "cause": cause, "decided": v.get("decided"),
-             "rules": rule_cause(it), "model": v.get("model"), "reviewer": v.get("reviewer"),
+             "rules": rule_cause(it), "sure": float(it.get("confidence") or 0), "model": v.get("model"), "reviewer": v.get("reviewer"),
              "note": str(note or "").strip()[:500], "by": str(by or "").strip()[:120], "when": _now(),
-             "features": ml.features(it), "fv": ml.FEATURES_V, "desc": describe(it)}
+             "features": ml.features(it), "fv": ml.FEATURES_V, "desc": describe(it), "demo": store._is_demo(result.get("input_paths"))}
     with _lock:
         lib = [e for e in library() if not (e.get("case") == cid and e.get("cycle") == cycle)] + [entry]
         _write(os.path.join(_ai_dir(), "library.json"), lib)
@@ -195,17 +181,10 @@ def unconfirm(cid: str, cycle: str) -> bool:
 
 
 def similar(f: Dict[str, float], n: int = 3, exclude: Tuple[str, str] = None) -> List[dict]:
-    """The confirmed power cycles most like this one (what the model reads of both, overlap over union)."""
-    keys = {k for k in f if k != "bias"}
-    out = []
-    for e in library():
-        if exclude and (e.get("case"), e.get("cycle")) == tuple(exclude):
-            continue
-        ek = {k for k in e.get("features") or {} if k != "bias"}
-        if keys and ek:
-            sim = len(keys & ek) / len(keys | ek)
-            if sim >= 0.35:
-                out.append((sim, e))
+    """The confirmed power cycles most like this one (what the model reads of both; the rare inputs tell the most)."""
+    lib = [e for e in library() if e.get("features") and not (exclude and (e.get("case"), e.get("cycle")) == tuple(exclude))]
+    tells = ml.rarity([e["features"] for e in lib] + [f])
+    out = [(a, e) for e in lib for a in [ml.alike(f, e["features"], tells)] if a >= 0.35]
     out.sort(key=lambda x: -x[0])
     return [{**{k: e.get(k) for k in ("case", "case_name", "cycle", "cause", "note", "by", "desc")}, "similarity": round(s, 2)}
             for s, e in out[:n]]
@@ -217,48 +196,12 @@ def public(e: dict) -> dict:
 
 
 # ------------------------------------------------------------------ event types the AI learned
-def learned() -> List[dict]:
-    rows = _read(catalog.learned_path(), [])
-    return rows if isinstance(rows, list) else []
-
-
-def learn(event: dict, checked: dict, model: str = "") -> dict:
-    """The event learner's answer for an event ID the rules do not have, kept and - unless an engineer rejects it -
-    added to the rules (catalog.py) on the next analysis."""
-    meaning = str(checked.get("meaning") or "").strip()
-    entry = {"log": event.get("log") or "s", "provider": str(event["provider"]), "eid": int(event["eid"]),
-             "title": str(checked.get("title") or "").strip()[:60] or " ".join(meaning.split()[:6]) or f"Event {event['eid']}",
-             "meaning": meaning[:600], "category": checked.get("category") or "other",
-             "severity": checked.get("severity") or "info", "drive_related": bool(checked.get("drive_related")),
-             "use": str(checked.get("use") or "")[:300], "confidence": checked.get("confidence"),
-             "status": "active", "time": _now(), "model": model}
-    with _lock:
-        rows = [r for r in learned() if not _same(r, entry["provider"], entry["eid"])] + [entry]
-        _write(catalog.learned_path(), rows)
-    return entry
-
-
-def _same(r: dict, provider: str, eid: int) -> bool:
-    return str(r.get("provider", "")).lower() == provider.lower() and int(r.get("eid", -1)) == int(eid)
-
-
-def set_learned(provider: str, eid: int, status: str, by: str = "") -> dict:
-    """An engineer rejects a learned event type (it leaves the rules) or puts it back."""
-    if status not in ("active", "rejected"):
-        raise ValueError("status: active or rejected")
-    with _lock:
-        rows = learned()
-        hit = next((r for r in rows if _same(r, provider, eid)), None)
-        if not hit:
-            raise ValueError(f"LENS has not learned {provider} {eid}")
-        hit.update(status=status, reviewed_by=str(by or "")[:120], reviewed=_now())
-        _write(catalog.learned_path(), rows)
-    return hit
+learned = learning.rows
 
 
 def new_event_types(cid: str) -> List[dict]:
-    """The event IDs in a case that LENS's own rules do not use, with what the AI learned of each: errors and warnings
-    first, then the most logged."""
+    """The event IDs in a case that LENS's own rules do not use, with what the AI said of each and where it stands: those
+    that count and those an engineer should look at first, then errors and warnings, then the most logged."""
     base = catalog.load_config(learned=False)
     known, titled = reference.uses(base), reference.titles(base)
     got = {(str(r.get("provider", "")).lower(), int(r.get("eid", -1))): r for r in learned()}
@@ -270,13 +213,27 @@ def new_event_types(cid: str) -> List[dict]:
         r = got.get(k)
         out.append({"log": s["k"], "provider": s["p"], "eid": s["e"], "n": s["n"], "er": s["er"], "wa": s["wa"],
                     "ft": s.get("ft"), "msg": (s.get("m") or "").split("\n")[0][:200], "known_title": titled.get(k, ""),
-                    "learned": {x: r.get(x) for x in ("title", "meaning", "category", "severity", "drive_related", "use",
-                                                      "confidence", "status", "time", "model")} if r else None})
-    out.sort(key=lambda x: (-(x["er"] + x["wa"] > 0), -(x["er"] + x["wa"]), -x["n"]))
+                    "learned": public_type(r) if r else None})
+
+    def first(x: dict) -> int:
+        r = x["learned"] or {}
+        return 0 if r.get("status") == "active" else 1 if r.get("ask") else 2
+    out.sort(key=lambda x: (first(x), -(x["er"] + x["wa"] > 0), -(x["er"] + x["wa"]), -x["n"]))
     return out[:NEW_TYPES_MAX]
 
 
+def public_type(r: dict) -> dict:
+    """A learned type as the page shows it. ask: the logs and the AI leave it to an engineer."""
+    return {**{x: r.get(x) for x in ("provider", "eid", "log", "title", "meaning", "category", "severity", "drive_related", "use", "confidence",
+                                     "status", "why", "backed", "agree", "asked", "seen", "since", "time", "model")},
+            "ask": str(r.get("why") or "").endswith("an engineer decides") and r.get("backed") != "engineer"}
+
+
 # ------------------------------------------------------------------ the model: examples, training, checking
+def _weight(confidence) -> float:
+    return round(0.3 + 0.7 * float(confidence or 0), 3)
+
+
 def case_examples(cid: str, result: dict = None) -> List[dict]:
     """The rules' verdicts on a case's power cycles as silver examples [{"cycle", "f", "cause", "w"}], kept in
     cases/<id>/features.json beside the result they were made from."""
@@ -293,8 +250,8 @@ def case_examples(cid: str, result: dict = None) -> List[dict]:
     if not result:
         return []
     result = engine.upgrade(result)
-    items = [{"cycle": it["id"], "f": ml.features(it), "cause": rule_cause(it),
-              "w": round(0.3 + 0.7 * float(it.get("confidence") or 0), 3)}
+    items = [{"cycle": it["id"], "f": ml.features(it), "cause": rule_cause(it), "sure": float(it.get("confidence") or 0),
+              "w": _weight(it.get("confidence"))}
              for it in result.get("items") or [] if it.get("type") != "sleep"]
     try:
         _write(p, {"v": ml.FEATURES_V, "size": size, "items": items})
@@ -303,64 +260,165 @@ def case_examples(cid: str, result: dict = None) -> List[dict]:
     return items
 
 
-def dataset():
-    """(silver: every rule verdict, silver merged: identical ones together with their weight capped, gold: engineers'
-    answers as (features, cause, weight, (case, cycle), when)). A gold answer replaces the rules' verdict on it."""
-    gold = [(e["features"], e["cause"], GOLD_W, (e.get("case"), e.get("cycle")), e.get("when") or "")
-            for e in library() if isinstance(e.get("features"), dict) and e.get("cause") in CAUSES]
-    taken = {g[3] for g in gold}
-    silver = []
-    for c in store.list_cases():
+def _real(cases: List[dict], gold: List[dict]) -> Tuple[List[dict], List[dict]]:
+    """The demo case is made up: it teaches only while there is nothing else to learn from."""
+    demo = {c["id"] for c in cases if c.get("demo")}
+    real = [c for c in cases if c["id"] not in demo]
+    mine = [e for e in gold if not e.get("demo") and e.get("case") not in demo]
+    return (real, mine) if real or mine else (cases, gold)
+
+
+def dataset() -> Tuple[List[dict], List[dict]]:
+    """(silver: every power cycle of the saved cases with what the rules and the AI reviewer said of it, gold: the engineers'
+    answers). A power cycle an engineer answered for is gold only."""
+    cases, gold = _real(store.list_cases(), [e for e in library() if isinstance(e.get("features"), dict) and e.get("cause") in CAUSES])
+    taken, silver = {(e.get("case"), e.get("cycle")) for e in gold}, []
+    for c in cases:
+        said = case_ai(c["id"])["reviews"]
         for x in case_examples(c["id"]):
             if x.get("cause") and (c["id"], x["cycle"]) not in taken:
-                silver.append((x["f"], x["cause"], float(x["w"])))
+                rv = said.get(x["cycle"])
+                silver.append({"f": x["f"], "w": float(x["w"]), "sure": float(x.get("sure") or 0), "rules": x["cause"],
+                               "reviewer": rv.get("cause") if reviewer_valid(rv) else None})
+    return silver, gold
+
+
+def trust(gold: List[dict]) -> Dict[str, Dict[str, Dict[str, float]]]:
+    """How far each voice can be trusted: voice -> the cause it names -> how often each cause really was it. From the
+    engineers' answers, starting from TRUST (Dawid and Skene's model of annotators, with the engineers as the truth)."""
+    out = {}
+    for voice, right in TRUST.items():
+        n = {t: {s: TRUST_W * (right if s == t else (1 - right) / (len(CAUSES) - 1)) for s in CAUSES} for t in CAUSES}
+        for e in gold:
+            if e.get(voice) in CAUSES:
+                n[e["cause"]][e[voice]] += 1
+        out[voice] = {s: {t: n[t][s] / sum(n[t].values()) for t in CAUSES} for s in CAUSES}
+    return out
+
+
+def examples(silver: List[dict], gold: List[dict]) -> List[tuple]:
+    """What the model is trained on, (features, how likely each cause is, weight). A power cycle nobody confirmed gets what
+    the rules and the AI reviewer said, each as far as it can be trusted; then the engineers' answers on power cycles much
+    like it pull on it, so one correction reaches every one of its kind at once instead of being outvoted by them."""
+    voices, tells = trust(gold), ml.rarity([x["f"] for x in silver] + [e["features"] for e in gold])
     merged: Dict[tuple, list] = {}
-    for f, y, w in silver:
-        key = (tuple(sorted(f.items())), y)
-        if key in merged:
-            merged[key][2] += w
-        else:
-            merged[key] = [f, y, w]
-    return silver, [(f, y, min(SILVER_CAP, w)) for f, y, w in merged.values()], gold
+    for x in silver:
+        row = merged.setdefault((tuple(sorted(x["f"].items())), x["rules"], x["reviewer"]), [x["f"], 0.0])
+        row[1] += x["w"]
+    out = []
+    for (_, rules, reviewer), (f, w) in merged.items():
+        q = {t: voices["rules"][rules][t] * (voices["reviewer"][reviewer][t] if reviewer else 1.0) for t in CAUSES}
+        z = sum(q.values())
+        q = {t: v / z for t, v in q.items()}
+        for e in gold:
+            a = ml.alike(f, e["features"], tells)
+            if a >= ALIKE:
+                q[e["cause"]] += a ** 4
+        z = sum(q.values())
+        out.append((f, {t: v / z for t, v in q.items()}, min(SILVER_CAP, w)))
+    return out + [(e["features"], e["cause"], GOLD_W) for e in gold]
 
 
-def _agree(model, silver) -> float:
-    return ml.right(model, silver) / len(silver) if silver else 0.0
+def _agree(model, silver: List[dict]) -> float:
+    return ml.right(model, [(x["f"], x["rules"], 1) for x in silver]) / len(silver) if silver else 0.0
+
+
+def _uncontested(silver: List[dict], gold: List[dict]) -> List[dict]:
+    """Without the power cycles much like one where an engineer corrected the rules: there the model is meant to differ."""
+    wrong = [e for e in gold if e.get("rules") and e["rules"] != e["cause"]]
+    if not wrong:
+        return silver
+    tells, seen = ml.rarity([x["f"] for x in silver] + [e["features"] for e in gold]), {}
+
+    def contested(f: dict) -> bool:
+        k = tuple(sorted(f))
+        if k not in seen:
+            seen[k] = any(ml.alike(f, e["features"], tells) >= ALIKE for e in wrong)
+        return seen[k]
+    return [x for x in silver if not contested(x["f"])]
+
+
+def _unanswered(gold: List[dict]) -> List[dict]:
+    """These power cycles as they were before an engineer answered: with what the rules and the AI reviewer said of them."""
+    return [{"f": e["features"], "w": _weight(e.get("sure", 1.0)), "sure": float(e.get("sure", 1.0)), "rules": e["rules"],
+             "reviewer": e["reviewer"] if e.get("reviewer") in CAUSES else None} for e in gold if e.get("rules") in CAUSES]
+
+
+def _gold(entries: List[dict]) -> List[tuple]:
+    return [(e["features"], e["cause"], GOLD_W) for e in entries]
 
 
 def retrain(reason: str = "") -> dict:
-    """Train a new model on everything, check it, then promote it or keep the one in use (roll back).
-    The check: on the power cycles engineers confirmed since the model in use was made - a candidate trained without
-    them must get at least as many right as the model in use (neither saw them). With none new, it must agree with the
-    rules about as well."""
+    """Train a new model on everything, check it, then promote it or keep the one in use. It has to pass every check:
+      * the power cycles engineers answered for since the model in use was made: trained without those answers, at least as
+        many right as the one in use (neither saw them; both saw what the rules said of these power cycles);
+      * their older answers: none fewer right than before;
+      * the verdicts the rules are sure of, where no engineer has corrected them on one like it: about as much agreement."""
     with _train:
-        silver, merged, gold = dataset()
+        silver, gold = dataset()
         if not silver and not gold:
             raise ValueError("Nothing to learn from yet: analyse a case first")
         folder = models_dir()
         ix, cur = ml.versions(folder), ml.current(folder)
         cur_entry = next((e for e in ix["versions"] if e["v"] == ix.get("current")), None) if cur else None
-        fresh = [g for g in gold if g[4] > (cur_entry or {}).get("time", "")] if cur else []
-        gold_ex = [(f, y, w) for f, y, w, _, _ in gold]
-        model = ml.train(merged + gold_ex)
+        model = ml.train(examples(silver, gold))
         check, promote = None, True
-        if cur and fresh:
-            keys = {g[3] for g in fresh}
-            fresh_ex = [(f, y, w) for f, y, w, _, _ in fresh]
-            cand = ml.train(merged + [(f, y, w) for f, y, w, k, _ in gold if k not in keys])
-            new, old = ml.right(cand, fresh_ex), ml.right(cur, fresh_ex)
-            promote = new >= old
-            check = {"on": f"the {len(fresh)} power cycle{'s' if len(fresh) > 1 else ''} engineers confirmed since v{cur_entry['v']}",
-                     "n": len(fresh), "new": new, "old": old, "old_v": cur_entry["v"]}
-        elif cur:
-            new, old = _agree(model, silver), _agree(cur, silver)
-            promote = new >= old - 0.02
-            check = {"on": "the rules' verdicts (nothing newly confirmed)", "n": len(silver), "new": round(new, 3),
-                     "old": round(old, 3), "old_v": cur_entry["v"], "share": True}
+        if cur:
+            fresh = [e for e in gold if (e.get("when") or "") > cur_entry.get("time", "")]
+            older = [e for e in gold if e not in fresh]
+            sure = _uncontested([x for x in silver if x["sure"] >= SURE], gold)
+            new_a, old_a = _agree(model, sure), _agree(cur, sure)
+            new_o, old_o = ml.right(model, _gold(older)), ml.right(cur, _gold(older))
+            promote = new_a >= old_a - 0.02 and new_o >= old_o
+            if fresh:
+                cand = ml.train(examples(silver + _unanswered(fresh), older))
+                new, old = ml.right(cand, _gold(fresh)), ml.right(cur, _gold(fresh))
+                check = {"on": f"the {len(fresh)} power cycle{'s' if len(fresh) > 1 else ''} engineers confirmed since v{cur_entry['v']}",
+                         "n": len(fresh), "new": new, "old": old, "old_v": cur_entry["v"]}
+                if promote and new < old:
+                    promote = False
+                elif not promote:
+                    check["lost"] = "older answers of engineers" if new_o < old_o else "verdicts the rules are sure of"
+            else:
+                check = {"on": "the verdicts the rules are sure of (nothing newly confirmed)", "n": len(sure), "new": round(new_a, 3),
+                         "old": round(old_a, 3), "old_v": cur_entry["v"], "share": True}
         meta = {"silver": len(silver), "gold": len(gold), "features": len(model.w), "agree_rules": round(_agree(model, silver), 3),
-                "gold_right": ml.right(model, gold_ex), "check": check, "reason": reason}
+                "gold_right": ml.right(model, _gold(gold)), "check": check, "reason": reason, "unseen": unseen(silver, gold)}
         entry = ml.save(folder, model, meta, promote)
         return {"promoted": promote, "entry": entry}
+
+
+def unseen(silver: List[dict], gold: List[dict]) -> Optional[dict]:
+    """How good the model really is: every case an engineer answered for is judged by a model that never saw that case's
+    answers. {"n", "model": right, "rules": right}; None with answers from fewer than two cases."""
+    cases = sorted({str(e.get("case")) for e in gold})
+    if len(cases) < 2:
+        return None
+    right = 0
+    for k in range(min(FOLDS, len(cases))):
+        out = set(cases[k::FOLDS])
+        held = [e for e in gold if str(e.get("case")) in out]
+        right += ml.right(ml.train(examples(silver, [e for e in gold if str(e.get("case")) not in out])), _gold(held))
+    return {"n": len(gold), "model": right, "rules": sum(1 for e in gold if e.get("rules") == e["cause"])}
+
+
+def corrects(cid: str, cycle: str) -> bool:
+    """Whether the engineer's answer differs from what the model in use says of that power cycle."""
+    e, m = confirmed_for(cid).get(cycle), ml.current(models_dir())
+    return bool(e and m and m.top(e["features"])[0] != e["cause"])
+
+
+def retrain_if_due() -> Optional[dict]:
+    """In the background after an analysis: the saved cases have grown well past what the model learned from, or enough
+    answers wait for it."""
+    ix = ml.versions(models_dir())
+    if not ix["versions"]:
+        return None                        # the first one is trained when it is first needed
+    last = ix["versions"][-1]
+    silver, gold = dataset()
+    if pending() >= RETRAIN_AFTER or len(silver) + len(gold) >= GROWN * max(1, last.get("silver", 0) + last.get("gold", 0)):
+        return retrain("the saved cases have grown")
+    return None
 
 
 def ensure_model() -> Optional[ml.Model]:
@@ -432,12 +490,13 @@ def case_view(cid: str, result: dict) -> dict:
         analysed = os.path.getmtime(os.path.join(store._dir(cid), "result.json"))
     except OSError:
         analysed = 0
-    # learned since the case was analysed, and rated a warning or worse: those change its rules (catalog.py)
-    newer = sum(1 for r in learned() if r.get("status") == "active" and r.get("severity") in ("warning", "error", "critical")
-                and _ts(r.get("time")) > analysed)
+    # types of this case that began to count, or stopped, after it was analysed: its verdicts do not know it yet
+    here = {learning.key_of(s["p"], s["e"]) for s in store.event_ids(cid) if s["er"] + s["wa"]}
+    newer = sum(1 for r in learned() if learning.key_of(r["provider"], r["eid"]) in here and _ts(r.get("since")) > analysed
+                and (r.get("status") == "active" or r.get("status") == "rejected"))
     return {"items": rows, "counts": {k: counts.get(k, 0) for k in ("agree", "partial", "review", "confirmed")},
             "reviewed": sum(1 for r in rows if r["reviewer"]), "summary": case_ai(cid).get("summary"),
-            "new_events": new_event_types(cid), "learned_since": newer, "model": model_card()}
+            "new_events": new_event_types(cid), "learned_since": newer, "learning": learning.state(), "model": model_card()}
 
 
 def _ts(iso) -> float:

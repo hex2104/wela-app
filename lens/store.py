@@ -16,12 +16,13 @@ import os
 import re
 import shutil
 import threading
+import time
 import zlib
 from array import array
 from bisect import bisect_left, bisect_right
 from collections import Counter, OrderedDict
 from datetime import date, datetime
-from typing import Iterable, List, Optional
+from typing import Dict, Iterable, List, Optional
 
 from . import catalog, reference
 from .engine import _fields, channel_kind
@@ -49,8 +50,9 @@ def save(case_id: str, result: dict, events: List[Event], tick=None) -> None:
     d = _dir(case_id)
     os.makedirs(d, exist_ok=True)
     p = os.path.join(d, "result.json")
-    with open(p, "w", encoding="utf-8") as fh:
+    with open(p + ".tmp", "w", encoding="utf-8") as fh:
         json.dump(result, fh, ensure_ascii=False)
+    _replace(p + ".tmp", p)      # whole or not at all, should LENS be closed while it writes
     _write_summary(d, os.path.getsize(p), _summary_of(case_id, result))
     with no_gc():
         case = _write(d, (e.to_dict() for e in events),   # one event at a time: never a second copy of them all
@@ -175,9 +177,9 @@ def _ms(t: str, days: dict) -> int:
     return (((d * 24 + int(t[11:13])) * 60 + int(t[14:16])) * 60 + int(t[17:19])) * 1000 + int(t[20:23])
 
 
-def _write(d: str, rows: Iterable[dict], tick=None) -> _Case:
+def _write(d: str, rows: Iterable[dict], tick=None, tmp: str = ".tmp") -> _Case:
     """Write events (dicts, in time order) as compressed blocks, with the timeline index and the event IDs in the case,
-    to .tmp files that _commit puts in place. tick(events written) every 16 blocks, when given."""
+    to files ending in tmp that _commit puts in place. tick(events written) every 16 blocks, when given."""
     ev, ix, meta = _paths(d)
     off, parts, lines, days, kinds = [0], [], [], {}, {}
     ms, steps, letters, ids = array("q"), [], [], {}
@@ -192,7 +194,7 @@ def _write(d: str, rows: Iterable[dict], tick=None) -> _Case:
         if tick and len(parts) % 16 == 0:
             tick(len(ms))
 
-    with open(ev + ".tmp", "wb") as fh:
+    with open(ev + tmp, "wb") as fh:
         for r in rows:
             lines.append(_ENC(r))
             t = _ms(r["time"], days)
@@ -209,22 +211,87 @@ def _write(d: str, rows: Iterable[dict], tick=None) -> _Case:
         if lines:
             flush()
     summary = [_summary(s) for s in ids.values()]
-    with open(ix + ".tmp", "w", encoding="utf-8") as fh:
+    with open(ix + tmp, "w", encoding="utf-8") as fh:
         json.dump({"t0": ms[0] if ms else 0, "d": steps, "k": "".join(letters)}, fh, separators=(",", ":"))
-    with open(meta + ".tmp", "w", encoding="utf-8") as fh:
+    with open(meta + tmp, "w", encoding="utf-8") as fh:
         json.dump({"v": FORMAT, "size": off[-1], "block": BLOCK, "off": off, "ids": summary}, fh,
                   ensure_ascii=False, separators=(",", ":"))
     return _Case(b"".join(parts), off, ms, summary)
 
 
-def _commit(d: str) -> None:
+def _commit(d: str, tmp: str = ".tmp") -> None:
     """Put the files _write made in place - the index last, so a half-done write is redone on the next open."""
-    for p in _paths(d):
-        os.replace(p + ".tmp", p)
+    with _lock:      # no request reads them meanwhile
+        for p in _paths(d):
+            _replace(p + tmp, p)
+
+
+def _replace(src: str, dst: str) -> None:
+    """os.replace, tried again for a moment: on Windows a virus scanner or a search indexer can hold a new file open."""
+    for wait in (0.05, 0.1, 0.2, 0.4, 0.8, 1.6, None):
+        try:
+            return os.replace(src, dst)
+        except PermissionError:
+            if wait is None:
+                raise
+            time.sleep(wait)
+
+
+# ------------------------------------------------------------------ Windows' words, added later (lens/messages.py)
+def _logged(e: dict) -> str:
+    """When an event was logged, by the clock as it then was (lens/prepare.py puts a wrong one right)."""
+    return (e.get("data") or {}).get("TimeAsLogged") or e["time"]
+
+
+def messages(case_id: str) -> dict:
+    """The words a case already has: {(record ID, provider, event ID, time): message}."""
+    with _lock:
+        case = _case(case_id)
+    return {(e.get("rid"), e["provider"], e["eid"], _logged(e)): e["msg"] for e in _lines(case) if e.get("msg")}
+
+
+def _lines(case: _Case) -> Iterable[dict]:
+    """Every event of a case, one block at a time, past the blocks kept for the page."""
+    for b in range(len(case.off) - 1):
+        for line in zlib.decompress(case.blob[case.off[b]:case.off[b + 1]], 31).split(b"\n"):
+            if line:
+                yield json.loads(line)
+
+
+def add_messages(case_id: str, words: dict, tick=None) -> int:
+    """Write Windows' words (keyed as in messages) into a case's events. The page goes on reading the case meanwhile; the new
+    files take the place of the old ones at the end, unless the case was analysed again or deleted. tick(events written) may
+    raise to stop. -> how many it added"""
+    d = _dir(case_id)
+    ev, added = _paths(d)[0], 0
+    with _lock:
+        case, was = _case(case_id), os.stat(ev)
+
+    def rows():
+        nonlocal added
+        for e in _lines(case):
+            if not e.get("msg"):
+                said = words.get((e.get("rid"), e["provider"], e["eid"], _logged(e)))
+                if said:
+                    e["msg"] = said
+                    added += 1
+            yield e
+
+    with no_gc():
+        new = _write(d, rows(), tick, ".words")
+    with _lock:
+        now = os.stat(ev) if os.path.isfile(ev) else None
+        if now is None or (now.st_mtime_ns, now.st_size) != (was.st_mtime_ns, was.st_size):
+            return 0
+        _commit(d, ".words")
+        if case_id in _cache:
+            _cache[case_id] = new
+    return added
 
 
 # ------------------------------------------------------------------ event IDs in the case
 _RANK = {1: 0, 2: 0, 3: 1}   # error, warning; anything else (information, verbose, always) after them
+_LEVEL_STATE = {1: "error", 2: "error", 3: "warning"}
 
 
 def _count(ids: dict, k: str, r: dict) -> None:
@@ -279,12 +346,13 @@ def event_index(case_id: str) -> dict:
 def index_bytes(case_id: str) -> bytes:
     """The timeline index as stored - JSON already."""
     d = _dir(case_id)
-    _case(case_id)   # an earlier version's case gets its index here
-    try:
-        with open(_paths(d)[1], "rb") as fh:
-            return fh.read()
-    except OSError:
-        return b'{"t0":0,"d":[],"k":""}'
+    with _lock:
+        _case(case_id)   # an earlier version's case gets its index here
+        try:
+            with open(_paths(d)[1], "rb") as fh:
+                return fh.read()
+        except OSError:
+            return b'{"t0":0,"d":[],"k":""}'
 
 
 def event_rows(case_id: str, i0: int, i1: int) -> List[dict]:
@@ -330,6 +398,42 @@ def find_events(case_id: str, start: str = None, end: str = None, tag: str = Non
         return out[max(0, len(out) - limit):] if limit else out
 
 
+def rows_between(case_id: str, t0: float, t1: float) -> List[dict]:
+    """The events from t0 to t1 (seconds since 1970), short, each with its time in seconds, what kind of event it is
+    ("power", "drive", "app" or "") and whether it is on the highlighted vendor's drive: for comparing two power cycles."""
+    with _lock:
+        c = _case(case_id)
+        i0, i1 = bisect_left(c.ms, round(t0 * 1000)), bisect_right(c.ms, round(t1 * 1000))
+        out = []
+        for i, e in enumerate(c.slice(i0, i1), i0):
+            st, sw, r = e.get("storage"), e.get("software"), _row(e)
+            r["state"] = r["state"] or _LEVEL_STATE.get(r["level"], "")
+            r.update(ts=c.ms[i] / 1000, kind="drive" if st else "power" if e.get("signal") else "app" if sw else "",
+                     hl=((st or {}).get("device") or {}).get("hl") or "")
+            out.append(r)
+        return out
+
+
+def types_between(case_id: str, t0: float, t1: float) -> Counter:
+    """How many of each event there are from t0 to t1, by provider, ID and whose drive (as compare.py tells them apart)."""
+    with _lock:
+        c = _case(case_id)
+        out = Counter()
+        for e in c.slice(bisect_left(c.ms, round(t0 * 1000)), bisect_right(c.ms, round(t1 * 1000))):
+            hl = ((e.get("storage") or {}).get("device") or {}).get("hl") or ""
+            out[(e["provider"], e["eid"], "ours" if hl in ("yes", "probably") else "other" if hl == "no" else "")] += 1
+        return out
+
+
+def warned_between(case_id: str, t0: float, t1: float) -> Dict[str, float]:
+    """The event types logged as a warning or an error from t0 to t1: "provider|ID" -> the last time (seconds)."""
+    with _lock:
+        c = _case(case_id)
+        i0, i1 = bisect_left(c.ms, round(t0 * 1000)), bisect_right(c.ms, round(t1 * 1000))
+        return {f"{e['provider'].lower()}|{e['eid']}": c.ms[i] / 1000 for i, e in enumerate(c.slice(i0, i1), i0)
+                if _RANK.get(e.get("level"), 2) < 2}
+
+
 def _row(e: dict) -> dict:
     if not _labels:   # "Unclean shutdown reported (Kernel-Power 41)": the row shows the ID and provider already
         cfg = catalog.load_config()
@@ -362,6 +466,22 @@ def _is_demo(paths) -> bool:
     """Made by "Try demo data": every input is one of the demo logs LENS writes under cases/_demo_logs."""
     demo = os.path.normcase(os.path.abspath(os.path.join(ROOT, "_demo_logs")))
     return bool(paths) and all(os.path.normcase(os.path.dirname(os.path.abspath(str(p)))) == demo for p in paths)
+
+
+def note(case_id: str, name: str, obj=None):
+    """A small JSON file kept with a case: read (obj None; {} when there is none), or written whole."""
+    p = os.path.join(_dir(case_id), name)
+    if obj is None:
+        try:
+            with open(p, "r", encoding="utf-8") as fh:
+                return json.load(fh)
+        except (OSError, ValueError):
+            return {}
+    tmp = f"{p}.{threading.get_ident()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(obj, fh, ensure_ascii=False)
+    _replace(tmp, p)
+    return obj
 
 
 def _write_summary(d: str, size: int, s: dict) -> None:

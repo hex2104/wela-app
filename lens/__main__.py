@@ -17,6 +17,7 @@ import argparse
 import sys
 
 from . import catalog, demo, engine, parser, pdf, report
+from .confidence import percent
 
 
 def main(argv=None):
@@ -71,7 +72,7 @@ def main(argv=None):
         status = s_["error"] or f"{s_['events']} events via {s_['reader']}"
         print(f"  {s_['file']}: {status}")
     if skipped:
-        print(f"  {len(skipped)} other log(s) in the folder skipped - only System, Application and Storport are read")
+        print(f"  {len(skipped)} other log(s) in the folder skipped - only System, Application, Storport and Partition are read")
     if not events:
         sys.exit("No events read.")
     r = engine.analyze(events, catalog.load_config(), sources)
@@ -80,20 +81,22 @@ def main(argv=None):
     print(f"  shutdown {c['shutdown']}  restart {c['restart']}  hard {c['hard']}  undetermined {c['unknown']}  "
           f"sleep {c['sleep']}  hibernate {c['hibernate']}  modern-standby {c['modern_standby']}")
     hv = r["highlight_vendor"]
-    print(f"  drive caused it: likely {c['drive_likely']}  possibly {c['drive_possible']}  "
-          f"no drive evidence {c['drive_no_evidence']}  can't tell {c['drive_unknown']}  "
+    print(f"  before hard shutdowns: drive errors {c['drive_likely']}  drive warnings or hardware errors {c['drive_possible']}  "
+          f"no drive problem {c['drive_no_evidence']}  not in the log {c['drive_unknown']}  "
           f"drive errors after boot/wake {c['drive_effect']}")
-    print(f"  {hv} drive: suspected in {c['hl_suspect']}, problems around {c['hl_cycles']} power cycle(s), "
+    print(f"  {hv} drive: problems before {c['hl_suspect']} hard shutdown(s), around {c['hl_cycles']} power cycle(s), "
           f"{c['hl_events']} warning/error event(s)   triggered by software: {c['software']}\n")
     for it in r["items"]:
         mark = "!" if it["needs_review"] else " "
         d, sw = it["drive"], it["software"]
-        cause = f"  caused it? {d['cause_label']}" if it["type"] != "sleep" else ""
-        sam = {"yes": f" [{hv}]", "probably": f" [{hv}?]"}.get(d["highlight"], "")
+        cause = f"  before it: {d['cause_label']}" if it["type"] != "sleep" else ""
+        sam = {"yes": f" [{hv}]", "probably": f" [{hv}]"}.get(d["highlight"], "")
         strength = f" ({sw['strength_label']})" if sw["strength"] in ("confirmed", "likely", "possible") else ""
         trig = f"  trigger: {sw['label']}{strength}" if it["type"] != "sleep" else ""
         print(f" {mark} {it['id']:>4}  {it['time'][:19]}  {it['type']:<9} {it['subtype'][:44]:<44} "
-              f"{int(it['confidence'] * 100):>3}%  drive:{d['state']:<8}{cause}{sam}{trig}")
+              f"{percent(it):>4}  drive:{d['state']:<8}{cause}{sam}{trig}")
+        for w in it["confidence_why"]:
+            print(f"          {'' if it['type'] == 'unknown' else '-' + str(w['points']) + ' '}{w['text']}")
     if args.out:
         fmt = args.out.rsplit(".", 1)[-1].lower()
         fn = {"html": report.to_html, "xlsx": report.to_xlsx, "csv": report.to_csv}.get(fmt)

@@ -52,7 +52,7 @@ function matcher(q) {
   if (/^\d+(?:[\s,;]+\d+)*$/.test(q)) { const ids = new Set(q.split(/[\s,;]+/).map(Number)); return (eids) => eids.some((x) => ids.has(+x)); }
   return (eids, text) => text.toLowerCase().includes(q);
 }
-const searchBox = (id, cls = "") => `<input type="search" id="${id}" class="${cls}" placeholder="Event ID or text" autocomplete="off">`;
+const searchBox = (id, cls = "") => `<input type="search" id="${id}" class="${cls}" placeholder="Event ID or text" aria-label="Search: event ID or text" autocomplete="off">`;
 /* inputs that keep their value in S.v across re-renders and redraw on change */
 function bind(ids, draw) {
   ids.forEach((id) => {
@@ -101,8 +101,9 @@ const chip = (type, text) => `<span class="chip ${esc(type).replace(/\s/g, "")}"
 const stateChip = (s) => `<span class="chip ${esc(s || "nodata").replace(/\s/g, "")}">${esc(s || "no data")}</span>`;
 function confBar(c) {
   const col = c >= 0.8 ? "var(--ok)" : c >= 0.6 ? "var(--accent)" : c >= 0.35 ? "var(--warn)" : "var(--bad)";
-  return `<div class="conf"><div class="bar"><b style="width:${Math.round(c * 100)}%;background:${col}"></b></div><span>${Math.round(c * 100)}%</span></div>`;
+  return `<div class="conf"><div class="bar"><b style="width:${Math.round(c * 100)}%;background:${col}"></b></div><span>${confPct(c)}</span></div>`;
 }
+const confPct = (c) => (c ? `${Math.round(c * 100)}%` : "—");   // no verdict, no score
 const confColor = (c) => (c >= 0.8 ? "var(--ok)" : c >= 0.6 ? "var(--accent)" : c >= 0.35 ? "var(--warn)" : "var(--bad)");
 const CAUSE_CLS = { likely: "error", possible: "warning", no_evidence: "noevidence", unknown: "nodata", "n/a": "nodata" };
 const EFFECT_CLS = { missing: "error", errors: "error", warnings: "warning", none: "healthy", unknown: "nodata" };
@@ -119,15 +120,14 @@ const hlChip = (d) => (d?.highlight && HL_CLS[d.highlight] ? `<span class="chip 
 function devBadge(e) {
   const tip = esc(`${e.dev || "Drive not identified"} · ${e.dev_basis || ""}`);
   if (e.hl === "yes") return `<span class="chip sam" title="${tip}">${esc(HV())}</span>`;
-  if (e.hl === "probably") return `<span class="chip samp" title="${tip}">${esc(HV())}?</span>`;
+  if (e.hl === "probably") return `<span class="chip samp" title="${tip}">${esc(HV())}</span>`;
   if (e.hl === "no") return `<span class="chip other" title="${tip}">${esc(e.vendor || "other drive")}</span>`;
   return "";
 }
 const devLine = (e) => (e.dev_basis && e.state !== "info" ? `<div class="wd">${esc(e.dev ? `Drive: ${e.dev} · ${e.dev_basis}` : `Drive ${e.dev_basis}`)}</div>` : "");
 /* what triggered it (software) */
 const SW_CLS = { confirmed: "sw", likely: "sw", possible: "swp" };
-const swConf = (s) => (s?.confidence != null ? ` · ${Math.round(s.confidence * 100)}%` : "");
-const swChip = (s) => (s?.trigger ? `<span class="chip ${SW_CLS[s.strength] || "nodata"}" title="${esc(s.strength_label + swConf(s))}">${esc(s.label)}</span>` : "");
+const swChip = (s) => (s?.trigger ? `<span class="chip ${SW_CLS[s.strength] || "nodata"}" title="${esc(s.strength_label)}">${esc(s.label)}</span>` : "");
 const isSoftware = (it) => ["confirmed", "likely", "possible"].includes(it.software?.strength) && it.software?.trigger !== "user";
 const swLabel = (k) => S.c?.trigger_labels?.[k] || k;
 /* whose account the shutdown request ran under: "DEMO\engineer · user account", "NT AUTHORITY\SYSTEM · Windows itself" */
@@ -137,13 +137,15 @@ function fmtOff(s) {
   const a = Math.abs(s);
   return (s < 0 ? "−" : "+") + (a >= 60 ? fmtDur(a) : `${a < 10 && a % 1 ? a.toFixed(1) : Math.round(a)}s`);
 }
+/* when it went off (or to sleep) and when it came back; a case from before Dec 2026 has the last sign of life instead */
+const offOn = (x) => (x.type === "sleep" ? [x.start_ts, x.end_ts] : [x.off_ts ?? x.last_alive_ts, x.boot_ts]);
 /* the power cycles around a moment: time since the boot / wake of the one before, to the power-off / sleep of the next */
 const bisect = (arr, before) => { let lo = 0, hi = arr.length; while (lo < hi) { const m = (lo + hi) >> 1; if (before(arr[m])) lo = m + 1; else hi = m; } return lo; };
 const cycLink = (x, label = `${x.id} ${TYPES[x.type].short}`) => `<a class="cyc" data-id="${esc(x.id)}" title="${esc(x.subtype)}">${esc(label)}</a>`;
 function cycleMarks() {
   if (S.cm?.c !== S.c) {
     const m = S.c.items.map((x) => {
-      const [off, on] = x.type === "sleep" ? [x.start_ts, x.end_ts] : [x.last_alive_ts, x.boot_ts];
+      const [off, on] = offOn(x);
       return { x, off: off ?? on, on };
     });
     S.cm = { c: S.c, ons: m.filter((o) => o.on != null).sort((a, b) => a.on - b.on), offs: m.filter((o) => o.off != null).sort((a, b) => a.off - b.off) };
@@ -199,7 +201,7 @@ async function loadCases() {
     <div class="case-item ${S.c && S.c.id === c.id ? "active" : ""}" data-id="${esc(c.id)}">
       <div class="t">${esc(c.name)}</div>
       <div class="m"><span>${esc(fmt(c.generated, false))}</span>
-        <span class="dotc" title="Hard shutdowns"><i style="background:var(--bad)"></i>${c.counts?.hard ?? 0}</span></div>
+        <span class="dotc" title="Hard shutdowns"><i style="background:var(--${c.counts?.hard ? "bad" : "ok"})"></i>${c.counts?.hard ?? 0}</span></div>
     </div>`).join("");
   $$(".case-item", el).forEach((n) => n.addEventListener("click", () => openCase(n.dataset.id)));
 }
@@ -213,36 +215,30 @@ function renderHome() {
     <div class="card hero">
       ${Auth.user() ? `<div class="hello">Welcome, ${esc(firstName(Auth.user()))}</div>` : ""}
       <h1>Analyze Windows event logs</h1>
-      <p>Point LENS at a claim's log folder or <b>.evtx</b> files: it rebuilds every power cycle and shows what the drive
-         and the apps were doing around each one.
-         <span class="hint" title="From a folder LENS reads only System, Application and Storport (Operational, Health); a file you add by itself is always read.">Which logs?</span></p>
+      <p>Give LENS a claim's log folder or <b>.evtx</b> files. It rebuilds every power cycle and shows what the drive and the
+         apps were doing around each one.
+         <span class="hint" title="From a folder LENS reads System, Application, Storport (Operational, Health) and Partition (Diagnostic), which names the drives; a file you add by itself is always read.">Which logs?</span></p>
       <div class="dropzone">
-        <textarea id="paths" spellcheck="false" autocomplete="off" placeholder="One file or folder per line, e.g.&#10;D:\\Claims\\DELL-12345\\Logs&#10;D:\\Claims\\DELL-12345\\System.evtx"></textarea>
+        <textarea id="paths" spellcheck="false" autocomplete="off" aria-label="Log files or folders, one per line" placeholder="One file or folder per line, e.g.&#10;D:\\Claims\\DELL-12345\\Logs&#10;D:\\Claims\\DELL-12345\\System.evtx"></textarea>
       </div>
       <div class="row" id="actions" style="margin-top:12px">
         <button class="btn" id="pickFolder">${ICON.folder} Browse folder</button>
         <button class="btn" id="pickFiles">${ICON.file} Browse files</button>
-        <input type="text" id="caseName" placeholder="Case name (optional)" autocomplete="off" style="width:220px">
+        <input type="text" id="caseName" placeholder="Case name (optional)" aria-label="Case name (optional)" autocomplete="off" style="width:220px">
         <div class="spacer"></div>
         <button class="btn ghost" id="demoBtn">${ICON.flask} Try demo data</button>
         <button class="btn primary" id="analyzeBtn">${ICON.play} Analyze</button>
       </div>
       <div class="err" id="err"></div>
-      <details class="adv"><summary>Analysis settings</summary>
-        <div class="settings">
-          <label>Drive window before power-off &amp; after boot (seconds)<input type="number" id="s_drive" value="${st.drive_window_s ?? 60}" min="5"></label>
-          <label>Software trigger window before power-off (seconds)<input type="number" id="s_sw" value="${st.software_window_s ?? 900}" min="60"></label>
-          <label>Restart if stop → boot gap below (seconds)<input type="number" id="s_restart" value="${st.restart_gap_s ?? 300}" min="10"></label>
-          <label>Flag quiet gaps longer than (seconds)<input type="number" id="s_gap" value="${st.unexplained_gap_s ?? 7200}" min="600"></label>
-        </div>
-        <div class="note" style="margin-top:12px">Event rules and weights live in <span class="mono">lens/catalog.py</span>; override any of them with a <span class="mono">lens_config.json</span> next to <span class="mono">run_lens.py</span>.</div>
-      </details>
+      <label class="adv">Look at the drive's events in the
+        <select id="s_drive">${driveWindows(st.drive_window_s ?? 60).map((v) => `<option value="${v}" ${v === (st.drive_window_s ?? 60) ? "selected" : ""}>${v < 120 ? `${v} seconds` : `${+(v / 60).toFixed(1)} minutes`}</option>`).join("")}</select>
+        before each power-off and after each start</label>
     </div>
     <div class="steps">
       ${[["Merge", "All logs become one timeline, checked for gaps."],
          ["Classify", "Each boot tells how the session before it ended."],
          ["Correlate", "The drive's events and the apps' crashes and updates around every power cycle."],
-         ["Review", "A confidence for every verdict; anything uncertain is flagged."]]
+         ["Score", "A confidence for every verdict, with the reason for each point taken off."]]
         .map(([b, s], i) => `<div class="card step"><div class="n"><i>${i + 1}</i>${ICON.check}</div><b>${b}</b><span>${s}</span></div>`).join("")}
     </div>
   </div>`;
@@ -252,12 +248,9 @@ function renderHome() {
   $("#demoBtn").onclick = () => analyze(true);
   $("#paths").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) analyze(false); });
 }
-function readSettings() {
-  const n = (id) => parseFloat($(id)?.value);
-  const o = { drive_window_s: n("#s_drive"), software_window_s: n("#s_sw"), restart_gap_s: n("#s_restart"), unexplained_gap_s: n("#s_gap") };
-  Object.keys(o).forEach((k) => Number.isNaN(o[k]) && delete o[k]);
-  return o;
-}
+/* the one setting asked for here; the others keep the values in lens/catalog.py, or lens_config.json's */
+const driveWindows = (own) => [...new Set([30, 60, 120, 300, own])].sort((a, b) => a - b);
+const readSettings = () => ({ drive_window_s: +$("#s_drive").value });
 async function pick(kind) {
   try {
     const r = await api("/api/pick", { method: "POST", body: JSON.stringify({ kind }) });
@@ -282,7 +275,7 @@ async function analyze(demo) {
     const here = await view.done(r);   // false: another case or a new analysis was opened meanwhile
     if (here) { S.c = r; S.tab = "overview"; S.filter = "all"; S.v = {}; S.tl = null; }
     await loadCases();
-    if (here) renderCase();
+    if (here) { renderCase(); watchWords(); }
     toast(`Analyzed ${r.event_count.toLocaleString()} events in ${r.analysis_seconds}s${r.skipped_files ? ` · ${r.skipped_files} other logs skipped` : ""}${here ? "" : ` · ${r.case_name} is in Recent cases`}`);
   } catch (e) {
     view.close();
@@ -296,7 +289,7 @@ const PROG = { start: [0, 0, 2], read: [0, 0, 52], merge: [0, 52, 57], classify:
   review: [3, 75, 78], save: [3, 78, 100], done: [4, 100, 100] };
 function progressView(job) {
   const acts = $("#actions"), t0 = Date.now(), n = (x) => (x ?? 0).toLocaleString();
-  const cards = $$(".steps .step"), locked = $$("#paths, #caseName, .adv input");
+  const cards = $$(".steps .step"), locked = $$("#paths, #caseName, #s_drive");
   const pulse = "M2 14h16l4-9 6 16 5-12 3 5h26";   // the logo's pulse, traced while it works
   acts.hidden = true; locked.forEach((x) => (x.disabled = true));
   acts.insertAdjacentHTML("afterend", `<div class="prog" id="prog">
@@ -372,11 +365,14 @@ const RENAMED = { "Inferred: no stop events before boot": "Unexpected shutdown (
   "Inferred: log ends with no stop events and no 41/6008 on boot": "Judged from what is missing: the session ends with no stop events, and the boot logged no 41/6008",
   "Inferred: machine was asleep and next event is a fresh boot, with no stop or 41/6008 events": "Judged from what is missing: the machine was asleep and the next event is a fresh boot, with no stop events and no 41/6008" };
 /* and its trigger labels read as today's (lens/engine.py RELABEL): no questions, no "Can't tell" */
-const RELABEL = { "Not logged": "Request not logged", "No software evidence": "No trigger found", "Can't tell": "Undetermined" };
+const RELABEL = { "Not logged": "Request not logged", "No software evidence": "No trigger found", "Can't tell": "Undetermined", Likely: "Logged by Windows", Possibly: "Seen before it" };
+/* the drive before a power cycle was said as a guess at the cause until 23 Dec 2026: it is said as logged now */
+const OLD_CAUSE = { likely: "Drive problems", possible: "Drive warnings", no_evidence: "No drive problem logged", unknown: "Not in the log", "n/a": "Stopped normally" };
 function upgrade(c) {
   const nw = (k) => RENAMED[k] ?? k, hb = {}, rl = (k) => RELABEL[k] ?? k;
   c.items.forEach((x) => {
     x.subtype = nw(x.subtype); x.flags.forEach((f) => (f.text = nw(f.text)));
+    if (x.drive?.cause && !x.drive.points) x.drive.cause_label = OLD_CAUSE[x.drive.cause] ?? x.drive.cause_label;
     const s = x.software; if (!s) return;
     s.label = rl(s.label); s.strength_label = rl(s.strength_label);
     if (s.initiator && noReason(s.initiator)) s.reasons = s.reasons.filter((r) => !/^Reason given: /.test(r));
@@ -388,7 +384,7 @@ function upgrade(c) {
 }
 async function openCase(id) {
   $("#main").innerHTML = '<div class="loading"><div class="spin"></div>Loading case…</div>';
-  try { S.c = upgrade(await api(`/api/cases/${encodeURIComponent(id)}`)); S.tab = "overview"; S.filter = "all"; S.v = {}; S.tl = null; renderCase(); loadCases(); }
+  try { S.c = upgrade(await api(`/api/cases/${encodeURIComponent(id)}`)); S.tab = "overview"; S.filter = "all"; S.v = {}; S.tl = null; renderCase(); loadCases(); watchWords(); }
   catch (e) { toast(e.message); renderHome(); }
 }
 function renderCase() {
@@ -396,7 +392,8 @@ function renderCase() {
   document.title = `${c.case_name} · LENS`;
   const n = c.counts, integ = c.integrity;
   const dq = integ.missing_channels.length + integ.record_gaps.length + integ.clears.length + integ.time_changes.length +
-    integ.unreadable_files.length + integ.clock_backwards.length + (integ.other_computers || []).length + (integ.time_fixes || []).length;
+    integ.unreadable_files.length + integ.clock_backwards.length + (integ.other_computers || []).length + (integ.time_fixes || []).length +
+    (integ.filtered ? 1 : 0) + (integ.cut_files || []).length + (integ.boot_check?.off || []).length;
   const tabs = [["overview", "Overview"], ["timeline", "Timeline"], ["cycles", "Power cycles", c.items.length],
     ["drive", "Drive", stProblems(c)], ["software", "Apps & updates", n.software_events],
     ["quality", "Data quality", dq, dq > 0], ["refs", "References"]];
@@ -406,18 +403,25 @@ function renderCase() {
         <div class="meta">
           <span>${ICON.pc}${esc(c.computer || "unknown host")}</span>
           <span>${ICON.cal}${fmt(c.coverage.start, false)} → ${fmt(c.coverage.end, false)} <span class="muted">(${tzLabel()})</span></span>
-          <span>${ICON.list}${c.event_count.toLocaleString()} events · ${c.sources.length} file(s)</span>
+          <span>${ICON.list}${c.event_count.toLocaleString()} events · ${c.sources.length} file${c.sources.length === 1 ? "" : "s"}</span>
           <span>${ICON.clock}analyzed ${fmt(c.generated, false)}</span>
+          <span id="words" role="status"></span>
         </div></div>
       <div class="row">
         <button class="btn" id="expBtn" title="PDF, HTML, Excel, CSV or JSON - all power cycles or the ones you choose">${ICON.dl} Export</button>
-        <button class="btn danger" id="delBtn" title="Delete case">${ICON.trash}</button>
+        <button class="btn danger" id="delBtn" title="Delete case" aria-label="Delete case">${ICON.trash}</button>
       </div>
     </div>
-    <div class="tabs">${tabs.map(([k, l, b, w]) => `<button class="tab ${S.tab === k ? "active" : ""}" data-tab="${k}">${l}${b != null ? ` <span class="badge ${w ? "warn" : ""}">${b}</span>` : ""}</button>`).join("")}</div>
-    <div id="tabBody"></div>`;
+    <div class="tabs" role="tablist" aria-label="Case">${tabs.map(([k, l, b, w]) => `<button class="tab ${S.tab === k ? "active" : ""}" role="tab" id="tab-${k}" aria-controls="tabBody" aria-selected="${S.tab === k}" tabindex="${S.tab === k ? 0 : -1}" data-tab="${k}">${l}${b != null ? ` <span class="badge ${w ? "warn" : ""}">${b.toLocaleString()}</span>` : ""}</button>`).join("")}</div>
+    <div id="tabBody" role="tabpanel" aria-labelledby="tab-${S.tab}"></div>`;
   $("#main").classList.replace("homebg", "pulsebg") || $("#main").classList.add("pulsebg");   // the faint pulse right of the tabs, on every tab
   $$(".tab").forEach((t) => (t.onclick = () => { S.tab = t.dataset.tab; renderCase(); }));
+  $(".tabs").onkeydown = (e) => {   // ← → along the tabs, as a tab list does
+    const i = tabs.findIndex(([k]) => k === S.tab), n = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
+    if (n === undefined) return;
+    e.preventDefault(); e.stopPropagation(); S.tab = tabs[(n + tabs.length) % tabs.length][0]; renderCase(); $(`#tab-${S.tab}`).focus();
+  };
+  drawWords();
   $("#expBtn").onclick = () => openExport();
   const del = $("#delBtn");
   del.onclick = async () => {
@@ -428,17 +432,64 @@ function renderCase() {
   ({ overview: tabOverview, timeline: tabTimeline, cycles: tabCycles, drive: tabDrive, software: tabSoftware, quality: tabQuality, refs: tabRefs })[S.tab]();
 }
 
+/* ------------------------------------------------------------------ Windows' own words for the events
+   They come after the case is open (lens/messages.py): wording every event is what takes Windows minutes, and no verdict
+   needs it. The header says how far it is; once done, lists already on screen read them */
+function watchWords() {
+  clearTimeout(S.wordsT);
+  const cid = S.c?.id; if (!cid) return;
+  api(`/api/cases/${encodeURIComponent(cid)}/messages`).then((st) => {
+    if (S.c?.id !== cid) return;
+    const was = S.words?.cid === cid ? S.words.state : null;
+    S.words = { cid, ...st }; drawWords();
+    if (["todo", "reading"].includes(st.state)) S.wordsT = setTimeout(watchWords, 3000);
+    else if (was && was !== st.state) { S.ix = S.ixLoad = S.ids = null; if (["timeline", "refs"].includes(S.tab)) renderCase(); }
+  }).catch(() => { /* asked again when the case is opened next */ });
+}
+function drawWords() {
+  const el = $("#words"), st = S.words; if (!el) return;
+  const on = st?.cid === S.c.id && ["todo", "reading"].includes(st.state);
+  el.innerHTML = on ? `<i class="spin ai-sp"></i>adding Windows' wording${st.files ? `: log ${Math.min(st.n + 1, st.files)} of ${st.files}` : ""}` : "";
+  el.title = on ? "The verdicts are complete. What Windows says of each event is still being read, in the background" : "";
+}
+
 /* ------------------------------------------------------------------ overview */
+/* the case in a few bullets: what failed, what was logged before it, the drive. Counted from the analysis
+   (lens/brief.py), so it is there without the AI; what the AI makes of it is the last row (decisions.js) */
+async function loadBrief() {
+  const c = S.c, key = `${c.id}|${c.generated}`;
+  if (S.brief?.key !== key) S.brief = { key, data: await api(`/api/cases/${encodeURIComponent(c.id)}/brief`) };
+  return S.brief.data;
+}
+function briefHtml(b) {
+  const pt = (p) => `<li>${aiInline(p.text)}</li>`;
+  return `<p class="brf-h">${aiInline(b.headline)}</p>
+    <dl class="brf-g">${b.rows.map((r) => `<dt>${esc(r.title)}</dt><dd><ul>${r.points.map(pt).join("")}</ul></dd>`).join("")}<dt><span class="chip ai">${ICON.ai}AI</span></dt><dd id="ovAI"></dd></dl>`;
+}
+function drawBrief() {
+  const box = $("#brf"), at = S.c.id;
+  loadBrief().then((b) => { if ($("#brf") === box && S.c?.id === at) { box.innerHTML = briefHtml(b); ovSummary(); } })
+    .catch((e) => { if ($("#brf") === box) box.innerHTML = `<div class="muted small">The summary could not be read: ${esc(e.message)}</div>`; });
+  box.onclick = (e) => {
+    const a = e.target.closest("a.cyc"); if (a) openDetail(a.dataset.id);
+  };
+}
+const oldCase = (c) => c.items.length > 0 && !c.items[0].confidence_why;   // from before Dec 2026: scores without their reasons
+/* the same logs through today's rules, into the same case (its AI reviews and engineers' answers stay) */
+async function again(a, said) {
+  const id = S.c.id, was = a.textContent;
+  a.textContent = "Analysing…"; a.style.pointerEvents = "none";
+  try {
+    await api(`/api/cases/${encodeURIComponent(id)}/reanalyze`, { method: "POST", body: JSON.stringify({ job: crypto.randomUUID?.() || `${Date.now().toString(36)}-again` }) });
+    toast(said); closeDrawer();
+    if (S.c?.id === id) await openCase(id);
+    return true;
+  } catch (e) { toast(e.message); a.textContent = was; a.style.pointerEvents = ""; return false; }
+}
 function tabOverview() {
   const c = S.c, n = c.counts;
-  const sleepTotal = n.sleep + n.hibernate + n.modern_standby;
-  const tiles = [
-    ["shutdown", n.shutdown, "Normal shutdowns", subOf("shutdown")],
-    ["restart", n.restart, "Restarts", subOf("restart")],
-    ["hard", n.hard, "Hard shutdowns", subOf("hard")],
-    ["sleep", sleepTotal, "Sleep / hibernate", [n.sleep && `${n.sleep} S3`, n.hibernate && `${n.hibernate} hibernate`, n.modern_standby && `${n.modern_standby} standby`].filter(Boolean).join(" · ")],
-    ["unknown", n.unknown, "Undetermined", "type could not be decided"],
-  ];
+  const tiles = [["shutdown", n.shutdown, "Normal shutdowns"], ["restart", n.restart, "Restarts"], ["hard", n.hard, "Hard shutdowns"],
+    ["sleep", n.sleep + n.hibernate + n.modern_standby, "Sleep / hibernate"], ["unknown", n.unknown, "Undetermined"]];
   const hb = Object.entries(c.hard_breakdown).sort((a, b) => b[1] - a[1]);
   const maxHb = Math.max(1, ...hb.map((x) => x[1]));
   const t0 = c.coverage.start_ts, t1 = c.coverage.end_ts, span = Math.max(1, t1 - t0);
@@ -452,12 +503,12 @@ function tabOverview() {
   const rerun = '<div class="muted">Re-run the analysis to get this for the case.</div>';
   /* counts and summaries only: what drove each power cycle is in the Power cycles tab */
   $("#tabBody").innerHTML = `
-    <div class="tiles">${tiles.map(([k, v, l, s]) => `
-      <div class="card tile" data-f="${k}" style="--c:${TYPES[k].color}">
-        <div class="v">${v}</div><div class="l">${l}</div><div class="s">${esc(s || "")}</div></div>`).join("")}</div>
-    <div class="card ovai" id="ovAI"></div>
-    <div class="grid g2">
-      <div class="card"><div class="card-h"><h3>Hard shutdown causes</h3><span class="muted small">${n.hard} total</span></div>
+    <div class="tiles">${tiles.map(([k, v, l]) => `
+      <div class="card tile" data-f="${k}" style="--c:${TYPES[k].color}"><div class="v">${v.toLocaleString()}</div><div class="l">${l}</div></div>`).join("")}</div>
+    ${oldCase(c) ? `<div class="flagbox info oldc">${ICON.info}<span>An earlier LENS analysed this case. <a data-again="1">Analyse it again</a> for today's rules and the reason behind every score.</span></div>` : ""}
+    <div class="card brf" id="brf" aria-label="Case summary"><div class="muted small">Reading the verdicts…</div></div>
+    <div class="grid g2" id="ovMore">
+      <div class="card"><div class="card-h"><h3>Hard shutdowns by kind</h3><span class="muted small">${n.hard} total</span></div>
         <div class="card-b">${hb.length ? `<div class="scrl">${hb.map(([k, v]) => `<div class="hbar"><span>${esc(k)}</span><div class="track"><b style="width:${(v / maxHb) * 100}%;background:var(--bad)"></b></div><span class="n">${v}</span></div>`).join("")}</div>`
           : '<div class="muted">No hard shutdowns found.</div>'}</div></div>
       <div class="card"><div class="card-h"><h3>Triggers</h3><span class="muted small">${n.software === undefined ? "" : `${n.software} by software, not a person`}</span></div>
@@ -482,6 +533,7 @@ function tabOverview() {
         </div></div>
     </div>`;
   $$(".tile").forEach((t) => (t.onclick = () => { S.filter = t.dataset.f; S.tab = "cycles"; renderCase(); }));
+  $("[data-again]")?.addEventListener("click", (e) => again(e.currentTarget, "Analysed again with today's rules"));
   $$(".hbar.trig").forEach((t) => (t.onclick = () => { S.filter = "sw:" + t.dataset.sw; S.tab = "cycles"; renderCase(); }));
   /* a click on a log shows when it starts and ends; a second click hides it */
   const covDates = () => {
@@ -492,12 +544,7 @@ function tabOverview() {
   };
   $$(".cov").forEach((x) => (x.onclick = () => { S.v.cov = S.v.cov === x.dataset.ch ? null : x.dataset.ch; covDates(); }));
   covDates();
-  if (typeof ovSummary === "function") ovSummary(); else $("#ovAI").remove();
-}
-function subOf(type) {
-  const m = {};
-  S.c.items.filter((x) => x.type === type).forEach((x) => (m[x.subtype] = (m[x.subtype] || 0) + 1));
-  return Object.entries(m).sort((a, b) => b[1] - a[1]).slice(0, 2).map(([k, v]) => `${v} ${k.toLowerCase()}`).join(" · ");
+  drawBrief();
 }
 function shortChan(ch) {
   return ch.replace("Microsoft-Windows-", "").replace("Storage-Storport/Operational", "Storport").replace("Storage-Storport/Health", "Storport health")
@@ -540,7 +587,7 @@ function tabCycles() {
   const main = [["all", "All", S.c.items.length], ["shutdown", "Shutdown", n.shutdown], ["restart", "Restart", n.restart],
     ["hard", "Hard", n.hard], ["sleep", "Sleep", n.sleep + n.hibernate + n.modern_standby]];
   const more = [["unknown", "Undetermined", n.unknown],
-    ["drive", "Drive suspected", (n.drive_likely ?? 0) + (n.drive_possible ?? 0)],
+    ["drive", "Drive problems", (n.drive_likely ?? 0) + (n.drive_possible ?? 0)],
     ...(n.hl_cycles !== undefined ? [["samsung", `${HV()} drive`, n.hl_cycles]] : []), ["effect", "Drive errors after", n.drive_effect ?? 0]];
   if (n.software !== undefined) more.push(["software", "Triggered by software", n.software]);
   if (S.filter.startsWith("sw:")) more.push([S.filter, `Trigger: ${swLabel(S.filter.slice(3))}`, (S.c.software_breakdown || {})[S.filter.slice(3)] || 0]);
@@ -586,57 +633,20 @@ function sortCycles(rows, by) {
 function causeCell(it) {
   const d = it.drive || {}, s = it.software || {}, quiet = (t) => `<span class="muted small">${esc(t || "—")}</span>`;
   if (it.type === "sleep") return quiet("—");
-  const drive = ["likely", "possible"].includes(d.cause) ? `<span class="chip ${CAUSE_CLS[d.cause]}">Drive · ${esc(d.cause_label)}</span>`
-    + (isHl(d.highlight) ? hlChip({ ...d, highlight_label: d.highlight === "yes" ? HV() : `${HV()}?` }) : "") : "";
+  const drive = ["likely", "possible"].includes(d.cause) ? `<span class="chip ${CAUSE_CLS[d.cause]}">${esc(d.cause_label)}</span>`
+    + (isHl(d.highlight) ? hlChip({ ...d, highlight_label: HV() }) : "") : "";
   const sw = SW_CLS[s.strength] ? `<span class="chip ${SW_CLS[s.strength]}">${esc(s.label)}</span>` : "";
   return it.type === "hard" || it.type === "unknown" ? drive || sw || quiet(d.cause_label) : sw || quiet(s.label);
 }
-const DRIVE_SAYS = { likely: "likely the cause", possible: "possibly the cause", no_evidence: "no drive evidence", unknown: "undetermined",
-  "n/a": "not the cause (orderly)" };
 function causeTip(it) {
   const d = it.drive || {}, s = it.software || {}, out = [];
-  if (it.type !== "sleep") out.push(`Drive: ${DRIVE_SAYS[d.cause] ?? "—"}`, `Trigger: ${s.label ?? "—"}${SW_CLS[s.strength] ? ` · ${s.strength_label}${swConf(s)}` : ""}`);
+  if (it.type !== "sleep") out.push(`Drive: ${d.cause_label ?? "—"}`, `Trigger: ${s.label ?? "—"}${SW_CLS[s.strength] ? ` · ${s.strength_label}` : ""}`);
   if (["errors", "missing", "warnings"].includes(d.effect)) out.push(d.effect_label);
-  if (isHl(d.highlight)) out.push(`On the ${d.highlight === "yes" ? "" : "probably "}${HV()} drive`);   // the teal stripe
+  if (isHl(d.highlight)) out.push(`On the ${HV()} drive${d.highlight === "yes" ? "" : ": the events name no drive, and it is the only one in the log"}`);   // the teal stripe
   return out.join("\n");
 }
 /* reasons as running text: one sentence each */
 const sentences = (rs) => rs.map((r) => { const t = r.trim(); return /[.!?]$/.test(t) ? t : `${t}.`; }).join(" ");
-/* the drive at a power cycle in two or three sentences: what it logged before power-off, whether it caused it (and on
-   which drive), and how it was after boot. The engine's reasons are under Details */
-function driveBrief(it) {
-  const d = it.drive || {}, sleep = it.type === "sleep", w = d.window_s ?? S.c.settings.drive_window_s;
-  const [off, on] = sleep ? ["sleep", "wake"] : ["power-off", "boot"], pre = d.before, post = d.after;
-  const quiet = (x) => x && x.state === "healthy";
-  const what = (x, when) => {
-    const p = Object.entries(x.counts || {}).sort((a, b) => b[1] - a[1]), n = p.reduce((a, [, v]) => a + v, 0);
-    const kind = ["healthy", "no data", undefined].includes(x.drive_state) ? "hardware" : "drive";
-    return `${n} ${kind} ${n === 1 ? "warning or error" : "warnings or errors"} ${when}: ${p.slice(0, 3).map(([k, v]) => `${k} ×${v}`).join(", ")}${p.length > 3 ? ", …" : ""}.`;
-  };
-  const out = [];
-  if (quiet(pre) && quiet(post)) out.push(`No drive warnings or errors in the ${w} s before ${off} or after ${on}.`);
-  else {
-    out.push(!pre ? (sleep ? "The start of this sleep was not logged." : "The log has nothing before this boot.")
-      : pre.state === "no data" ? `No log covers the ${w} s before ${off}.`
-        : quiet(pre) ? `No drive warnings or errors in the ${w} s before ${off}.` : what(pre, `in the ${w} s before ${off}`));
-  }
-  const where = { yes: `, on the ${HV()} drive`, probably: `, probably on the ${HV()} drive (the only drive seen)`, no: `, on another drive, not the ${HV()} drive`,
-    unknown: ", on a drive the events do not name" }[d.highlight] || "";
-  const crash = (d.reasons || []).find((r) => /^Crash code /.test(r));
-  if (!sleep) {
-    if (d.cause === "likely") out.push(`The drive is the likely cause${where}.`);
-    else if (d.cause === "possible") out.push(`The drive may have caused it${where}.`);
-    else if (d.cause === "no_evidence") out.push("Nothing points at the drive, though a drive that froze may not have saved its last events.");
-    else if (d.cause === "unknown") out.push(it.type === "unknown" ? "How this session ended is undetermined, so the drive's part in it is too." : "The drive's part in it can't be judged from these logs.");
-    else if (d.cause === "n/a" && pre && !quiet(pre) && pre.state !== "no data") out.push("The shutdown was orderly, so these did not cause it; check for failed writes or flushes.");
-    if (crash && ["likely", "possible"].includes(d.cause)) out.push(sentences([crash]));
-  }
-  if (!(quiet(pre) && quiet(post))) {
-    out.push(!post ? (sleep ? "No wake was logged." : "") : post.state === "no data" ? `No log covers the ${w} s after ${on}.`
-      : quiet(post) ? `Healthy after ${on}.` : d.effect === "missing" ? `The drive went missing after ${on}.` : what(post, `in the first ${w} s after ${on}`));
-  }
-  return out.filter(Boolean).join(" ");
-}
 /* what happened, in words: for a hard shutdown how it ended, for a sleep its kind and what woke it, and for an orderly
    shutdown or restart its kind, who asked for it (User32 1074) and the reason given. The account stays in the panel */
 function whatText(it) {
@@ -668,24 +678,38 @@ function cycleRow(it) {
     <td class="what" title="${esc(what + (note ? `\n${note}` : ""))}"><div class="cy-w">${chip(it.type)}<span>${esc(what)}</span></div></td>
     <td>${esc(it.type === "sleep" ? it.duration : it.gap)}</td>
     <td title="${esc(causeTip(it))}"><span class="chips">${causeCell(it)}</span></td>
-    <td>${confBar(it.confidence)}</td></tr>`;
+    <td title="${esc(confTip(it))}"><div class="cy-c">${it.confidence ? confBar(it.confidence) : "—"}<span class="muted small">${esc(it.confidence_short || "")}</span></div></td></tr>`;
 }
+/* why the score is what it is, in the tooltip; the panel shows the same as a list */
+const confTip = (it) => (it.confidence_why ? [it.confidence_ok, ...it.confidence_why.map((w) => (it.confidence ? `−${w.points}: ${w.text}` : w.text))].filter(Boolean).join("\n") : "");
 function drawCycleRows() {
   const by = cySort(), rows = sortCycles(filtered(), by);
   const mark = (on, up) => (on ? `<i class="srt">${up ? "↑" : "↓"}</i>` : "");
   $("#cyN").textContent = matcher(S.v.cyQ) ? `${rows.length.toLocaleString()} found` : "";
   pageRows($("#cyc"), `<thead><tr><th>ID</th><th data-sort="time" title="Sort by time">When (${tzLabel()})${mark(by !== "off", by === "earliest")}</th><th>What happened</th>
-    <th data-sort="off" title="Longest off first">Off for${mark(by === "off")}</th><th>Likely cause</th><th>Confidence</th></tr></thead>`,
+    <th data-sort="off" title="Longest off first">Off for${mark(by === "off")}</th><th>Logged before it</th><th>Confidence, and why</th></tr></thead>`,
     rows, cycleRow, "Nothing matches this filter.");
 }
 
 /* ------------------------------------------------------------------ detail drawer */
+/* what lies over the page (the panel, a dialog): the keyboard stays in the top one, and goes back to where it was after */
+const layers = [];
+function layer(el, on) {
+  const at = layers.findIndex((l) => l.el === el); let was = null;
+  if (on === at >= 0) return;
+  if (on) layers.push({ el, was: document.activeElement }); else [{ was }] = layers.splice(at, 1);
+  const top = layers[layers.length - 1]?.el;
+  $$("#drawer, #dlg").forEach((x) => (x.inert = x !== top));
+  $$(".topbar, .layout").forEach((x) => (x.inert = !!top));
+  if (on) el.querySelector(".dr-close")?.focus({ preventScroll: true }); else if (was?.isConnected) was.focus({ preventScroll: true });
+}
 function openDrawer(html) {
-  const d = $("#drawer"); d.innerHTML = html; d.classList.add("open"); d.setAttribute("aria-hidden", "false");
+  const d = $("#drawer"); d.innerHTML = html; d.classList.add("open");
   $("#drawerBack").classList.add("open"); d.querySelector(".dr-close")?.addEventListener("click", closeDrawer);
+  d.setAttribute("aria-label", d.querySelector("h2")?.textContent || "Details"); layer(d, true);
 }
 function closeDrawer() {
-  $("#drawer").classList.remove("open"); $("#drawer").setAttribute("aria-hidden", "true"); $("#drawerBack").classList.remove("open");
+  $("#drawer").classList.remove("open"); $("#drawerBack").classList.remove("open"); layer($("#drawer"), false);
   S.selected = null; $$("#cyc tr.sel").forEach((r) => r.classList.remove("sel"));
 }
 /* one event in a before / after list; a click shows its data */
@@ -693,7 +717,7 @@ const evRow = (e, body, chips, cls = "") => `<div class="wrow ${e.state === "inf
     <span class="off mono" title="${fmt(e.time)}">${fmtOff(e.offset_s) || fmt(e.time).slice(11)}</span><span class="mono">${eidTag(e.eid, e.provider)}</span>
     <div class="wx"><div>${esc(e.label)} <span class="muted">· ${esc(e.provider.replace("Microsoft-Windows-", ""))}</span></div>${body}</div>
     <span class="chips">${chips}</span></div><pre class="data" hidden></pre>`;
-const driveRow = (e) => evRow(e, (e.fields ? `<div class="wf mono">${esc(e.fields)}</div>` : "") + devLine(e), devBadge(e) + stateChip(e.state), isHl(e.hl) ? "sam" : "");
+const driveRow = (e) => evRow(e, (e.fields ? `<div class="wf mono one">${esc(e.fields)}</div>` : "") + devLine(e), devBadge(e) + stateChip(e.state), isHl(e.hl) ? "sam" : "");
 const swRow = (e) => evRow(e, e.subject || e.detail ? `<div class="wf">${esc([e.subject, e.detail].filter(Boolean).join(" · "))}</div>` : "", stateChip(e.state));
 const rowText = (e) => `${e.label} ${e.provider} ${e.subject || ""} ${e.detail || ""} ${e.fields || ""} ${e.dev || ""}`;
 /* where an app / update list starts (on) or ends: the power cycle before / after it, or the end of the log */
@@ -708,9 +732,9 @@ function openDetail(id) {
   const isSleep = it.type === "sleep";
   const kv = isSleep
     ? [["Asleep from", fmt(it.time)], ["Woke at", fmt(it.end)], ["Duration", it.duration], ["Wake source", it.wake_source || "—"], ["Kind", it.subtype]]
-    : [["Last sign of life", fmt(it.last_alive)], ["Clean stop logged", it.stop_time ? fmt(it.stop_time) : "—"], ["Next boot", fmt(it.boot_time)],
-       ["Off for", it.gap], ["Boot type", it.boot_type || "not logged"]];
-  const nFound = new Set(it.evidence_found.map((e) => e.signal)).size;
+    : [it.type === "hard" && it.off_basis && ["Time known from", it.off_basis === "heartbeat" ? "event 6008, the last time Windows noted it was running" : "the last event logged before it went off"],
+       ["Next start", fmt(it.boot_time)], ["Off for", it.gap], ["Boot type", it.boot_type || "not logged"]].filter(Boolean);
+  const failed = ["hard", "unknown"].includes(it.type) && offOn(it)[0] != null;
   const [offL, onL] = isSleep ? ["Before sleep", "After wake"] : ["Before power-off", "After boot"];
   /* before / after lists: scroll boxes that open at the end nearest the power cycle - "before" at the bottom, "after" at the top */
   const wins = [];
@@ -728,10 +752,10 @@ function openDetail(id) {
     span: !("since" in w || "until" in w) ? `${fmt(w.from)} → ${fmt(w.to)}`   /* analysed before the lists ran cycle to cycle */
       : `${before ? `since ${edge(w.since, true)}` : `until ${edge(w.until, false)}`} · ${fmtDur(before ? tsOf(w.anchor) - tsOf(w.from) : tsOf(w.to) - tsOf(w.anchor))}`,
     empty: "No app, update or service events in this window.", note: w.app_covered ? "" : "No Application log for this time" });
-  /* each section: a short analysis in sentences, then the events before and after; how LENS judged it, folded */
-  const why = (rs) => (rs?.length ? `<details class="why"><summary>Details</summary><ul class="reasons">${rs.map((r) => `<li>${esc(r)}</li>`).join("")}</ul></details>` : "");
+  /* each section: what it comes to, a line each, then the events before and after */
+  const points = (rs) => (rs.length ? `<ul class="reasons">${rs.map((r) => `<li>${esc(sentences([r]))}</li>`).join("")}</ul>` : "");
   const driveSec = `<div class="sec"><div class="sec-h"><h4>Drive</h4>${isHl(d.highlight) ? hlChip(d) : ""}</div>
-      ${d.cause ? `<p class="brief">${esc(driveBrief(it))}</p>${why(d.reasons)}`
+      ${d.cause ? points(d.points || d.reasons || [])
         : '<div class="note" style="margin-bottom:10px">Re-run the analysis to get the drive assessment for this case.</div>'}
       ${driveWin(d.before, true)}${driveWin(d.after, false)}</div>`;
   const sw = it.software, init = sw?.initiator, reason = init ? reasonShown(init) : "";
@@ -740,9 +764,9 @@ function openDetail(id) {
   /* the analysis leaves out what the request's rows already say: who asked, the reason and the comment */
   const swSaid = (sw?.reasons || []).filter((r) => !(init && (/^(Reason given|Comment): /.test(r) || / requested by /.test(r))));
   const swSec = `<div class="sec"><h4>Apps, updates &amp; services</h4>
-      ${sw ? `${isSleep ? "" : `<div class="sw-trig"><span class="muted">Trigger</span>${swChip(sw)}${SW_CLS[sw.strength] ? `<span class="muted small">${esc(sw.strength_label + swConf(sw))}</span>` : ""}</div>`}
+      ${sw ? `${isSleep ? "" : `<div class="sw-trig"><span class="muted">Trigger</span>${swChip(sw)}${SW_CLS[sw.strength] ? `<span class="muted small">${esc(sw.strength_label)}</span>` : ""}</div>`}
         ${initKv.length ? `<dl class="kv" style="margin:0 0 10px">${initKv.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join("")}</dl>` : ""}
-        ${swSaid.length ? `<p class="brief">${esc(sentences(swSaid))}</p>` : ""}
+        ${points(swSaid)}
         ${swWin(sw.before, true)}${swWin(sw.after, false)}`
         : '<div class="note">Re-run the analysis to see the app, update and service events for this case.</div>'}</div>`;
   const anchor = (it.evidence_found[it.evidence_found.length - 1] || it.evidence_found[0])?.idx;
@@ -751,6 +775,7 @@ function openDetail(id) {
         <div class="row" style="gap:6px">${chip(it.type, TYPES[it.type].label)}<span class="muted small mono">${it.id}</span></div>
         <h2>${esc(it.subtype)}</h2><div class="muted small">${fmt(it.time)} ${tzLabel()}</div></div>
       ${wins.length ? searchBox("drQ", "dr-q") : ""}
+      ${failed ? '<button class="btn small" id="drCmp" title="Set it beside a power cycle that passed">Compare</button>' : ""}
       ${isSleep ? "" : `<button class="icon-btn" id="drAI" title="What the AI makes of this power cycle" aria-label="AI">${ICON.ai}</button>`}
       <button class="icon-btn" id="drExp" title="Download everything shown here" aria-label="Download this power cycle">${ICON.dl}</button>
       <button class="icon-btn dr-close" aria-label="Close">${ICON.x}</button></div>
@@ -759,18 +784,16 @@ function openDetail(id) {
       ${isSleep ? "" : '<div class="sec" id="aiSec"><div class="aib"><div class="aib-h"><span class="chip ai">AI</span><span class="muted small">Loading…</span></div></div></div>'}
       ${driveSec}
       ${swSec}
-      <div class="sec"><h4>Confidence</h4>
-        <div class="bigconf"><strong style="color:${confColor(it.confidence)}">${Math.round(it.confidence * 100)}%</strong>
-          <div class="bar"><b style="width:${it.confidence * 100}%;background:${confColor(it.confidence)}"></b></div></div>
-        ${(it.confidence_parts || []).length > 1 ? `<div class="cparts">${it.confidence_parts.map((p) => `<div><span>${esc(p.label)}</span><b style="color:${confColor(p.value)}">${Math.round(p.value * 100)}%</b>${p.why ? `<span class="muted">${esc(p.why)}</span>` : ""}</div>`).join("")}</div>` : ""}
-        <div class="muted small" style="margin-top:6px">${nFound} signal(s) found${it.evidence_missing.length ? `, ${it.evidence_missing.length} expected signal(s) not logged` : ", nothing expected is missing"}.</div></div>
+      ${confSec(it)}
       ${it.flags.length ? `<div class="sec"><h4>Flags</h4>${it.flags.map((f) => `<div class="flagbox ${f.severity}">${f.severity === "warn" ? ICON.warn : ICON.info}<span>${esc(f.text)}</span></div>`).join("")}</div>` : ""}
-      <div class="sec"><h4>Evidence found</h4>${it.evidence_found.length ? it.evidence_found.map((e) => `
+      <div class="sec"><h4>Sequence of events</h4>${it.evidence_found.length ? it.evidence_found.map((e) => `
         <div class="evi"><span class="id eid" data-p="${esc(e.provider)}" title="What does ${e.eid} mean?">${e.eid}</span><div class="x"><b>${esc(e.label)}</b><div>${fmt(e.time)} · ${esc(e.provider)}${e.note ? `<br>${esc(e.note)}` : ""}</div></div>
-        <button class="btn ghost small ctx" data-idx="${e.idx}" style="padding:3px 8px">context</button></div>`).join("") : '<div class="muted small">No direct evidence — the verdict rests on what is missing.</div>'}
-        ${it.evidence_missing.map((m) => `<div class="evi miss"><span class="id">—</span><div class="x"><b>${esc(m)}</b><div>expected, not logged</div></div></div>`).join("")}</div>
-      <div class="sec"><h4>Raw events</h4><div id="rawBox"><button class="btn" id="rawBtn" data-idx="${anchor ?? ""}">${ICON.list} Show events around this point</button></div></div>
+        <button class="btn ghost small ctx" data-idx="${e.idx}" style="padding:3px 8px">context</button></div>`).join("") : '<div class="muted small">No event shows it: the verdict rests on what is missing.</div>'}
+        ${it.evidence_missing.map((m) => `<div class="evi miss"><span class="id">—</span><div class="x"><b>${esc(m)}</b><div>not in the log</div></div></div>`).join("")}
+        <div id="rawBox"><button class="btn" id="rawBtn" data-idx="${anchor ?? ""}">${ICON.list} Show every event around this point</button></div></div>
     </div>`);
+  $("[data-again]", $("#drawer"))?.addEventListener("click", (e) => again(e.currentTarget, "Analysed again with today's rules"));
+  $("#drCmp")?.addEventListener("click", () => openCompare(id));
   const drawer = $("#drawer"), cid = S.c.id, boxes = wins.map((_, i) => $(`.wev[data-w="${i}"]`, drawer));
   $("#drExp").onclick = () => exportOne(id);
   $("#drAI")?.addEventListener("click", () => (typeof aiCycleGo === "function" ? aiCycleGo(id) : null));
@@ -822,6 +845,15 @@ function openDetail(id) {
   $("#rawBtn")?.addEventListener("click", (e) => loadRaw(e.currentTarget.dataset.idx));
   $$(".ctx").forEach((b) => b.addEventListener("click", () => loadRaw(b.dataset.idx, true)));
 }
+/* the score and its reasons: what the log shows, then every point taken off and why. The points always add up to it */
+function confSec(it) {
+  const why = it.confidence_why, c = it.confidence;
+  if (!why) return `<div class="sec"><h4>Confidence</h4><div class="bigconf"><strong style="color:${confColor(c)}">${confPct(c)}</strong></div>
+    <p class="muted small cf-n">An earlier LENS gave this score, without its reasons. <button class="lnk" data-again="1">Analyse the case again</button></p></div>`;
+  return `<div class="sec"><h4>Confidence</h4>
+    <div class="bigconf"><strong style="color:${c ? confColor(c) : "var(--grey)"}">${c ? confPct(c) : "No verdict"}</strong>${c ? `<div class="bar"><b style="width:${c * 100}%;background:${confColor(c)}"></b></div>` : ""}</div>
+    <ul class="led">${it.confidence_ok ? `<li><span class="ok">${ICON.check}</span><span>${esc(it.confidence_ok)}</span></li>` : ""}${why.map((w) => `<li><span class="${c ? "pts" : "pts no"}">${c ? `−${w.points}` : ICON.info}</span><span>${esc(w.text)}</span></li>`).join("")}</ul></div>`;
+}
 async function loadRaw(idx, scroll) {
   if (idx === "" || idx == null) return;
   const box = $("#rawBox"); box.innerHTML = '<div class="loading" style="padding:12px"><div class="spin"></div></div>';
@@ -863,7 +895,7 @@ function expSets() {
   const sets = [["all", "All power cycles", items]];
   if (shown.length !== items.length) sets.push(["shown", "As shown in Power cycles", shown]);
   sets.push(["hard", "Hard shutdowns", items.filter((x) => x.type === "hard")],
-    ["drive", "Drive suspected", items.filter(isSuspect)], ["samsung", `${HV()} drive`, items.filter(hlCycle)],
+    ["drive", "Drive problems", items.filter(isSuspect)], ["samsung", `${HV()} drive`, items.filter(hlCycle)],
     ["software", "Triggered by software", items.filter(isSoftware)]);
   return sets.filter(([k, , l]) => k === "all" || l.length);
 }
@@ -934,7 +966,7 @@ function openExport({ ids, inc, title, ai } = {}) {
     finally { if (go.isConnected) update(); }
   };
   tick(); update();
-  d.classList.add("open"); $("#dlgBack").classList.add("open"); go.focus();
+  d.classList.add("open"); $("#dlgBack").classList.add("open"); layer(d, true); go.focus();
   const first = ids && boxes.find((b) => b.checked)?.closest(".xp-it"), list = $(".xp-list", d);   // the one from the panel, in view
   if (first) list.scrollTop = first.offsetTop - list.offsetTop - list.clientHeight / 2;
 }
@@ -973,9 +1005,9 @@ function exportOne(id) {
     finally { if (go.isConnected) update(); }
   };
   update();
-  d.classList.add("open"); $("#dlgBack").classList.add("open"); go.focus();
+  d.classList.add("open"); $("#dlgBack").classList.add("open"); layer(d, true); go.focus();
 }
-function closeExport() { $("#dlg").classList.remove("open"); $("#dlgBack").classList.remove("open"); }
+function closeExport() { $("#dlg").classList.remove("open"); $("#dlgBack").classList.remove("open"); layer($("#dlg"), false); }
 async function exportFetch(cid, body) {
   const r = await fetch(`/api/cases/${encodeURIComponent(cid)}/export`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   if (!r.ok) {
@@ -1001,17 +1033,23 @@ async function printHtml(html) {
 }
 
 /* ------------------------------------------------------------------ timeline */
+/* two views of the tab: the timeline, and Compare (compare.js): a power cycle that failed beside one that passed */
+const TL_VIEWS = [["line", "Timeline"], ["compare", "Compare pass / fail"]];
+const tlSeg = () => `<div class="seg mini" role="tablist" aria-label="Timeline view">${TL_VIEWS.map(([k, l]) => { const on = (S.tl?.view || "line") === k; return `<button role="tab" aria-selected="${on}" class="${on ? "on" : ""}" data-tlv="${k}">${l}</button>`; }).join("")}</div>`;
+const wireTlSeg = () => $$("[data-tlv]").forEach((b) => (b.onclick = () => { S.tl.view = b.dataset.tlv; tabTimeline(); $(`[data-tlv="${b.dataset.tlv}"]`)?.focus(); }));
 function tabTimeline() {
   const c = S.c;
   S.tl = S.tl || {};
+  if (S.tl.view === "compare") return tabCompare();
   if (S.tl.t0 == null) { const pad = (c.coverage.end_ts - c.coverage.start_ts) * 0.01 || 60; S.tl.t0 = c.coverage.start_ts - pad; S.tl.t1 = c.coverage.end_ts + pad; }
-  if (S.tl.cur == null) { const it = c.items.find((x) => x.type === "hard" && x.last_alive_ts); S.tl.cur = it ? it.last_alive_ts : c.coverage.start_ts; }
+  if (S.tl.cur == null) { const it = c.items.find((x) => x.type === "hard" && offOn(x)[0]); S.tl.cur = it ? offOn(it)[0] : c.coverage.start_ts; }
   S.tl.win = S.tl.win || store.get("tlwin", 5);
   /* one card: the timeline, then the logs at its line, so both fit on one screen; the legend opens on hover */
   $("#tabBody").innerHTML = `
-    <div class="card"><div class="card-h"><h3>Timeline</h3>
-      <div class="tl-tools"><span class="muted small">Scroll to zoom · drag to pan · click or drag the line to read the logs · Shift-drag for a range · ← → next event</span>
-        <span class="menu tl-leg"><button class="btn">Legend</button><div class="menu-pop legend">
+    <div class="card"><div class="card-h">${tlSeg()}
+      <div class="tl-tools"><span class="muted small">Click a moment to read its logs below</span>
+        <span class="menu tl-leg"><button class="btn">Help</button><div class="menu-pop legend">
+          <b>Moving around</b><span>Scroll: zoom · Drag: pan</span><span>Click, or drag the line: the logs at that moment</span><span>Shift and drag: every log in a range</span><span>← → the next event · with Shift: the next power cycle</span><b>What the marks mean</b>
           <span><i style="background:var(--accent);opacity:.35"></i>Powered on (boot session)</span>
           ${Object.entries(TYPES).map(([k, v]) => `<span><i style="background:${v.color}"></i>${v.label}</span>`).join("")}
           <span><i style="background:var(--warn)"></i>Storage / app warning</span><span><i style="background:var(--bad)"></i>Storage error / reset, app crash</span>
@@ -1019,17 +1057,18 @@ function tabTimeline() {
           <span><i style="background:var(--sam-soft);box-shadow:inset 0 0 0 1.5px var(--sam)"></i>${esc(HV())} drive lane</span>
           <span><i style="background:var(--accent)"></i>Update / install / restart</span>
           <span><i style="background:var(--ink)"></i>The line, or a range's start and end: their logs are listed below</span></div></span>
-        <button class="btn" id="zin">+</button><button class="btn" id="zout">−</button><button class="btn" id="zfit">Fit</button></div></div>
-      <div class="card-b"><div class="tl-wrap" id="tlwrap"><svg id="tlsvg"></svg><div class="tl-band" id="tlband"></div>
+        <button class="btn" id="zin" aria-label="Zoom in">+</button><button class="btn" id="zout" aria-label="Zoom out">−</button><button class="btn" id="zfit" title="Show the whole log">Fit</button></div></div>
+      <div class="card-b"><div class="tl-wrap" id="tlwrap"><svg id="tlsvg" role="img" aria-label="Timeline of every power cycle, drive event and app event. The Power cycles tab lists the same as a table; the left and right arrow keys move the line, and the logs at it are listed below."></svg><div class="tl-band" id="tlband"></div>
         <div class="tl-cur" id="tlcur"><div class="grab"></div><span class="lbl" title="Drag to move through time"></span></div>
         <div class="tl-cur" id="tlA" data-end="a"><div class="grab"></div><span class="lbl" title="Start of the range: drag to move it"></span></div>
         <div class="tl-cur" id="tlB" data-end="b"><div class="grab"></div><span class="lbl" title="End of the range: drag to move it"></span></div></div>
       <div class="lc-slot" id="lcSlot"><div class="lc-back" id="lcBack"></div><div class="lc-box" id="lcBox">
       <div class="lc-bar"><h3 id="lcH">Logs at the line</h3><span class="muted small" id="lcT"></span><span class="spacer"></span>
-        <button class="btn" id="lcPrev">‹</button><button class="btn" id="lcNext">›</button>
-        <select id="lcW" title="How far either side of the line">${[1, 5, 10, 30, 60].map((v) => `<option value="${v}" ${v === S.tl.win ? "selected" : ""}>± ${v} s</option>`).join("")}</select>
+        <button class="btn" id="lcPrev" aria-label="Earlier">‹</button><button class="btn" id="lcNext" aria-label="Later">›</button>
+        <select id="lcW" title="How far either side of the line" aria-label="How far either side of the line">${[1, 5, 10, 30, 60].map((v) => `<option value="${v}" ${v === S.tl.win ? "selected" : ""}>± ${v} s</option>`).join("")}</select>
         <button class="btn" id="lcR" title="Every log between a start and an end line">Range</button><button class="btn ico" id="lcMax"></button></div>
       <div class="lc-grid" id="lcGrid">${LOGS.map(([k, n]) => `<div class="lc"><div class="lc-h"><b>${n}</b><span class="muted small" id="lcn-${k}"></span></div><div class="lc-b" id="lc-${k}"></div></div>`).join("")}</div></div></div></div></div>`;
+  wireTlSeg();
   drawTimeline();
   const svg = $("#tlsvg");
   svg.addEventListener("wheel", (e) => {
@@ -1174,8 +1213,8 @@ function drawTimeline() {
   flush();
   // transitions and sleeps: a hard shutdown wins its pixel
   const L1 = L.trans, L2 = L.sleep, TR = { hard: 4, unknown: 3, restart: 2, shutdown: 1 };
-  const tipOf = (it) => `<b>${it.id} · ${TYPES[it.type].label}</b>${esc(it.subtype)}<br>${fmtTs(it.time_ts)} · ${Math.round(it.confidence * 100)}%${isSuspect(it) ? `<br>Drive caused it? ${esc(it.drive.cause_label)}` : ""}${hlCycle(it) ? ` · ${esc(it.drive.highlight_label)}` : ""}${it.software && it.type !== "sleep" && SW_CLS[it.software.strength] ? `<br>Trigger: ${esc(it.software.label)} (${esc(it.software.strength_label)})` : ""}`;
-  const span2 = (it) => (it.type === "sleep" ? [it.start_ts || it.end_ts, it.end_ts || it.start_ts] : [it.last_alive_ts || it.boot_ts, it.boot_ts]);
+  const tipOf = (it) => `<b>${it.id} · ${TYPES[it.type].label}</b>${esc(it.subtype)}<br>${fmtTs(it.time_ts)}${it.confidence ? ` · confidence ${confPct(it.confidence)}` : ""}${isSuspect(it) ? `<br>Drive before it: ${esc(it.drive.cause_label)}` : ""}${hlCycle(it) ? ` · ${esc(it.drive.highlight_label)}` : ""}${it.software && it.type !== "sleep" && SW_CLS[it.software.strength] ? `<br>Trigger: ${esc(it.software.label)} (${esc(it.software.strength_label)})` : ""}`;
+  const span2 = (it) => { const [a, b] = offOn(it); return it.type === "sleep" ? [a || b, b || a] : [a || b, b]; };
   const sleeps = [], trans = [];
   c.items.forEach((it) => { const [a, b] = span2(it); if (vis(a, b)) (it.type === "sleep" ? sleeps : trans).push(it); });
   bin(sleeps, (it) => clipX(...span2(it))[0], (it) => (it.open ? 1 : 0)).forEach(({ m: it, n }) => {
@@ -1193,7 +1232,7 @@ function drawTimeline() {
   const SEV = { missing: 5, reset: 4, error: 3, slow: 2, warning: 1 }, sev = (e) => (SEV[e.state] || 0) * 2 + (e.hl === "yes" ? 1 : 0);
   bin(c.storage_events.filter((e) => vis(T(e), T(e))), (e) => x(T(e)) + (isHl(e.hl) ? 3e6 : 0), sev).sort((p, q) => sev(p.m) - sev(q.m)).forEach(({ m: e, n }) => {
     const t = T(e), ok = e.state === "info", col = ok ? "var(--ok)" : STATE_COLOR[e.state] || "var(--warn)", l = isHl(e.hl) ? L.hl : L.drive;
-    const who = e.dev_basis !== undefined ? `<br>${esc(e.dev || "drive not identified")}${e.hl === "probably" ? " (probably)" : ""}` : "";
+    const who = e.dev_basis !== undefined ? `<br>${esc(e.dev || "drive not identified")}${e.hl === "probably" ? " (the only one)" : ""}` : "";
     const tip = `<b>${e.eid} · ${esc(e.label)}</b>${esc(e.provider)}${ok ? " · normal activity" : ""}<br>${fmt(e.time)}${who}${more(n)}`;
     out.push(ok ? `<rect class="hit ctxe" data-t="${t}" data-tip="${esc(tip)}" x="${x(t) - 1}" y="${l.y + 7}" width="2" height="${l.h - 14}" fill="${col}" opacity=".6"/>`
       : `<rect class="hit ctxe" data-t="${t}" data-tip="${esc(tip)}" x="${x(t) - 2}" y="${l.y + 4}" width="4" height="${l.h - 8}" rx="1.5" fill="${col}" ${e.hl === "probably" ? 'opacity=".6"' : ""}/>`);
@@ -1447,44 +1486,78 @@ async function loadFull(ix, i) {
 }
 
 /* ------------------------------------------------------------------ drive */
+/* a drive's card: what Windows' inventory event (Partition 1006) calls each field, in words and in the order a claim asks */
+const BUS = { 1: "SCSI", 3: "ATA", 7: "USB", 8: "RAID", 10: "SAS", 11: "SATA", 12: "SD", 13: "MMC", 14: "Virtual", 16: "Storage Spaces", 17: "NVMe", 19: "UFS" };
+function diskFacts(d) {
+  const gb = +d.Capacity / 1e9, maker = d.Manufacturer && !/^(nvme|ata|usb)$/i.test(d.Manufacturer.trim()) && !(d.Model || "").includes(d.Manufacturer) ? d.Manufacturer : "";
+  const known = ["Model", "first_seen", "source", "highlight", "Vendor", "Manufacturer", "Revision", "SerialNumber", "Capacity", "BusType", "DiskNumber"];
+  return [["Made by", maker], ["Firmware", d.Revision], ["Serial number", d.SerialNumber], ["Capacity", gb >= 1 ? `${Math.round(gb).toLocaleString()} GB` : d.Capacity],
+    ["Connection", BUS[d.BusType] || d.BusType], ["Disk number", d.DiskNumber], ...Object.entries(d).filter(([k]) => !known.includes(k))].filter(([, v]) => v != null && v !== "");
+}
+/* whether a drive event is on this drive: by its serial number when two drives share a name, else by the name; an event
+   that names only the maker belongs to that maker's drive when there is one */
+function onDrive(e, d, disks) {
+  if (e.dev_sn && d.SerialNumber) return e.dev_sn.trim() === String(d.SerialNumber).trim();
+  if (!e.dev) return false;
+  if (d.Model && (e.dev === d.Model || e.dev.endsWith(` ${d.Model}`))) return true;
+  return !!d.Vendor && e.dev === d.Vendor && disks.filter((x) => x.Vendor === d.Vendor).length === 1;
+}
 function tabDrive() {
   const c = S.c, hv = HV();
   const shows = [["all", "All activity"], ["problems", "Warnings & errors"], ["info", "Normal activity"],
     ...[...new Set(c.storage_events.map((e) => e.state))].filter((s) => s !== "info").map((s) => [s, s])];
-  const by = { yes: 0, probably: 0, no: 0, "": 0 };
-  c.storage_events.forEach((e) => (by[e.hl ?? ""] = (by[e.hl ?? ""] || 0) + 1));
   const known = c.storage_events.length && c.storage_events[0].hl !== undefined;
   const whoOpts = [["all", "All drives"], ["hl", `${hv} drive`], ["no", "Other drives"], ["none", "Not identified"]];
   $("#tabBody").innerHTML = `
-    ${c.disks.length ? `<div class="grid g3" style="margin-bottom:16px">${c.disks.map((d) => `<div class="card card-b disk ${d.highlight ? "sam" : ""}">
-      <div class="row" style="justify-content:space-between"><span class="muted small">${esc(d.source === "named in storage events" ? "Named in storage events" : "Disk seen in logs")} · ${fmt(d.first_seen, false)}</span>${d.highlight ? `<span class="chip sam">${esc(hv)}</span>` : d.Vendor ? `<span class="chip other">${esc(d.Vendor)}</span>` : ""}</div>
-      <div style="font-weight:700;font-size:15px;margin:3px 0 8px">${esc(d.Model || "Unknown model")}</div>
-      <dl class="kv">${Object.entries(d).filter(([k]) => !["Model", "first_seen", "source", "highlight", "Vendor"].includes(k)).map(([k, v]) => `<dt>${esc(k)}</dt><dd class="mono">${esc(v)}</dd>`).join("")}</dl></div>`).join("")}</div>`
+    ${c.disks.length ? `<div class="grid g3" id="stD" style="margin-bottom:16px">${c.disks.map((d, i) => `<div class="card card-b disk ${d.highlight ? "sam" : ""}">
+      <div class="row" style="justify-content:space-between;flex-wrap:nowrap"><span class="muted small">${esc(d.source === "named in storage events" ? "Named in events from" : "First seen")} ${fmt(d.first_seen, false)}</span>${d.highlight ? `<span class="chip sam">${esc(hv)}</span>` : d.Vendor ? `<span class="chip other">${esc(d.Vendor)}</span>` : ""}</div>
+      ${known ? `<button class="disk-b" data-d="${i}" aria-pressed="false" title="Show only this drive's events">${esc(d.Model || "Unknown model")}</button>` : `<div class="disk-b">${esc(d.Model || "Unknown model")}</div>`}
+      <dl class="kv">${diskFacts(d).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>${known ? `<div class="disk-n muted small" data-n="${i}"></div>` : ""}</div>`).join("")}</div>`
       : `<div class="note" style="margin-bottom:16px">No disk inventory events (Partition/Diagnostic 1006) in these logs — add that log to see model, firmware and serial, and to tie disk events to a drive by disk number.</div>`}
     <div class="card"><div class="card-h"><h3>Drive activity <span class="muted small" id="stN"></span></h3>
       <div class="row">${searchBox("stQ")}${known ? `<label class="muted small">Drive <select id="stW">${whoOpts.map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join("")}</select></label>` : ""}
         <label class="muted small">Show <select id="stF">${shows.map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join("")}</select></label></div></div>
-      ${known ? `<div class="card-b" style="padding-bottom:0"><div class="dsum">
-        <span class="chip sam">${esc(hv)}</span><b>${by.yes}</b><span class="muted">named or mapped by disk number</span>
-        <span class="chip samp">${esc(hv)}?</span><b>${by.probably}</b><span class="muted">probably (name no drive, only drive seen)</span>
-        <span class="chip other">other drive</span><b>${by.no}</b>
-        <span class="chip nodata">not identified</span><b>${by[""]}</b></div></div>` : ""}
+      ${known ? `<div class="card-b" style="padding-bottom:0"><div class="dsum" id="stS"></div></div>` : ""}
       <div class="tbl-wrap" style="max-height:calc(100vh - 420px)"><table class="t" id="stT"></table></div></div>`;
+  const many = c.disks.filter((d) => d.highlight).length > 1;      // two of the highlighted vendor's: then which one is said too
+  const where = (e) => (e.dev ? [(many || !isHl(e.hl)) && e.dev, e.dev_basis].filter(Boolean).join(" · ") : "not identified");
+  const mine = c.disks.map((d) => new Set(c.storage_events.filter((e) => onDrive(e, d, c.disks))));
   const draw = () => {
-    const f = $("#stF").value, w = $("#stW")?.value || "all", m = matcher(S.v.stQ);
-    const rows = c.storage_events.filter((e) => (f === "all" || (f === "problems" ? e.state !== "info" : e.state === f)) &&
+    const f = $("#stF").value, w = $("#stW")?.value || "all", m = matcher(S.v.stQ), pick = mine[S.v.stD];
+    $$("#stD .disk").forEach((el, i) => {
+      const on = i === S.v.stD, all = [...mine[i]], bad = all.filter((e) => e.state !== "info").length;
+      el.classList.toggle("on", on); el.querySelector("button")?.setAttribute("aria-pressed", on);
+      const n = el.querySelector(".disk-n");
+      if (n) n.textContent = `${all.length.toLocaleString()} event${all.length === 1 ? "" : "s"}, ${bad.toLocaleString()} warnings or errors · ${on ? "click for all drives" : "click to show"}`;
+    });
+    const rows = c.storage_events.filter((e) => (!pick || pick.has(e)) && (f === "all" || (f === "problems" ? e.state !== "info" : e.state === f)) &&
       (w === "all" || (w === "hl" ? isHl(e.hl) : w === "no" ? e.hl === "no" : !e.hl)) &&
       (!m || m([e.eid], `${e.label} ${e.provider} ${e.dev || ""} ${e.dev_basis || ""} ${e.channel}`))).reverse();   // latest first
     $("#stN").textContent = rows.length < c.storage_events.length ? `${rows.length.toLocaleString()} of ${c.storage_events.length.toLocaleString()}` : "";
+    const n = (hl) => rows.filter((e) => (e.hl || "") === hl).length;
+    if (known) $("#stS").innerHTML = [["yes", "sam", hv, "named, or mapped by disk number"], ["probably", "samp", hv, "names no drive, and it is the only one in the log"],
+      ["no", "other", "other drive"], ["", "nodata", "not identified"]].map(([hl, cls, l, t]) => [n(hl), cls, l, t]).filter(([k]) => k)
+      .map(([k, cls, l, t]) => `<span class="chip ${cls}">${esc(l)}</span><b>${k.toLocaleString()}</b>${t ? `<span class="muted">${t}</span>` : ""}`).join("");
     pageRows($("#stT"), `<thead><tr><th title="Latest first">Time (${tzLabel()}) ↓</th><th>ID</th><th>Meaning</th><th>Provider</th><th>Drive</th><th>Log</th><th>State</th><th>Near</th></tr></thead>`, rows, (e) => `
       <tr class="click ${e.state === "info" ? "info" : isHl(e.hl) ? "sam" : ""}" data-idx="${e.idx}"><td style="white-space:nowrap">${fmt(e.time)}</td><td class="mono">${eidTag(e.eid, e.provider)}</td><td>${esc(e.label)}</td>
         <td>${esc(e.provider.replace("Microsoft-Windows-", ""))}</td>
-        <td>${known ? `<span class="chips">${devBadge(e)}<span class="small">${esc(e.dev || "not identified")}</span></span><div class="muted small">${esc(e.dev_basis || "")}</div>` : '<span class="muted small">re-run to identify</span>'}</td>
+        <td>${known ? `<span class="chips">${devBadge(e)}<span class="muted small">${esc(where(e))}</span></span>` : '<span class="muted small">re-run to identify</span>'}</td>
         <td class="muted small">${esc(shortChan(e.channel))}</td><td>${stateChip(e.state)}</td><td class="near">${nearCell(tsOf(e.time))}</td></tr>`,
-      f === "all" && !m ? "No drive events in these logs." : "No drive events match.");
+      pick && !m ? `${f === "all" ? "No events" : f === "problems" ? "No warnings or errors" : "No events of this kind"} on this drive.${f === "all" || !pick.size ? "" : " Set Show to All activity to see its other events."}`
+        : f === "all" && !m ? "No drive events in these logs." : "No drive events match.");
   };
   onRows($("#stT"), (r) => openContext(r.dataset.idx, "Storage event"));
-  bind(["stQ", "stF", "stW"], draw); draw();
+  if (known && $("#stD")) $("#stD").onclick = (ev) => {      // a drive's card: only its events; again: every drive's
+    const el = ev.target.closest(".disk"); if (!el || String(getSelection())) return;
+    const i = $$("#stD .disk").indexOf(el);
+    S.v.stD = S.v.stD === i ? null : i;
+    if ($("#stW")) $("#stW").value = S.v.stW = "all";
+    draw();
+  };
+  S.v.stF ??= stProblems(c) ? "problems" : "all";      // what went wrong first; its routine activity is one choice away
+  bind(["stQ", "stF", "stW"], draw);
+  $("#stW")?.addEventListener("change", () => { S.v.stD = null; draw(); });      // the list's own choice of drive
+  draw();
 }
 
 /* ------------------------------------------------------------------ apps & updates */
@@ -1555,7 +1628,7 @@ const plural = (n, w) => `${n.toLocaleString()} ${w}${n === 1 ? "" : "s"}`;
    last (a click shows it on the timeline), what the drive's driver said and the message Windows wrote */
 function refBody(r, s) {
   const use = r?.use || s?.u;
-  return `${r?.learned ? '<div class="rline"><b>Meaning</b><span><span class="chip ai">learned by the AI</span> not checked by LENS\'s team: reject it in the AI panel (Learning) if it is wrong</span></div>' : ""}${r ? `<p class="rtext">${esc(r.text)}</p>` : `<p class="rtext muted">Not in LENS's reference yet${s?.m ? " — Windows' own words for it are below." : ", and Windows gave no message for it here: open one of these events to see its fields."}</p>`}
+  return `${r?.learned ? '<div class="rline"><b>Meaning</b><span><span class="chip ai">learned by the AI</span> The AI wrote this meaning. Whether the event counts is shown in the AI panel, under Learning: you can count or reject it there</span></div>' : ""}${r ? `<p class="rtext">${esc(r.text)}</p>` : `<p class="rtext muted">Not in LENS's reference yet${s?.m ? " — Windows' own words for it are below." : ", and Windows gave no message for it here: open one of these events to see its fields."}</p>`}
     ${use ? `<div class="rline"><b title="What LENS uses it for: the tab it feeds and what it counts as there">Used for</b><span>${esc(use)}</span></div>` : ""}
     ${s ? `<div class="rline"><b>In this case</b><span>${plural(s.n, "event")}${s.er ? ` · <em class="bad">${plural(s.er, "error")}</em>` : ""}${s.wa ? ` · <em class="warn">${plural(s.wa, "warning")}</em>` : ""}<br>
       <span class="nw">${s.n > 1 ? "first" : "at"} <a class="rjump" data-t="${esc(s.ft)}" title="Show it on the timeline">${fmt(s.ft)}</a></span>${s.n > 1 ? ` · <span class="nw">last <a class="rjump" data-t="${esc(s.lt)}" title="Show it on the timeline">${fmt(s.lt)}</a></span>` : ""}</span></div>`
@@ -1591,7 +1664,7 @@ function placePop(pop, el) {
 function showOnTimeline(t) {
   closeRefPop(); closeDrawer();
   const tl = (S.tl = S.tl || {});
-  tl.range = null; tl.cur = t;
+  tl.range = null; tl.cur = t; tl.view = "line";
   if (tl.t0 != null && (t < tl.t0 || t > tl.t1)) { const h = (tl.t1 - tl.t0) / 2; tl.t0 = t - h; tl.t1 = t + h; }
   S.tab = "timeline"; renderCase();
 }
@@ -1663,6 +1736,13 @@ function refRow(x) {
 }
 
 /* ------------------------------------------------------------------ data quality */
+/* Windows' wording of the events: where it stands, in a sentence */
+function wordsText() {
+  const w = S.words?.cid === S.c.id ? S.words : {};
+  return { done: `Windows' wording was added for ${(w.added || 0).toLocaleString()} events${w.seconds != null ? ` in ${w.seconds} s` : ""}.`,
+    failed: `Windows' wording could not be added: ${w.why || "no reason given"}.`, todo: "Windows' wording is still being added.",
+    reading: "Windows' wording is still being added." }[w.state] || "";
+}
 function tabQuality() {
   const c = S.c, g = c.integrity;
   const checks = [];
@@ -1674,6 +1754,11 @@ function tabQuality() {
   if ((g.renamed || []).length) checks.push(["info", `The PC was also logged as ${g.renamed.map(esc).join(", ")}`, "The same PC under another name earlier (renamed, or joined to a domain): its events are kept."]);
   if (g.duplicates) checks.push(["info", `${g.duplicates.toLocaleString()} duplicate event${g.duplicates > 1 ? "s" : ""} counted once`, "The same events were given twice: a log and its copy, or an archive overlapping the live log."]);
   if (fixes.length) checks.push(["info", `Clock wrong at ${fixes.length} boot${fixes.length > 1 ? "s" : ""}: times corrected`, fixes.map((x) => `Boot at ${fmt(x.time)}: ${x.events} event${x.events > 1 ? "s" : ""} moved by ${esc(x.delta)}${x.other_logs ? "" : " (System log only: the other logs' times there can't be told apart)"}`).join("<br>") + "<br>Windows corrected the clock after the boot; each moved event keeps the time it was logged with (TimeAsLogged)."]);
+  if (g.filtered) checks.push(["warn", "The System log looks filtered", "It holds errors and warnings but none of the ordinary events Windows writes all day. Shutdowns and starts are ordinary events: ask for the whole log."]);
+  if ((g.cut_files || []).length) checks.push(["warn", `${g.cut_files.length} file${g.cut_files.length > 1 ? "s" : ""} damaged or cut short`, g.cut_files.map((f) => `${esc(f.file)}: ${esc(f.error || "read up to where it breaks off")}`).join("<br>")]);
+  const bc = g.boot_check;
+  if (bc?.readings) checks.push(bc.off.length ? ["warn", `Windows' own uptime counter disagrees with ${bc.off.length} start${bc.off.length > 1 ? "s" : ""}`, `${bc.agree.toLocaleString()} of ${bc.readings.toLocaleString()} readings (event 6013) agree with the starts LENS found.`]
+    : ["ok", `Self-check passed: Windows' own uptime counter agrees with the starts LENS found (${bc.agree.toLocaleString()} of ${bc.readings.toLocaleString()} readings)`, ""]);
   checks.push(g.record_gaps.length ? ["warn", `${g.record_gaps.reduce((a, x) => a + x.missing, 0)} event records missing in ${g.record_gaps.length} gap(s)`, "Events inside these gaps are lost; verdicts near them are marked undetermined or lower confidence."]
     : ["ok", "No missing records (record IDs are continuous)", ""]);
   checks.push(g.clears.length ? ["warn", `Log cleared ${g.clears.length} time(s)`, g.clears.map((x) => fmt(x.time)).join(", ")] : ["ok", "Logs were not cleared", ""]);
@@ -1693,7 +1778,8 @@ function tabQuality() {
         <div class="card-h" style="border-top:1px solid var(--line-2)"><h3>Files</h3></div><div class="tbl-wrap"><table class="t"><thead><tr><th>File</th><th>Events</th><th title="Events whose message (Event Viewer's General text) was read">With message</th><th>Read with</th></tr></thead><tbody>
         ${c.sources.map((s) => `<tr><td class="mono" title="${esc(s.path)}">${esc(s.file)}</td><td>${s.error ? `<span style="color:var(--bad)">error</span>` : s.events.toLocaleString()}</td><td>${s.messages == null || s.error ? "—" : s.messages.toLocaleString()}</td><td class="muted">${esc(s.reader || "—")}</td></tr>`).join("")}
         </tbody></table></div>
-        ${c.skipped_files ? `<div class="muted small pad">${c.skipped_files.toLocaleString()} other log${c.skipped_files > 1 ? "s" : ""} in the folder skipped — only System, Application and Storport are read from a folder.</div>` : ""}</div>
+        ${c.analysis_seconds != null ? `<div class="muted small pad">Analysed in ${c.analysis_seconds} s${c.read_seconds != null ? `, ${c.read_seconds} s of it reading the files` : ""}. ${esc(wordsText())}</div>` : ""}
+        ${c.skipped_files ? `<div class="muted small pad">${c.skipped_files.toLocaleString()} other log${c.skipped_files > 1 ? "s" : ""} in the folder skipped — only System, Application, Storport and Partition are read from a folder.</div>` : ""}</div>
     </div>
     ${g.record_gaps.length ? `<div class="card" style="margin-top:16px"><div class="card-h"><h3>Record gaps</h3></div><div class="tbl-wrap"><table class="t">
       <thead><tr><th>Log</th><th>Missing</th><th>After record</th><th>Before record</th><th>Between</th></tr></thead><tbody>
@@ -1703,7 +1789,28 @@ function tabQuality() {
 
 /* ------------------------------------------------------------------ boot */
 function applyTheme(t) { document.documentElement.dataset.theme = t; store.set("theme", t); }
+/* whatever a mouse can click the keyboard can reach: cards and links without an address are buttons, rows open with
+   Enter. Marked as they are drawn. A button drawn again after its own key press gets the focus back */
+const CLICKABLE = "a:not([href]), .tile[data-f], .case-item, .hbar.trig, .cov[data-ch], .wrow, .lr, tr.click, tr.rfold, th[data-sort], #brandHome";
+function keyboard() {
+  const mark = (x) => { if (x.hasAttribute("tabindex")) return; x.tabIndex = 0; if (!/^(TR|TH)$/.test(x.tagName)) x.setAttribute("role", "button"); };
+  new MutationObserver((ms) => ms.forEach((m) => m.addedNodes.forEach((n) => {
+    if (!(n instanceof HTMLElement)) return;
+    if (n.matches(CLICKABLE)) mark(n);
+    $$(CLICKABLE, n).forEach(mark);
+  }))).observe(document.body, { childList: true, subtree: true });
+  document.addEventListener("keydown", (e) => {
+    if ((e.key !== "Enter" && e.key !== " ") || !e.target.matches?.(CLICKABLE)) return;
+    e.preventDefault(); e.target.click();
+  });
+  document.addEventListener("click", (e) => {
+    const el = e.detail === 0 && e.target.closest?.("button, a, [tabindex]"); if (!el) return;   // detail 0: a key, not the mouse
+    const same = (x) => x.className.split(" ")[0] === el.className.split(" ")[0] && x.id === el.id && JSON.stringify(x.dataset) === JSON.stringify(el.dataset);
+    setTimeout(() => { if (!el.isConnected && document.activeElement === document.body) $$(el.localName).find(same)?.focus(); });
+  }, true);
+}
 async function init() {
+  keyboard();
   // no longer kept: the last paths typed on the home screen, SMART check inputs
   try { Object.keys(localStorage).filter((k) => k === "wela.paths" || k.startsWith("wela.smart.")).forEach((k) => localStorage.removeItem(k)); } catch { /* ignore */ }
   const theme = store.get("theme", matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");

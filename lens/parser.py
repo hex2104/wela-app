@@ -6,22 +6,29 @@ Supported inputs
              optional `python-evtx` package.
   * .xml   - events exported as XML (wevtutil qe ... /f:xml, Event Viewer's
              "Save as XML", or LENS demo logs).
-On Windows each event also gets its message - the words Event Viewer shows on
-the General tab - rendered by this PC's Windows; python-evtx cannot render them.
+Several .evtx files are read at the same time, each parsed while Windows is still
+exporting it. Their messages - the words Event Viewer shows on the General tab -
+come later (read_messages, lens/messages.py): Windows words them one by one, and
+no verdict reads them.
 A path may be a file or a folder (searched recursively). From a folder only the
 FOLDER_LOGS are read; a file given by itself is always read.
 """
 from __future__ import annotations
 
+import codecs
+import locale
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import threading
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from typing import Iterable, Iterator, List, Tuple
 
-from .models import Event, no_gc, parse_time
+from .models import Event, iso, no_gc, parse_time
 
 _INVALID_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 MSG_MAX = 8000
@@ -29,9 +36,12 @@ SUPPORTED = (".evtx", ".xml")
 # A claim folder - often a copy of C:\Windows\System32\winevt\Logs - holds hundreds of logs; only these are read
 # from it. winevt\Logs names each file after its channel, with %4 for "/".
 FOLDER_LOGS = ("System", "Application", "Microsoft-Windows-Storage-Storport/Operational",
-               "Microsoft-Windows-Storage-Storport/Health")
+               "Microsoft-Windows-Storage-Storport/Health", "Microsoft-Windows-Partition/Diagnostic")   # the last names the drives
 
 
+WINDOWS = os.name == "nt"
+AT_ONCE = 4                           # .evtx files read at the same time
+MESSAGE_RESTARTS = 25                 # how often reading messages goes on after one Windows could not word
 _PIECE = 1 << 20                      # XML is read 1M characters at a time
 _TAGS: dict = {}
 
@@ -54,7 +64,7 @@ def _message(text: str | None) -> str:
 def _event_from_elem(ev: ET.Element, source: str) -> Event | None:
     system = None
     payload: dict = {}
-    msg = ""
+    msg = binary = ""
     for child in ev:
         name = _local(child.tag)
         if name == "System":
@@ -63,6 +73,8 @@ def _event_from_elem(ev: ET.Element, source: str) -> Event | None:
             n = 0
             for d in child:
                 if _local(d.tag) != "Data":
+                    if _local(d.tag) == "Binary":
+                        binary = (d.text or "").strip()
                     continue
                 key = d.get("Name")
                 if not key:
@@ -113,6 +125,9 @@ def _event_from_elem(ev: ET.Element, source: str) -> Event | None:
                     t = None
     if t is None:
         return None
+    # 6008: when Windows was last known to be running (engine.heartbeat); disk 51 and 153: why the I/O failed (codes.io_says)
+    if binary and (eid == 6008 or (eid in (51, 153) and prov.lower() == "disk")):
+        payload["Binary"] = binary
     # the same few names in every event: one copy of each instead of one per event
     return Event(time=t, channel=sys.intern(chan), provider=sys.intern(prov), eid=eid, rid=rid, level=level,
                  computer=sys.intern(comp), data=payload, msg=msg, source=source)
@@ -131,13 +146,15 @@ def parse_xml_file(path: str, tick=None) -> List[Event]:
         return _parse_pieces(iter(lambda: fh.read(_PIECE), ""), path, tick=tick, total=os.path.getsize(path))
 
 
-def _parse_pieces(pieces: Iterator[str], source: str, partial: bool = False, tick=None, total: int = 0) -> List[Event]:
+def _parse_pieces(pieces: Iterator[str], source: str, partial: bool = False, tick=None, total: int = 0,
+                  into: List[Event] = None) -> List[Event]:
     """Events from XML text that arrives in pieces. No copy of the whole text is made, and each event's elements
     are dropped as soon as it is read, so memory holds the events, not the XML.
-    tick(events read, fraction of total read) after each piece, when given."""
+    tick(events read, fraction of total read) after each piece, when given. into: a list to add them to, which keeps
+    those read before an error."""
     source = os.path.basename(source)
     p = ET.XMLPullParser(events=("end",))
-    out: List[Event] = []
+    out: List[Event] = [] if into is None else into
     first, wrapped, done = True, False, 0
     try:
         for s in pieces:
@@ -181,51 +198,119 @@ def _decode(raw: bytes) -> str:
     try:
         return raw.decode("utf-8")
     except UnicodeDecodeError:
-        import locale
         return raw.decode(locale.getpreferredencoding(False) or "cp1252", errors="replace")
 
 
-def _wevtutil(exe: str, path: str, fmt: str) -> Tuple[str, str]:
-    """(output, error) of wevtutil qe; error is "" when it read the whole log."""
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    proc = subprocess.run([exe, "qe", path, "/lf:true", f"/f:{fmt}", "/e:Events"],
-                          capture_output=True, creationflags=flags)
-    err = "" if proc.returncode == 0 else _decode(proc.stderr).strip() or f"wevtutil exit {proc.returncode}"
-    return _decode(proc.stdout), err
+class Partial(RuntimeError):
+    """A log that could only be read up to some point - a damaged file: what was read, and why it stopped."""
+
+    def __init__(self, events: List[Event], why: str):
+        super().__init__(why)
+        self.events = events
 
 
-def _parse_evtx_wevtutil(path: str, tick=None) -> List[Event]:
+def _decoded(pieces: Iterable[bytes]) -> Iterator[str]:
+    """A program's output as text, as it arrives: UTF-16 (wevtutil /uni:true), else UTF-8, else this PC's code page."""
+    dec = None
+    for raw in pieces:
+        if dec is None:
+            wide = "utf-16-be" if raw[:2] == b"\xfe\xff" else "utf-16-le" if raw[:2] == b"\xff\xfe" or raw[1:2] == b"\0" else ""
+            dec = codecs.getincrementaldecoder(wide or "utf-8")("replace" if wide else "strict")
+        held = dec.getstate()[0]          # the start of a character that the piece before ended in
+        try:
+            yield dec.decode(raw)
+        except UnicodeDecodeError:
+            dec = codecs.getincrementaldecoder(locale.getpreferredencoding(False) or "cp1252")("replace")
+            yield dec.decode(held + raw)
+
+
+def _tool() -> List[str]:
+    """Windows' event log tool, as the start of a command line."""
     exe = shutil.which("wevtutil")
     if not exe:
         raise RuntimeError("wevtutil not found")
-    # RenderedXml adds each event's message, worded by this PC's Windows (empty for a provider it does not have)
-    text, err = _wevtutil(exe, path, "RenderedXml")
-    if not err:
-        return parse_xml_text(text, path, tick=tick)
-    # it stopped part way (a provider whose messages Windows could not load): read every event, keep the words it got
-    raw, err = _wevtutil(exe, path, "xml")
-    if err:
-        raise RuntimeError(err)
-    events = parse_xml_text(raw, path, tick=tick)
-    words = {e.rid: e.msg for e in parse_xml_text(text, path, partial=True) if e.msg and e.rid is not None}
-    for e in events:
-        e.msg = words.get(e.rid, "")
+    return [exe]
+
+
+def _wevtutil(path: str, fmt: str, tick=None, total: int = 0, query: str = "", low: bool = False) -> Tuple[List[Event], str]:
+    """The events of an .evtx as wevtutil prints them -> (events, why it stopped: "" when it read the whole log).
+    fmt: "xml", or "RenderedXml" with each event's message. total: how many there are, for tick. low: at a lower priority,
+    for work in the background. In UTF-16, so that text in any language arrives whole; plainly, should that give nothing."""
+    events, why = _export(path, fmt, tick, total, query, low, ["/uni:true"])
+    return (events, why) if events or not why else _export(path, fmt, tick, total, query, low, [])
+
+
+def _export(path: str, fmt: str, tick, total: int, query: str, low: bool, more: List[str]) -> Tuple[List[Event], str]:
+    """One run of wevtutil, parsed while it is still running."""
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | (getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0) if low else 0)
+    args = _tool() + ["qe", path, "/lf:true", f"/f:{fmt}", "/e:Events"] + more + ([f"/q:{query}"] if query else [])
+    step = tick and (lambda n, _: tick(n, min(1.0, n / total) if total else None))
+    events: List[Event] = []
+    why, whole = "", False
+    with tempfile.TemporaryFile() as err:
+        proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err, creationflags=flags)
+        try:
+            _parse_pieces(_decoded(iter(lambda: proc.stdout.read(_PIECE), b"")), path, tick=step, into=events)
+            whole = True
+        except ET.ParseError as exc:         # its output ends or breaks part way: what came before that is good
+            why = f"its events can't be read past this point ({exc})"
+        finally:
+            if not whole:                    # or it was stopped from the page
+                proc.kill()
+            proc.stdout.close()
+            code = proc.wait()
+        err.seek(0)
+        said = _decode(err.read()).strip()
+    return events, said or why or ("" if code == 0 else f"wevtutil exit {code}")
+
+
+def _record_count(path: str) -> int:
+    """How many records Windows says are in the file, for the progress bar; 0 when it does not say."""
+    try:
+        r = subprocess.run(_tool() + ["gli", path, "/lf:true"], stdin=subprocess.DEVNULL, capture_output=True, timeout=30,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError):
+        return 0
+    m = re.search(r"numberOfLogRecords:\s*(\d+)", _decode(r.stdout))
+    return int(m.group(1)) if m else 0
+
+
+def _parse_evtx_wevtutil(path: str, tick=None) -> List[Event]:
+    """The events themselves, without their messages: Windows looks up and words every single one, which takes many times
+    longer than reading them. lens/messages.py adds them once the case is open."""
+    events, why = _wevtutil(path, "xml", tick, _record_count(path) if tick else 0)
+    if why:
+        raise Partial(events, why)
     return events
+
+
+def read_messages(path: str, tick=None, after: int = 0, only: int = 0) -> Iterator[Event]:
+    """The events of an .evtx again, each with its message as this PC's Windows words it (empty for a provider it does not
+    have). Where Windows gives up at an event whose message it cannot load, reading goes on after that one.
+    after: from this record ID on. only: just this record."""
+    for _ in range(MESSAGE_RESTARTS):
+        query = f"*[System[(EventRecordID={only})]]" if only else f"*[System[(EventRecordID>{after})]]" if after else ""
+        events, why = _wevtutil(path, "RenderedXml", tick, query=query, low=not only)
+        yield from events
+        if not why or only:
+            return
+        last = max((e.rid for e in events if e.rid is not None), default=after)
+        after = last + 1        # the one it could not word
 
 
 def _parse_evtx_powershell(path: str, tick=None) -> List[Event]:
     exe = shutil.which("powershell") or shutil.which("pwsh")
     if not exe:
         raise RuntimeError("PowerShell not found")
-    p = path.replace("'", "''")
-    # each event's XML with its message added the way RenderedXml carries it
+    # each event's XML with its message added the way RenderedXml carries it. The path goes in as a variable, never as
+    # part of the script: a file name can hold quotes
     script = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
-              f"Get-WinEvent -Path '{p}' -Oldest -ErrorAction SilentlyContinue | "
+              "Get-WinEvent -Path $env:LENS_LOG -Oldest -ErrorAction SilentlyContinue | "
               "ForEach-Object { $x = $_.ToXml(); $m = $null; try { $m = $_.Message } catch { }; "
               "if ($m) { $x = $x.Substring(0, $x.LastIndexOf('</Event>')) + '<RenderingInfo><Message>' + "
               "[Security.SecurityElement]::Escape($m) + '</Message></RenderingInfo></Event>' }; $x }")
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    proc = subprocess.run([exe, "-NoProfile", "-NonInteractive", "-Command", script],
+    proc = subprocess.run([exe, "-NoProfile", "-NonInteractive", "-Command", script], env={**os.environ, "LENS_LOG": path},
                           capture_output=True, creationflags=flags)
     if proc.returncode != 0 and not proc.stdout:
         raise RuntimeError(_decode(proc.stderr).strip() or "PowerShell failed")
@@ -253,17 +338,26 @@ def _parse_evtx_python(path: str, tick=None) -> List[Event]:
     return out
 
 
-def parse_evtx(path: str, tick=None) -> Tuple[List[Event], str]:
-    errors = []
-    readers = []
-    if os.name == "nt":
-        readers += [("wevtutil", _parse_evtx_wevtutil), ("powershell", _parse_evtx_powershell)]
-    readers.append(("python-evtx", _parse_evtx_python))
-    for name, fn in readers:
+def parse_evtx(path: str, tick=None) -> Tuple[List[Event], str, str]:
+    """-> (events, which reader read them, why Windows stopped part way: "" for a whole log). A damaged log still gives
+    everything before the damage - more, when the optional python-evtx, which reads past it, is installed."""
+    errors, part = [], None
+    readers = [("wevtutil", _parse_evtx_wevtutil), ("powershell", _parse_evtx_powershell)] if WINDOWS else []
+    for name, fn in readers + [("python-evtx", _parse_evtx_python)]:
+        if part and name == "powershell":      # it asks the same part of Windows: the same damage would stop it
+            continue
         try:
-            return fn(path, tick), name
-        except Exception as exc:  # try the next reader
+            events = fn(path, tick)
+        except Exception as exc:               # try the next reader
             errors.append(f"{name}: {exc}")
+            if getattr(exc, "events", None):
+                part = (exc.events, name, str(exc))
+            continue
+        if part and len(events) <= len(part[0]):
+            break
+        return events, name, part[2] if part else ""
+    if part:
+        return part
     raise RuntimeError("; ".join(errors))
 
 
@@ -272,8 +366,8 @@ def folder_log(name: str) -> bool:
     s = os.path.splitext(os.path.basename(name))[0].lower()
     if "%4" in s:                         # named after its channel: Microsoft-Windows-Storage-Storport%4Health
         return s.replace("%4", "/") in {c.lower() for c in FOLDER_LOGS}
-    if "storport" in s:                   # exported under a name of its own: Storport.evtx, Storport-Health.evtx
-        return True
+    if "storport" in s or (s.startswith("partition") or "partition-diagnostic" in s or "partition_diagnostic" in s):
+        return True                       # exported under a name of its own: Storport.evtx, Storport-Health.evtx, Partition.evtx
     if s.startswith("microsoft-"):        # another log named after its channel
         return False
     return bool(re.search(r"(?<![a-z])(system|application)", s))   # System.evtx, PC01_Application.evtx
@@ -306,39 +400,68 @@ def _size(path: str) -> int:
         return 0
 
 
+class _Reading:
+    """How far reading the logs has got, for progress("read", ...): files read at the same time report in one count."""
+
+    def __init__(self, files: List[str], progress):
+        self.names, self.progress = [os.path.basename(f) for f in files], progress
+        self.sizes = [_size(f) for f in files] if progress else []
+        self.events, self.frac, self.done = [0] * len(files), [None] * len(files), [False] * len(files)
+        self.lock = threading.Lock()
+
+    def tick(self, k: int, n: int, frac, done: bool = False) -> None:
+        if not self.progress:
+            return
+        with self.lock:
+            self.events[k], self.frac[k], self.done[k] = n, 1.0 if done else frac, done
+            now = next((i for i, d in enumerate(self.done) if not d), k)      # the first one still being read
+            all_ = sum((f or 0) * s for f, s in zip(self.frac, self.sizes)) / max(1, sum(self.sizes))
+            self.progress("read", file=self.names[now], i=now, n=len(self.names), events=sum(self.events),
+                          frac=self.frac[now], all=round(min(1.0, all_), 4))
+
+
 def load(paths: Iterable[str], progress=None) -> Tuple[List[Event], List[dict], List[str]]:
     """Return (events, per-file source info, files skipped in folders).
-    progress("read", file=, i=, n=, events=, frac=, all=): which file of how many, the events read so far, how far
-    into the file (None while Windows is still exporting a .evtx) and through all of them. It may raise to stop."""
+    progress("read", file=, i=, n=, events=, frac=, all=): the log being read, which of how many, the events read so far,
+    how far into it (None while that is not known) and through all of them, by size. It may raise to stop."""
     with no_gc():
         return _load(paths, progress)
 
 
 def _load(paths: Iterable[str], progress=None) -> Tuple[List[Event], List[dict], List[str]]:
-    events: List[Event] = []
-    sources: List[dict] = []
     files, skipped = expand_paths(paths)
-    sizes = [_size(f) for f in files] if progress else []
-    for k, f in enumerate(files):
+    read = _Reading(files, progress)
+
+    def one(k: int) -> Tuple[List[Event], dict]:
+        f, evs = files[k], []
         info = {"file": os.path.basename(f), "path": f, "events": 0, "reader": None, "error": None}
-        tick = None
-        if progress:   # all: how far through every file, by size - one big System log is most of the work
-            def tick(n, frac, name=info["file"], k=k):
-                done = sum(sizes[:k]) + (frac or 0) * sizes[k]
-                progress("read", file=name, i=k, n=len(files), events=len(events) + n, frac=frac,
-                         all=round(done / max(1, sum(sizes)), 4))
-            tick(0, 0.0 if f.lower().endswith(".xml") else None)
+        xml = f.lower().endswith(".xml")
+        read.tick(k, 0, 0.0 if xml else None)
         try:
-            if f.lower().endswith(".xml"):
-                evs = parse_xml_file(f, tick)
-                info["reader"] = "xml"
+            if xml:
+                evs, info["reader"] = parse_xml_file(f, lambda n, frac: read.tick(k, n, frac)), "xml"
             else:
-                evs, info["reader"] = parse_evtx(f, tick)
+                evs, info["reader"], cut = parse_evtx(f, lambda n, frac: read.tick(k, n, frac))
+                if cut:                        # damaged: what could be read of it, up to when
+                    info.update(cut=cut, until=iso(max(evs, key=lambda e: e.ts).time))
             info["events"] = len(evs)
             info["messages"] = sum(1 for e in evs if e.msg)
             info["channels"] = sorted({e.channel for e in evs})
-            events.extend(evs)
         except Exception as exc:
-            info["error"] = str(exc)
+            evs, info["error"] = [], str(exc)
+        read.tick(k, len(evs), 1.0, True)
+        return evs, info
+
+    # Windows exports several .evtx side by side while LENS parses them; .xml is parsed here alone, one after another
+    together = [k for k, f in enumerate(files) if not f.lower().endswith(".xml")]
+    got = {}
+    if len(together) > 1:
+        with ThreadPoolExecutor(min(AT_ONCE, len(together))) as pool:
+            got = dict(zip(together, pool.map(one, together)))
+    events: List[Event] = []
+    sources: List[dict] = []
+    for k in range(len(files)):
+        evs, info = got.get(k) or one(k)
+        events.extend(evs)
         sources.append(info)
     return events, sources, skipped

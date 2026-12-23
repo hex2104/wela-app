@@ -1,5 +1,5 @@
 /* LENS - the AI decision layer in a case.
-   A power cycle's panel: one AI card at the top - the likely cause, the AI's summary of this power cycle, "Is this the
+   A power cycle's panel: one AI card at the top - what the log points to, the AI's summary of this power cycle, "Is this the
    cause?" for the engineer, a question about it, and (folded) how LENS decided.
    The AI panel (the sparkle button): Summary - the whole case, or the power cycles you choose, each with its decision -
    and, under Learning, the case's event types the rules lack. lens/decision.py does the deciding. Loaded after ai.js. */
@@ -54,7 +54,7 @@ function decChip(d) {
   if (d.status === "review") return "";   // they differ: no tag - the card says who said what
   const [l, cls] = DEC_STATUS[d.status] || ["—", ""];
   const icon = d.status === "agree" || d.status === "confirmed" ? ICON.check : "";
-  return `<span class="chip dec ${cls}" title="${esc(d.why || "")}">${icon}${esc(l)}${d.cause ? ` · ${esc(aiCauseWord(d.cause))}` : ""}${d.probability != null ? `<em>${aiPct(d.probability)}</em>` : ""}</span>`;
+  return `<span class="chip dec ${cls}" title="${esc(d.why || "")}">${icon}${esc(l)}${d.cause ? ` · ${esc(aiCauseWord(d.cause))}` : ""}</span>`;
 }
 /* the same, short (the picker's rows): the engineer's cause, else the cause decided; nothing while they differ */
 function decMini(d) {
@@ -72,7 +72,8 @@ function decWhyShort(x) {
   return Object.entries(by).map(([c, ws]) => `${ws.join(" and ")} ${c === "unknown" ? "can't tell" : `${ws.length > 1 || ws[0] === "the rules" ? "say" : "says"} ${DEC_SAY[c]}`}`).join(", ");
 }
 
-/* ------------------------------------------------------------------ the Overview's AI summary of the case
+/* ------------------------------------------------------------------ the Overview's AI summary of the case: the last
+   row of the case summary (briefHtml in app.js), what CodeMate makes of the counted rows above it.
    The server writes it once, in the background, as soon as the case is analysed (or first opened, if the AI was not
    connected then) and keeps it with the case: opening the case again only reads it. While it is being written the card
    asks every 3 s. Write again asks for a new one. */
@@ -94,21 +95,22 @@ function ovSummary(again) {
     else if (was === "writing" && st.summary && DEC.for === cid && DEC.view) { DEC.view.summary = st.summary; decRedraw(); }
   }).catch((e) => { if (S.c?.id === cid && $("#ovAI")) $("#ovAI").innerHTML = ovShell(`<span class="muted small">${esc(e.message)}</span>`); });
 }
-const ovShell = (body, side = "") => `<div class="ovai-h"><span class="chip ai">${ICON.ai}AI</span><b>Summary</b><span class="spacer"></span>${side}</div><div class="ovai-b">${body}</div>`;
+const ovShell = (body, side = "") => `<div class="ovai-b">${body}</div>${side ? `<div class="ovai-h">${side}</div>` : ""}`;
 function ovDraw() {
   const box = $("#ovAI"), st = OVS.st; if (!box || !st) return;
   const sm = st.summary, simple = AI.audience === "simple", text = sm ? (simple ? sm.simple || sm.technical : sm.technical || sm.simple) : "";
+  const shown = text.replace(/^\s*[-*]\s+\*\*(What to )?check next\b.*$/gim, "").trim();   // summaries saved before Dec 2026 have that bullet
   let body, side = "";
   if (st.state === "writing") {
     body = `<div class="aib-wait"><span class="dots"><i></i><i></i><i></i></span><span class="muted small">CodeMate is writing a short summary of this case… ${fmtDur((Date.now() - st.t0) / 1000)}</span><button class="lnk" data-ov="stop">Cancel</button></div>`;
   } else if (text) {   // and, when writing a new one failed or was stopped, a line saying so
-    body = aiMd(text, null, sm.masked) + (st.error ? `<div class="ovai-err muted small">${st.error === "Stopped" ? "Writing a new one was stopped." : `Couldn't write a new one: ${esc(st.error)}.`} <button class="lnk" data-ov="again">Try again</button></div>` : "");
+    body = aiMd(shown || text, null, sm.masked) + (st.error ? `<div class="ovai-err muted small">${st.error === "Stopped" ? "Writing a new one was stopped." : `Couldn't write a new one: ${esc(st.error)}.`} <button class="lnk" data-ov="again">Try again</button></div>` : "");
     side = `<span class="muted small" title="${esc(sm.seconds != null ? `written in ${sm.seconds} s` : "")}">${esc([aiWhen(sm.time), sm.model].filter(Boolean).join(" · "))}</span>
       <button class="lnk" data-ov="aud">${simple ? "For an engineer" : "In simple words"}</button><button class="lnk" data-ov="again">Write again</button>`;
   } else if (st.state === "error") {
     body = `<span class="muted small">${st.error === "Stopped" ? "Stopped." : `The AI could not write the summary: ${esc(st.error)}.`}</span> <button class="lnk" data-ov="again">${st.error === "Stopped" ? "Write it" : "Try again"}</button>`;
   } else {
-    body = `<span class="muted small">${esc(st.why || "The AI is not connected")}. Once it is, a short summary of the case shows here.</span> <a data-ov="conn">Connection ›</a>`;
+    body = `<span class="muted small" title="${esc(st.why || "")}">Not connected. Everything above is worked out without it.</span> <button class="lnk" data-ov="conn">Connect ›</button>`;
   }
   box.innerHTML = ovShell(body, side);
   box.classList.toggle("off", !text && st.state !== "writing");
@@ -147,12 +149,12 @@ function fillCycleSec(id) {
   const reading = DEC.busy?.task === "review" && DEC.busy.cycle === id, text = decText(rv);
   const head = cf ? `<b>Cause</b>${aiCauseChip(cf.cause)}<span class="muted small">${esc(d.why)} · ${esc(aiWhen(cf.when))}</span><span class="spacer"></span><button class="lnk" data-undo="1">Undo</button>`
     : d.status === "review" ? `<b>Cause</b><span class="muted small">${esc(decWhyShort(x).replace(/^./, (ch) => ch.toUpperCase()))}</span>`
-      : `<b>Likely cause</b>${aiCauseChip(d.cause, d.probability)}<span class="muted small">${d.status === "agree" ? "the rules, the model and the AI agree" : "the rules and the model agree"}</span>`;
+      : `<b>The log points to</b>${aiCauseChip(d.cause)}<span class="muted small">${d.status === "agree" ? "the rules, the model and the AI agree" : "the rules and the model agree"}</span>`;
   const sum = reading ? `<div class="aib-wait"><span class="dots"><i></i><i></i><i></i></span><span class="muted small">The AI is reading ${esc(id)}'s events… <b id="decClock2">${fmtDur((Date.now() - DEC.busy.t0) / 1000)}</b></span><button class="lnk" data-stop="1">Cancel</button></div>`
     : text ? aiMd(text, decRefs(rv), rv.masked)
       : rv ? `<div class="muted small">The AI's answer could not be checked${rv.problems?.length ? `: ${esc(rv.problems.join(" · "))}` : ""}. ${ready ? '<button class="lnk" data-sum="1">Ask again</button>' : ""}</div>`
         : ready ? `<div class="aib-go"><button class="btn small primary" data-sum="1" ${aiAnyBusy() ? "disabled" : ""}>${ICON.ai} Summarize with AI</button><span class="muted small">CodeMate reads this power cycle's own events and cites them</span></div>`
-          : `<div class="muted small">The AI is not connected: the cause above is the rules' and the model's. <a data-ai="conn">Connect the AI ›</a></div>`;
+          : `<div class="muted small">The AI is not connected: the result above comes from the rules and the model. <a data-ai="conn">Connect the AI ›</a></div>`;
   box.innerHTML = `<div class="aib ${cf ? "done" : ""}">
       <div class="aib-h"><span class="chip ai">${ICON.ai}AI</span>${head}</div>
       ${cf?.note ? `<div class="aib-note">“${esc(cf.note)}”</div>` : ""}
@@ -199,8 +201,8 @@ function decMoreHtml(x) {
   const r = x.rules, m = x.model, rv = x.reviewer, refs = decRefs(rv);
   return `<div class="aib-m">
     <div class="voices">
-      <div class="voice"><span>Rules</span>${aiCauseChip(r.cause)}<small>${aiPct(r.confidence)} sure</small></div>
-      <div class="voice"><span>ML model${m?.v ? ` v${m.v}` : ""}</span>${m ? aiCauseChip(m.cause, m.p) : '<span class="muted small">no model yet</span>'}<small>${m ? "most likely cause" : ""}</small></div>
+      <div class="voice"><span>Rules</span>${aiCauseChip(r.cause)}<small>from the events below</small></div>
+      <div class="voice"><span>ML model${m?.v ? ` v${m.v}` : ""}</span>${m ? aiCauseChip(m.cause, m.p) : '<span class="muted small">no model yet</span>'}<small>${m ? "how sure it is" : ""}</small></div>
       <div class="voice"><span>AI reviewer</span>${rv ? (decValid(rv) ? aiCauseChip(rv.cause, rv.confidence) : '<span class="chip warning">can\'t check</span>') : '<span class="muted small">not asked</span>'}<small>${esc(rv?.verdict ? TYPES[rv.verdict]?.label || rv.verdict : "")}</small></div>
     </div>
     ${rv?.reasons?.length ? `<div class="dec-l">What the AI saw <span class="muted small">· ${rv.found} of ${rv.cited} citation${rv.cited === 1 ? "" : "s"} found in this power cycle's lists · click one to see it</span></div>
@@ -208,7 +210,7 @@ function decMoreHtml(x) {
     ${m ? `<div class="dec-l">The model's odds</div><div class="probs">${DEC_CAUSES.map((c) => `<div class="pb ${c === m.cause ? "on" : ""}"><span>${esc(aiCauseWord(c))}</span><div class="track"><b class="${AI_CAUSE[c][1]}" style="width:${Math.max(1, (m.probs?.[c] || 0) * 100)}%"></b></div><em>${aiPct(m.probs?.[c] || 0)}</em></div>`).join("")}</div>
       ${m.why?.length ? `<div class="why">${m.why.map(([w, s]) => `<span class="chip other" title="weight +${s}">${esc(w)}</span>`).join("")}</div>` : ""}` : ""}
     ${rv?.past?.length ? `<div class="dec-l">Past cases the AI was shown</div><ul class="past">${rv.past.map((p, i) => `<li><b>P${i + 1}</b> ${aiCauseChip(p.cause)} <span class="muted small">${esc(p.case_name)} ${esc(p.cycle)} · similarity ${p.similarity}</span></li>`).join("")}</ul>` : ""}
-    ${rv?.answer ? `<details class="ai-det"><summary>The AI's answer as it came</summary><pre class="data">${esc(rv.answer)}</pre></details>` : ""}</div>`;
+</div>`;
 }
 function decCardClick(e, id) {
   const t = e.target, on = (s) => t.closest(s);
@@ -426,24 +428,27 @@ function decTypesSecHtml() {
     decLoad().then(() => { if (aiOpen() && AI.view === "learn") drawAI(); }).catch(() => { /* shown when opened */ });
     return '<div class="sec"><h4>New event types in this case</h4><div class="loading"><div class="spin"></div></div></div>';
   }
-  const v = DEC.view, k = v.new_events.filter((x) => !x.learned && x.er + x.wa > 0).length;
-  return `<div class="sec"><h4 class="h4row"><span>New event types in this case · ${v.new_events.length}</span>
-      ${k && DEC.busy?.task !== "learn-all" ? `<button class="btn small" id="decLearnAll" ${!AI.st?.ready || aiAnyBusy() ? "disabled" : ""} title="Those Windows logged as errors or warnings">${ICON.ai} Learn ${k}</button>` : ""}</h4>
+  const v = DEC.view, L = v.learning || {}, todo = v.new_events.filter((x) => !x.learned && x.er + x.wa > 0).length;
+  clearTimeout(DEC.lrnT);
+  if (L.now) DEC.lrnT = setTimeout(() => { if (aiOpen() && AI.view === "learn") decRefresh(); }, 3000);      // the loop is at work: follow it
+  const on = L.now ? `<span class="muted small"><i class="spin ai-sp"></i>${esc(String(L.now.event || "").replace("Microsoft-Windows-", ""))} · ${(L.now.done || 0) + 1} of ${L.now.total || 1}</span>`
+    : L.paused ? '<span class="muted small">Paused</span>' : "";
+  return `<div class="sec"><h4 class="h4row"><span>New events LENS is learning</span><span class="spacer"></span>${on}
+      ${!L.paused && !L.now && todo && AI.st?.ready && DEC.busy?.task !== "learn-all" ? `<button class="btn small" id="decLearnAll" ${aiAnyBusy() ? "disabled" : ""}>${ICON.ai} Learn ${todo} now</button>` : ""}
+      <button class="lnk" id="decPause">${L.paused ? "Resume" : "Pause"}</button></h4>
     ${DEC.busy?.task === "learn-all" ? decProgHtml() : ""}${decTypesHtml(v)}</div>`;
 }
 function decTypesHtml(v) {
-  const all = v.new_events, rows = DEC.allTypes ? all : all.slice(0, 5), ready = AI.st?.ready;
-  const since = v.learned_since ? `<div class="flagbox info">${ICON.info}<span>${v.learned_since} event type${v.learned_since > 1 ? "s" : ""} learned since this case was analysed. <a id="decAgain">Analyze it again</a> to use ${v.learned_since > 1 ? "them" : "it"} in its rules.</span></div>` : "";
-  if (!all.length) return since + '<div class="muted small">Every event type in this case is in LENS\'s rules.</div>';
-  return `${since}<div class="muted small" style="margin:-4px 0 6px">Event IDs LENS's rules do not use. The AI says what each means and how serious it is; learned types join the rules, and the model learns their weight.</div>
+  const all = v.new_events.filter((x) => x.er + x.wa > 0 || x.learned), rows = DEC.allTypes ? all : all.slice(0, 5);
+  const since = v.learned_since ? `<div class="flagbox info">${ICON.info}<span>${v.learned_since} event${v.learned_since > 1 ? "s" : ""} of this case changed standing since it was analysed. <a id="decAgain">Analyze it again</a> to use what LENS knows now.</span></div>` : "";
+  if (!all.length) return since + '<div class="muted small">LENS knows every warning and error in this case.</div>';
+  return `${since}<div class="muted small" style="margin:-4px 0 6px">The AI says what each means, twice. Then the logs of all cases decide: it counts only if it comes before failures and not while a PC runs normally.</div>
     <div class="types">${rows.map((x) => {
       const L = x.learned, asking = DEC.busy?.event === `${x.provider}|${x.eid}`;
-      return `<div class="ty ${L?.status === "rejected" ? "off" : ""}"><div class="ty-h"><b class="mono">${eidTag(x.eid, x.provider)}</b><span class="ty-p">${esc(x.provider.replace("Microsoft-Windows-", ""))}</span>
-          <span class="muted small">${x.n.toLocaleString()}×</span>${x.er ? `<span class="chip error">${x.er} errors</span>` : ""}${x.wa ? `<span class="chip warning">${x.wa} warnings</span>` : ""}<span class="spacer"></span>
-          ${asking ? '<span class="dots sm"><i></i><i></i><i></i></span>' : L ? `<button class="lnk" data-learned="${esc(JSON.stringify({ provider: x.provider, eid: x.eid, status: L.status === "rejected" ? "active" : "rejected" }))}">${L.status === "rejected" ? "Put back" : "Reject"}</button>`
-            : `<button class="btn ghost small" data-learn="${esc(JSON.stringify({ provider: x.provider, eid: x.eid, log: x.log }))}" ${!ready || aiAnyBusy() ? "disabled" : ""}>${ICON.ai} Learn</button>`}</div>
-        ${L ? `<div class="ty-l"><b>${esc(L.title || "")}</b> <span class="chips"><span class="chip other">${esc(L.category)}</span><span class="chip ${aiSevCls[L.severity] || "nodata"}">${esc(L.severity)}</span>${L.drive_related ? '<span class="chip samp">drive</span>' : ""}</span><div class="muted small">${esc(L.meaning || "")}</div></div>`
-          : `<div class="muted small ty-m">${x.known_title ? `LENS: ${esc(x.known_title)} · ` : ""}${x.msg ? `Windows: “${esc(x.msg)}”` : "No message text"}</div>`}</div>`;
+      return `<div class="ty ${L?.status === "rejected" ? "off" : ""}"><div class="ty-h"><b class="mono">${eidTag(x.eid, x.provider)}</b><span class="ty-p">${L ? `<b>${esc(L.title || "")}</b>` : esc(x.provider.replace("Microsoft-Windows-", ""))}</span>
+          <span class="spacer"></span>${asking ? '<span class="dots sm"><i></i><i></i><i></i></span>' : L ? lrnChip(L) : '<span class="muted small">not asked yet</span>'}</div>
+        <div class="muted small ty-m" title="${esc(L?.meaning || "")}">${L ? esc(L.why || "") : x.msg ? `“${esc(x.msg)}”` : "No message text"}</div>
+        <div class="ty-a"><span class="muted small">${L ? `${esc(x.provider.replace("Microsoft-Windows-", ""))} · ` : ""}${(x.er + x.wa).toLocaleString()}× here</span><span class="spacer"></span>${L ? lrnActs(L) : ""}</div></div>`;
     }).join("")}</div>${all.length > 5 ? `<button class="lnk" id="decMoreTypes">${DEC.allTypes ? "Show fewer" : `Show all ${all.length}`}</button>` : ""}`;
 }
 /* Learning's clicks on the case's event types: true when handled */
@@ -453,22 +458,14 @@ function decTypesClick(e) {
   if (t.closest("#decStop")) { decCancel(); return true; }
   if (t.closest("#decMoreTypes")) { DEC.allTypes = !DEC.allTypes; drawAI(); return true; }
   if (t.closest("#decAgain")) { decAgain(t.closest("#decAgain")); return true; }
-  const ln = t.closest("[data-learn]"); if (ln) { decLearn(JSON.parse(ln.dataset.learn)); return true; }
+  if (t.closest("#decPause")) { decPause(); return true; }
   return false;
 }
-async function decLearn(ev) {
-  if (aiAnyBusy()) return toast("The AI is still answering");
-  const job = aiJob(), cid = S.c.id;
-  DEC.busy = { task: "explain", event: `${ev.provider}|${ev.eid}`, job, t0: Date.now() };
-  decRedraw();
-  try {
-    const r = await api("/api/ai/ask", { method: "POST", body: JSON.stringify({ task: "explain", case: cid, job, ...ev }) });
-    if (!r.ok) toast(`AI: ${r.error || "no answer"}`);
-    else if (r.learned) toast(`Learned: ${r.learned.title} · ${r.learned.category}, ${r.learned.severity}`);
-    else toast(`Not learned: ${(r.checked?.problems || ["the answer was not the JSON asked for"]).join(" · ")}`);
-  } catch (e) { toast(e.data?.cancelled ? "Stopped" : e.message); }
-  finally { DEC.busy = null; AI.learned = null; }
-  decRefresh();
+async function decPause() {
+  const L = DEC.view?.learning || {};
+  try { const r = await api("/api/ai/learning", { method: "POST", body: JSON.stringify({ paused: !L.paused, case: S.c?.id }) }); if (DEC.view) DEC.view.learning = r; toast(r.paused ? "Learning paused" : "Learning again"); }
+  catch (e) { toast(e.message); }
+  if (aiOpen()) drawAI();
 }
 async function decLearnAll() {
   if (aiAnyBusy()) return toast("The AI is still answering");
@@ -479,19 +476,11 @@ async function decLearnAll() {
   try {
     const r = await api("/api/ai/learn-all", { method: "POST", body: JSON.stringify({ case: cid, job }) });
     if (DEC.for === cid) DEC.view = r.view;
-    toast(`${r.done} of ${r.total} event types learned${r.failed ? ` · ${r.failed} failed` : ""}${r.stopped ? " · stopped" : ""}`);
+    toast(`${r.done} of ${r.total} explained${r.failed ? ` · ${r.failed} failed` : ""}${r.stopped ? " · stopped" : ""}`);
   } catch (e) { toast(e.data?.cancelled ? "Stopped" : e.message); }
   finally { clearInterval(poll); DEC.busy = null; DEC.prog = null; AI.learned = null; }
   decRedraw();
 }
 async function decAgain(a) {
-  a.textContent = "Analysing…"; a.style.pointerEvents = "none";
-  const id = S.c.id;
-  try {
-    await api(`/api/cases/${encodeURIComponent(id)}/reanalyze`, { method: "POST", body: JSON.stringify({ job: aiJob() }) });
-    toast("Analysed again with what LENS has learned");
-    DEC.p = null;
-    await openCase(id);
-    decRefresh();
-  } catch (e) { toast(e.message); a.textContent = "Analyze it again"; a.style.pointerEvents = ""; }
+  if (await again(a, "Analysed again with what LENS has learned")) { DEC.p = null; decRefresh(); }
 }

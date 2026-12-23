@@ -8,8 +8,9 @@
 <link rel="stylesheet" href="app.css">
 </head>
 <body class="out">
+<a class="skip" href="#main">Skip to the case</a>
 <header class="topbar">
-  <div class="brand" id="brandHome" title="New analysis">
+  <div class="brand" id="brandHome" role="button" tabindex="0" title="New analysis">
     <svg viewBox="0 0 32 32" class="logo" aria-hidden="true"><defs><linearGradient id="logoTile" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5c6ad0"/><stop offset="1" stop-color="#187682"/></linearGradient></defs><rect width="32" height="32" rx="8" fill="url(#logoTile)"/><circle cx="13.5" cy="13.5" r="7.5"/><path class="h" d="M19 19l6 6"/><path class="p" d="M8.6 14h2.3l1.5-3.4 2.4 6.4 1.5-3h1.3"/></svg>
     <div><div class="brand-name">LENS</div><div class="brand-sub">Log Event Navigation System</div></div>
   </div>
@@ -36,7 +37,7 @@
 </header>
 
 <div class="layout">
-  <aside class="sidebar">
+  <aside class="sidebar" aria-label="Cases">
     <button class="btn primary block" id="newBtn">
       <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg> New analysis
     </button>
@@ -45,22 +46,24 @@
   </aside>
 
   <div class="page">
-    <main id="main"></main>
+    <main id="main" tabindex="-1"></main>
     <footer class="foot">© 2026 NVMe Enabling</footer>
   </div>
 </div>
 
 <div id="drawerBack" class="drawer-back"></div>
-<aside id="drawer" class="drawer" aria-hidden="true"></aside>
+<aside id="drawer" class="drawer" role="dialog" aria-modal="true" aria-label="Details" inert></aside>
 <div id="dlgBack" class="dlg-back"></div>
-<div id="dlg" class="dlg" role="dialog" aria-modal="true" aria-label="Export"></div>
+<div id="dlg" class="dlg" role="dialog" aria-modal="true" aria-label="Export" inert></div>
 <div id="tooltip" class="tooltip"></div>
 <div id="refPop" class="refpop" role="dialog" aria-label="What this event ID means"></div>
-<div id="toast" class="toast"></div>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<div id="aiSaid" class="sr" role="status"></div>
 
 <script src="auth.js"></script>
 <script src="app.js"></script>
 <script src="ai.js"></script>
 <script src="decisions.js"></script>
+<script src="compare.js"></script>
 </body>
 </html>

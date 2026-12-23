@@ -6,15 +6,17 @@ and their levels, the apps' and updates' events, who asked for it and the logs' 
 it is a second opinion that learns, not an echo of the rules.
 
 It learns from two kinds of example (lens/decision.py gathers them):
-  * silver - the rules' verdict on every power cycle of every saved case, weighted by the rules' confidence: what the
-    rules know;
-  * gold - the causes engineers confirmed or corrected, weighted ten times more: where the rules are wrong.
+  * silver - every power cycle of every saved case, with how likely each cause is after what the rules and the AI reviewer
+    said of it. How far each of the two can be trusted is itself learned from the engineers' answers, and an answer reaches
+    the power cycles most like the one it was given for;
+  * gold - the causes engineers confirmed or corrected, weighted ten times more: where the others are wrong.
 Every event ID before a power cycle is an input too, so an event type the AI has just learned becomes a new input whose
 weight is learned the same way.
 
 Every version is kept in cases/_ai/models/ (v1.json, v2.json ... and index.json, which says which one is in use): a
 retrained model is promoted only when it does at least as well on the power cycles engineers confirmed since the one in
-use was made, and an engineer can roll back to any version.
+use was made, loses none of their older answers and still agrees with the rules where those are sure; and an engineer can
+roll back to any version.
 """
 from __future__ import annotations
 
@@ -25,18 +27,20 @@ import threading
 from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 
+from . import codes
 from .catalog import DEFAULTS
 
 CAUSES = ("drive", "software", "user", "power", "unknown")
-FEATURES_V = 1          # bump when features() changes: cached features are then made again
+FEATURES_V = 3          # bump when features() changes: cached features are then made again
 SOFTWARE_S = 900        # the minutes before power-off the rules read for software (catalog: software_window_s)
 NEAR_S = 10             # a drive problem this close to power-off
-STORAGE_BUGCHECKS = {"0x7A": "strong", "0x77": "strong", "0x7B": "strong", "0xED": "strong", "0xF4": "strong",
-                     "0x24": "possible", "0x9F": "possible", "0xEF": "possible", "0x133": "possible", "0x154": "possible"}
 HOW = (("long-press", "longpress"), ("during sleep", "asleep"), ("crash", "crash"), ("fast startup", "faststartup"),
        ("no stop events", "silent"), ("hung", "hung"), ("power loss", "powerloss"))
 FLAG_WORDS = (("missing record", "gap"), ("log starts", "logstart"), ("clock", "clock"), ("cleared", "cleared"),
               ("storport log does not cover", "nostorport"), ("inferred from", "inferred"))
+# the same notes, as a verdict's confidence says them (lens/confidence.py): what is missing around the power cycle
+WHY_KEYS = {"log_gap": "gap", "log_gap_hard": "gap", "gap_hides_it": "gap", "log_starts": "logstart", "clock_moved": "clock",
+            "kind_gap": "inferred", "kind_gap_clear": "inferred", "nothing_logged": "nothing", "slept_then_nothing": "nothing", "no_41": "no41"}
 NAMES = {"sig": "Power signal", "how": "How it ended", "bug": "Crash code", "flag": "Log note", "gap": "Off for",
          "boot": "Boot type", "drv": "Drive before", "aft": "Drive after", "ev": "Event", "lbl": "Drive event",
          "init": "Asked by", "sw": "Software", "swk": "App / update event"}
@@ -46,7 +50,7 @@ def _short(provider: str) -> str:
     return (provider or "").replace("Microsoft-Windows-", "").lower()
 
 
-def features(it: dict, bugchecks: dict = None) -> Dict[str, float]:
+def features(it: dict) -> Dict[str, float]:
     """What the model reads of one power cycle (not a sleep): names -> values, nearly all 1.0 (present)."""
     f: Dict[str, float] = {"bias": 1.0}
     for e in it.get("evidence_found") or []:
@@ -55,17 +59,17 @@ def features(it: dict, bugchecks: dict = None) -> Dict[str, float]:
     for word, name in HOW:
         if word in sub:
             f[f"how:{name}"] = 1.0
-    code = it.get("bugcheck")
-    if code:
-        try:
-            f[f"bug:{(bugchecks or STORAGE_BUGCHECKS).get(f'0x{int(code):X}', 'other')}"] = 1.0
-        except (TypeError, ValueError):
-            f["bug:other"] = 1.0
+    if it.get("bugcheck"):
+        says = codes.crash_says(it["bugcheck"], it.get("bugcheck_params") or [])
+        f["bug:drive" if says and says[0] else "bug:other"] = 1.0
     for fl in it.get("flags") or []:
         t = str(fl.get("text") or "").lower()
         for word, name in FLAG_WORDS:
             if word in t:
                 f[f"flag:{name}"] = 1.0
+    for w in it.get("confidence_why") or []:
+        if w.get("key") in WHY_KEYS:
+            f[f"flag:{WHY_KEYS[w['key']]}"] = 1.0
     gap = it.get("gap_s")
     if isinstance(gap, (int, float)):
         f["gap:short" if gap < 300 else "gap:long" if gap > 3600 else "gap:mid"] = 1.0
@@ -168,18 +172,22 @@ class Model:
         return cls({j: [float(v) for v in w] for j, w in (d.get("weights") or {}).items()}, d.get("meta"))
 
 
-def train(examples: List[Tuple[Dict[str, float], str, float]], epochs: int = 120, lr: float = 0.08,
+def train(examples: List[Tuple[Dict[str, float], object, float]], epochs: int = 120, lr: float = 0.08,
           l2: float = 0.002) -> Model:
-    """examples: (features, cause, weight). Full-batch gradient descent with Adam on the weighted cross-entropy, with an
-    L2 penalty so an input seen only once stays small. Identical examples are merged first."""
-    merged: Dict[tuple, float] = {}
-    for f, y, w in examples:
-        key = (tuple(sorted(f.items())), y)
-        merged[key] = merged.get(key, 0.0) + w
-    names = sorted({j for (fs, _) in merged for j, _ in fs})
-    col = {j: i for i, j in enumerate(names)}
+    """examples: (features, cause, weight); a cause is a name, or - when it is not settled - how likely each is, {cause:
+    share}. Full-batch gradient descent with Adam on the weighted cross-entropy, with an L2 penalty so an input seen only
+    once stays small. Examples with the same features are merged first."""
     K, ci = len(CAUSES), {c: k for k, c in enumerate(CAUSES)}
-    data = [([(col[j], x) for j, x in fs], ci[y], w) for (fs, y), w in merged.items() if y in ci]
+    merged: Dict[tuple, list] = {}
+    for f, y, w in examples:
+        shares = y if isinstance(y, dict) else {y: 1.0}
+        row = merged.setdefault(tuple(sorted(f.items())), [0.0] * K)
+        for c, q in shares.items():
+            if c in ci:
+                row[ci[c]] += w * q
+    names = sorted({j for fs in merged for j, _ in fs})
+    col = {j: i for i, j in enumerate(names)}
+    data = [([(col[j], x) for j, x in fs], [v / sum(row) for v in row], sum(row)) for fs, row in merged.items() if sum(row) > 0]
     total = sum(w for *_, w in data) or 1.0
     W = [[0.0] * K for _ in names]
     m = [[0.0] * K for _ in names]
@@ -196,8 +204,7 @@ def train(examples: List[Tuple[Dict[str, float], str, float]], epochs: int = 120
             mx = max(s)
             e = [math.exp(z - mx) for z in s]
             z = sum(e)
-            p = [q / z for q in e]
-            p[y] -= 1.0
+            p = [q / z - t for q, t in zip(e, y)]
             c = w / total
             for i, x in xs:
                 Gi = G[i]
@@ -212,6 +219,27 @@ def train(examples: List[Tuple[Dict[str, float], str, float]], epochs: int = 120
                 vi[k] = b2 * vi[k] + (1 - b2) * g * g
                 Wi[k] -= lr * (mi[k] / c1) / (math.sqrt(vi[k] / c2) + 1e-8)
     return Model({j: W[col[j]] for j in names})
+
+
+def rarity(examples: List[Dict[str, float]]) -> Dict[str, float]:
+    """How much each input tells: one that every power cycle has tells nothing, a rare one a lot."""
+    n, df = len(examples), {}
+    for f in examples:
+        for j in f:
+            df[j] = df.get(j, 0) + 1
+    return {j: math.log(1 + n / k) for j, k in df.items()}
+
+
+def alike(a: Dict[str, float], b: Dict[str, float], tells: Dict[str, float] = None) -> float:
+    """How alike two power cycles are, 0 to 1: what they share over all that either has, the telling inputs counting more."""
+    ka, kb = a.keys() - {"bias"}, b.keys() - {"bias"}
+    if not ka or not kb:
+        return 0.0
+    if not tells:
+        return len(ka & kb) / len(ka | kb)
+    most = max(tells.values())
+    w = {j: tells.get(j, most) for j in ka | kb}
+    return sum(w[j] for j in ka & kb) / sum(w.values())
 
 
 def right(model: Optional[Model], examples) -> int:

@@ -87,17 +87,31 @@ class DemoScenario(unittest.TestCase):
         self.assertEqual((got["Storport-Operational.xml"][0], got["Partition-Diagnostic.xml"][0]), (0, 0))
 
     def test_drive_brief(self):
-        """The panel's drive analysis: a few sentences, no questions, every lead the list under it shows."""
-        got = {t["id"]: engine.drive_brief(t, self.r["highlight_vendor"]) for t in transitions(self.r)}
-        self.assertEqual(got["T2"], "No drive warnings or errors in the 60 s before power-off or after boot.")
-        self.assertEqual(got["T5"], "10 drive warnings or errors in the 60 s before power-off: I/O retried x5, First I/O error in "
-                                    "a period x3, Reset to device x2. The drive is the likely cause, on the Samsung drive. 1 drive "
-                                    "warning or error in the first 60 s after boot: First I/O error in a period x1.")
-        self.assertIn("4 hardware warnings or errors in the 60 s before power-off: Corrected PCIe error x4.", got["T7"])
-        self.assertIn("Crash code 0x9F (DRIVER_POWER_STATE_FAILURE) is sometimes caused by storage.", got["T7"])
-        self.assertIn("Nothing points at the drive", got["T10"])
+        """The drive in the panel and the exports: what was logged, on which drive; no question and no guess."""
+        got = {t["id"]: " ".join(t["drive"]["points"]) for t in self.r["items"]}
+        self.assertEqual(got["T3"], "No drive warnings or errors in the 60 s before power-off or after boot.")
+        self.assertEqual(got["T2"], got["T3"] + " No Storport log covers this time: only the System log's drive events could be read.")
+        drive = "on the Samsung drive (SAMSUNG MZVL21T0HDEMO-00B00): "
+        self.assertEqual(got["T5"], f"10 drive warnings or errors in the 60 s before power-off, {drive}I/O retried x5, First I/O error in "
+                                    f"a period x3, Reset to device x2. 1 drive warning or error in the first 60 s after boot, {drive}"
+                                    "First I/O error in a period x1. 2 of the 10 before power-off name no drive: the Samsung drive is the "
+                                    "only drive in this boot. The one after boot names no drive: the Samsung drive is the only drive in "
+                                    "this boot.")
+        self.assertEqual(got["T7"], "4 hardware warnings or errors in the 60 s before power-off, in events that name no drive: "
+                                    "Corrected PCIe error x4. Healthy after boot.")      # 0x9F: its page names no storage
+        self.assertIn("2 drive warnings or errors in the 60 s before sleep, none of them tied to the Samsung drive", got["S3"])
+        self.assertIn("The log does not show how this session ended", got["T10"])
         self.assertTrue(got["T1"].startswith("The log has nothing before this boot."))
-        self.assertFalse(any("?" in b for b in got.values()))
+        self.assertEqual([k for k, b in got.items() if re.search(r"\?|\b(likely|possibl[ey]|probably|maybe|might|may)\b", b, re.I)], [])
+
+    def test_nothing_shown_is_a_guess(self):
+        """Every label, reason and note of a verdict says what is logged or that it is not: none hedges."""
+        said = []
+        for x in self.r["items"]:
+            d, s = x["drive"], x["software"]
+            said += [x["subtype"], d["cause_label"], d["effect_label"], d["highlight_label"], s["label"], s["strength_label"] or ""]
+            said += d["reasons"] + d["points"] + s["reasons"] + [f["text"] for f in x["flags"]] + [w["text"] for w in x["confidence_why"]]
+        self.assertEqual([t for t in said if re.search(r"\b(likely|possibl[ey]|probabl[ey]|maybe|perhaps|suspect\w*)\b", t, re.I)], [])
 
     def test_every_transition_classified_as_expected(self):
         got = {t["id"]: t for t in transitions(self.r)}
@@ -112,8 +126,8 @@ class DemoScenario(unittest.TestCase):
         self.assertEqual(len(sl), 5)
         self.assertEqual(sum(1 for x in sl if x["kind"] == "hibernate"), 1)
         self.assertTrue(any(x["open"] for x in sl))
-        rebuilt = [x for x in sl if any("rebuilt" in f["text"] for f in x["flags"])]
-        self.assertEqual(len(rebuilt), 2)
+        rebuilt = [x for x in sl if any(w["key"] == "sleep_entry_missing" for w in x["confidence_why"])]
+        self.assertEqual(len(rebuilt), 2)        # their start comes from the wake report, and the score says so
 
     def test_drive_correlation(self):
         t5 = next(t for t in self.r["items"] if t["id"] == "T5")
@@ -123,11 +137,11 @@ class DemoScenario(unittest.TestCase):
     def test_drive_cause_and_effect(self):
         d = {x["id"]: x["drive"] for x in self.r["items"]}
         for tid, cause in [("T5", "likely"), ("T8", "likely"), ("T7", "possible"), ("T9", "no_evidence"),
-                           ("T10", "no_evidence"), ("T1", "unknown"), ("T11", "unknown"), ("T2", "n/a"), ("S1", "n/a")]:
+                           ("T10", "unknown"), ("T1", "unknown"), ("T11", "unknown"), ("T2", "n/a"), ("S1", "n/a")]:
             with self.subTest(tid):
                 self.assertEqual(d[tid]["cause"], cause)
-                # only a quiet log gets the "does not clear the drive" caveat
-                self.assertEqual(any("does not clear the drive" in x for x in d[tid]["reasons"]), cause == "no_evidence")
+                # only a hard shutdown with a quiet log is told that a drive that froze could not log it
+                self.assertEqual(any("froze, its last events were never saved" in x for x in d[tid]["points"]), cause == "no_evidence")
         self.assertEqual(d["T5"]["effect"], "warnings")
         self.assertEqual(d["T5"]["before"]["events"][-1]["offset_s"], -17.0)
         self.assertEqual(self.r["counts"]["drive_likely"], 2)
@@ -143,7 +157,7 @@ class DemoScenario(unittest.TestCase):
     def test_samsung_drive_identified(self):
         d = {x["id"]: x["drive"] for x in self.r["items"]}
         self.assertEqual((d["T5"]["highlight"], d["T8"]["highlight"]), ("yes", "yes"))
-        self.assertTrue(any("on the Samsung drive" in x for x in d["T5"]["reasons"]))
+        self.assertTrue(any("on the Samsung drive" in x for x in d["T5"]["points"]))
         self.assertEqual(self.r["counts"]["hl_suspect"], 2)
         # the USB drive's error is pinned on it, the NTFS error (two drives present) on nothing
         s3 = d["S3"]
@@ -168,7 +182,7 @@ class DemoScenario(unittest.TestCase):
                 self.assertEqual((sw[tid]["trigger"], sw[tid]["strength"]), (trig, strength), sw[tid]["reasons"])
         self.assertEqual(sw["T3"]["initiator"]["process"], "TrustedInstaller.exe")
         self.assertEqual(sw["T3"]["confidence"], 1.0)
-        self.assertTrue(any("symptom of the drive" in x for x in sw["T8"]["reasons"]))
+        self.assertTrue(any(x.startswith("The drive had problems right before it too (Drive reset)") for x in sw["T8"]["reasons"]))
         self.assertTrue(any("lsass.exe" in x for x in sw["T16"]["reasons"]))
         self.assertIn("10 min after boot: Crash report: blue screen x1", sw["T7"]["reasons"])
         self.assertEqual(sw["S1"]["trigger"], "n/a")
@@ -191,8 +205,8 @@ class DemoScenario(unittest.TestCase):
         self.assertIn(b"LENS power-cycle report", html)
         self.assertIn(b"Power cycle details", html)
         self.assertIn(b"Trigger:</span> <b>", html)
-        self.assertIn(b"The drive is the likely cause, on the Samsung drive.", html)   # T5: the analysis, not questions
-        self.assertNotIn(b"Did the drive cause it?", html)
+        self.assertIn(b"10 drive warnings or errors in the 60 s before power-off, on the Samsung drive (SAMSUNG MZVL21T0HDEMO-00B00): I/O retried x5", html)   # T5
+        self.assertNotRegex(html.decode(), r"(?i)caused it\?|\bprobably\b|likely cause|\bpossibly\b")
         self.assertIn(b"class='sam'", html)
         x = report.to_xlsx(self.r)
         with zipfile.ZipFile(__import__("io").BytesIO(x)) as z:
@@ -235,7 +249,7 @@ class Rules(unittest.TestCase):
             boot("2026-01-01T18:01:00Z")
         t = transitions(run(e))[1]
         self.assertEqual(t["type"], "restart")
-        self.assertTrue(any("inferred" in f["text"] for f in t["flags"]))
+        self.assertEqual([w["key"] for w in t["confidence_why"]], ["kind_gap_clear"])     # said to be a guess
 
     def test_fast_startup(self):
         e = boot("2026-01-01T08:00:00Z") + [ev("2026-01-01T18:00:00Z", "User32", 1074, param5="restart"),
@@ -264,13 +278,13 @@ class Rules(unittest.TestCase):
         self.assertEqual(t["type"], "hard")
         self.assertIn("did not complete", t["subtype"])
 
-    def test_silent_end_inferred_low_confidence(self):
+    def test_silent_end_has_no_verdict(self):
+        """No stop event, and no 41 or 6008 at the next start: nothing in the log says how it ended, so LENS does not either."""
         e = boot("2026-01-01T08:00:00Z") + [ev("2026-01-01T10:00:00Z", "Service Control Manager", 7036)] + \
             boot("2026-01-01T10:30:00Z")
         t = transitions(run(e))[1]
-        self.assertEqual(t["type"], "hard")
-        self.assertEqual(t["subtype"], "Unexpected shutdown (no stop events)")   # named for what happened, not "Inferred"
-        self.assertLess(t["confidence"], 0.6)
+        self.assertEqual((t["type"], t["subtype"], t["confidence"]), ("unknown", engine.NOT_LOGGED, 0))
+        self.assertIn("Nothing was logged on either side", t["confidence_why"][0]["text"])
         self.assertTrue(t["needs_review"])
 
     def test_older_case_reads_with_todays_words(self):
@@ -299,7 +313,7 @@ class Rules(unittest.TestCase):
         self.assertEqual((pre["state"], pre["info_count"]), ("healthy", 1))
         self.assertEqual(pre["events"][0]["offset_s"], -30.0)
         self.assertIn("Opcode=42 (WRITE(10))", pre["events"][0]["fields"])
-        self.assertEqual((t["drive"]["cause"], t["drive"]["cause_label"]), ("no_evidence", "No drive evidence"))
+        self.assertEqual((t["drive"]["cause"], t["drive"]["cause_label"]), ("no_evidence", "No drive problem logged"))
 
     def test_drive_window_lists_every_event(self):
         """No cap on a power cycle's drive lists (they once stopped at 300)."""
@@ -343,7 +357,8 @@ class Rules(unittest.TestCase):
         ] + boot("2026-01-02T08:00:00Z")
         d = transitions(run(e))[1]["drive"]
         self.assertEqual((d["cause"], d["before"]["state"]), ("n/a", "error"))
-        self.assertTrue(any("orderly" in x for x in d["reasons"]))
+        self.assertEqual(d["cause_label"], "Stopped normally")
+        self.assertIn("The shutdown completed, so these did not cause it; check for failed writes or flushes.", d["points"])
 
     def test_xml_parser_unnamed_and_userdata(self):
         xml = ('<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event"><System><Provider Name="EventLog"/>'
@@ -417,7 +432,8 @@ class WhichDrive(unittest.TestCase):
         e = d["before"]["events"][0]
         self.assertEqual((e["hl"], e["vendor"], e["dev_basis"]), ("yes", "Samsung", "named in the event"))
         self.assertEqual((d["cause"], d["highlight"], d["highlight_label"]), ("possible", "yes", "Samsung drive"))
-        self.assertIn("These drive problems are on the Samsung drive", d["reasons"])
+        self.assertTrue(d["points"][0].startswith("1 drive warning or error in the 60 s before power-off, on the Samsung drive (Samsung SSD 980 PRO): "),
+                        d["points"][0])
 
     def test_samsung_part_number_without_the_name(self):
         e = self.drive(hard_cycle([storport("2026-01-01T09:59:40Z", ProductId="MZVL2512HCJQ-00B00")]))["before"]["events"][0]
@@ -426,7 +442,7 @@ class WhichDrive(unittest.TestCase):
     def test_other_vendor_is_not_highlighted(self):
         d = self.drive(hard_cycle([storport("2026-01-01T09:59:40Z", VendorId="NVMe", ProductId="WDC PC SN730 SDBQ")]))
         self.assertEqual((d["highlight"], d["before"]["events"][0]["vendor"]), ("no", "Western Digital"))
-        self.assertIn("These drive problems are on another drive, not the Samsung drive", d["reasons"])
+        self.assertIn(", on another drive (WDC PC SN730 SDBQ), not the Samsung drive: ", d["points"][0])
 
     def test_disk_number_through_the_inventory(self):
         e = hard_cycle([inv("2026-01-01T08:00:05Z", 0, SAMSUNG), inv("2026-01-01T08:00:05Z", 1, WD),
@@ -454,14 +470,29 @@ class WhichDrive(unittest.TestCase):
         e = [x for x in d["before"]["events"] if x["eid"] == 129][0]
         self.assertEqual((e["hl"], e["dev_basis"]), ("probably", "only drive in this boot"))
         self.assertEqual((d["cause"], d["highlight"]), ("likely", "probably"))
-        self.assertTrue(any("probably on the Samsung drive" in x for x in d["reasons"]))
+        self.assertRegex(d["points"][0], r", on the Samsung drive \(.+\): Reset to device x1\.$")
+        self.assertIn("The one before power-off names no drive: the Samsung drive is the only drive in this boot.", d["points"])
 
-    def test_without_inventory_only_disk_0_is_guessed(self):
+    def test_two_drives_in_one_window_are_counted_apart(self):
+        d = self.drive(hard_cycle([inv("2026-01-01T08:00:05Z", 0, SAMSUNG), inv("2026-01-01T08:00:05Z", 1, WD)]
+                                  + [ev(f"2026-01-01T09:59:{s}Z", "disk", 153, level=3, param1=f"\\Device\\Harddisk{n}\\DR{n}")
+                                     for s, n in ((20, 0), (30, 1), (40, 1))]))
+        self.assertTrue(d["points"][0].startswith("3 drive warnings or errors in the 60 s before power-off, 1 of them on the Samsung drive: "),
+                        d["points"][0])
+
+    def test_without_inventory_no_disk_is_guessed(self):
+        """Only the Partition log says which drive a disk number is. Without it, an event is the only drive's while the logs name
+        no other disk - or nobody's."""
         named = storport("2026-01-01T08:30:00Z", level=4, eid=505, ProductId="Samsung SSD 980")
         d = self.drive(hard_cycle([named, ev("2026-01-01T09:59:30Z", "disk", 153, level=3, param1="\\Device\\Harddisk1\\DR1"),
                                    ev("2026-01-01T09:59:40Z", "disk", 153, level=3, param1="\\Device\\Harddisk0\\DR0")]))
         got = [(x["dev_basis"].split(" - ")[0], x["hl"]) for x in d["before"]["events"]]
-        self.assertEqual(got, [("not identified", ""), ("only drive in these logs", "probably")])
+        self.assertEqual(got, [("not identified", ""), ("not identified", "")])
+        self.assertIn("only the Partition log says which drive Disk 0 is", d["before"]["events"][1]["dev_basis"])
+        nameless = ev("2026-01-01T09:59:50Z", "Microsoft-Windows-Ntfs", 50, level=2, DriveName="E:")     # it can be the other disk's
+        for others, want in (([], "probably"), ([ev("2026-01-01T09:00:00Z", "disk", 51, level=3, param1="\\Device\\Harddisk1\\DR1")], "")):
+            d = self.drive(hard_cycle([named, nameless] + others))
+            self.assertEqual([x["hl"] for x in d["before"]["events"]], [want])
 
     def test_whea_names_a_pci_device_but_is_never_guessed(self):
         d = self.drive(hard_cycle([inv("2026-01-01T08:00:05Z", 0, SAMSUNG),
@@ -579,7 +610,7 @@ class SoftwareTrigger(unittest.TestCase):
                                 app("2026-01-01T09:59:45Z", "Application Hang", 1002, param1="explorer.exe")],
                                PowerButtonTimestamp=1))
         self.assertEqual((s["trigger"], s["strength"], s["confidence"]), ("hang", "possible", 0.2))
-        self.assertTrue(any("symptom of the drive" in x for x in s["reasons"]))
+        self.assertTrue(any("apps and services stop when their drive does" in x for x in s["reasons"]))
 
     def test_update_still_installing_at_power_loss(self):
         start = ev("2026-01-01T09:50:00Z", "Microsoft-Windows-WindowsUpdateClient", 43, updateTitle="Update (KB5000002)")
@@ -643,12 +674,13 @@ class SoftwareTrigger(unittest.TestCase):
 
 
 class Folders(unittest.TestCase):
-    """From a folder only System, Application and Storport (Operational, Health) are read."""
+    """From a folder only System, Application, Storport (Operational, Health) and Partition (Diagnostic) are read."""
 
-    def test_only_the_four_logs_are_read_from_a_folder(self):
+    def test_only_the_five_logs_are_read_from_a_folder(self):
         read = ["System.evtx", "Application.evtx", "Microsoft-Windows-Storage-Storport%4Operational.evtx",
-                "Microsoft-Windows-Storage-Storport%4Health.evtx", "Storport.evtx", "PC01_System (1).evtx"]
-        skip = ["Security.evtx", "Setup.evtx", "Microsoft-Windows-Partition%4Diagnostic.evtx", "Intel-GFX-Info%4System.evtx",
+                "Microsoft-Windows-Storage-Storport%4Health.evtx", "Storport.evtx", "PC01_System (1).evtx",
+                "Microsoft-Windows-Partition%4Diagnostic.evtx", "Partition.evtx"]
+        skip = ["Security.evtx", "Setup.evtx", "Intel-GFX-Info%4System.evtx",
                 "Microsoft-Windows-Application-Experience%4Program-Telemetry.evtx",
                 "Microsoft-Windows-Storage-Storport%4Admin.evtx", "Microsoft-Windows-Ntfs%4Operational.evtx"]
         tmp = tempfile.mkdtemp()
@@ -665,8 +697,8 @@ class Folders(unittest.TestCase):
         tmp = tempfile.mkdtemp()
         demo.build(tmp)
         _, sources, skipped = parser.load([tmp])
-        self.assertEqual(sorted(s["file"] for s in sources), ["Application.xml", "Storport-Operational.xml", "System.xml"])
-        self.assertEqual([os.path.basename(x) for x in skipped], ["Partition-Diagnostic.xml"])
+        self.assertEqual(sorted(s["file"] for s in sources), ["Application.xml", "Partition-Diagnostic.xml", "Storport-Operational.xml", "System.xml"])
+        self.assertEqual(skipped, [])
 
 
 class TimelineLogs(unittest.TestCase):
@@ -944,7 +976,7 @@ class Progress(unittest.TestCase):
             t = threading.Thread(target=lambda: out.update(r=call("/api/demo", {"job": "job-1"})))
             t.start()
             self.assertTrue(reached.wait(20))
-            self.assertEqual(call("/api/progress/job-1"), (200, {"step": "classify", "events": 509}))
+            self.assertEqual(call("/api/progress/job-1"), (200, {"step": "classify", "events": 521}))
             self.assertEqual(call("/api/progress/job-1/cancel", {}), (200, {"ok": True}))
             release.set()
             t.join(20)
@@ -996,7 +1028,7 @@ class ChosenExports(unittest.TestCase):
                          ["Power cycles", "Drive windows", "Software windows"])
         self.assertEqual(self.sheets(report.to_xlsx(self.r, include={})), ["Summary"])   # a workbook needs a sheet
         html = report.to_html(self.r, include={"summary": True}).decode()
-        self.assertIn("Hard shutdown causes", html)
+        self.assertIn("Hard shutdowns by kind", html)
         for part in ("Power cycle details", "Log coverage", "Every drive warning"):
             self.assertNotIn(part, html)
         html = report.to_html(self.r).decode()   # the report's usual parts: no whole-log lists
@@ -1008,7 +1040,7 @@ class ChosenExports(unittest.TestCase):
         t5 = report.to_html(report.select(self.r, ["T5"]), include={"details": 1}).decode()
         self.assertIn("129 Reset to device", t5)
         self.assertIn("1006 Disk inventory", t5)                          # normal activity too, as the panel lists it
-        self.assertIn("The drive is the likely cause, on the Samsung drive.", t5)
+        self.assertIn("10 drive warnings or errors in the 60 s before power-off, on the Samsung drive (SAMSUNG MZVL21T0HDEMO-00B00): ", t5)
         self.assertIn("<h4>Confidence</h4>", t5)
         self.assertIn("Before power-off · since T4 boot", t5)              # the app lists, as the panel names them
         t3 = report.to_html(report.select(self.r, ["T3"]), include={"details": 1}).decode()   # an orderly restart

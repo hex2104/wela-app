@@ -13,7 +13,7 @@ from http.server import ThreadingHTTPServer
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from lens import ai, catalog, decision, demo, engine, ml, parser, proxy, report, server, store  # noqa: E402
+from lens import ai, catalog, decision, demo, engine, learning, ml, parser, proxy, report, server, store  # noqa: E402
 from lens import auth  # noqa: E402
 auth.ENABLED = False   # the sign-in is tested on its own: tests/test_auth.py
 from fake_proxy import FakeProxy  # noqa: E402
@@ -24,14 +24,15 @@ class Case(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.saved = (store.ROOT, ai.SETTINGS)
+        self.saved = (store.ROOT, ai.SETTINGS, learning.AUTO)
+        learning.AUTO = False      # the loop in the background has its own tests: tests/test_learning.py
         store.ROOT = os.path.join(self.tmp.name, "cases")
         ai.SETTINGS = os.path.join(self.tmp.name, "lens_ai.json")
         self.r = server.run_analysis(demo.build(os.path.join(self.tmp.name, "logs")), "Demo case")
         self.cid = self.r["id"]
 
     def tearDown(self):
-        store.ROOT, ai.SETTINGS = self.saved
+        store.ROOT, ai.SETTINGS, learning.AUTO = self.saved
         self.tmp.cleanup()
 
     def item(self, cid):
@@ -81,7 +82,7 @@ class TestModel(Case):
         decision.ensure_model()
         for cyc in ("T2", "T3", "T5", "T9"):
             decision.confirm(self.cid, self.r, cyc, decision.rule_cause(self.item(cyc)), by="Ana")
-        decision.confirm(self.cid, self.r, "T10", "unknown", note="the log just ends", by="Ana")   # a correction
+        decision.confirm(self.cid, self.r, "T15", "power", note="the site lost power", by="Ana")   # a correction
         self.assertEqual(decision.pending(), 5)
         out = decision.retrain("test")
         self.assertTrue(out["promoted"])
@@ -90,11 +91,26 @@ class TestModel(Case):
         self.assertEqual(decision.pending(), 0)
         self.assertEqual(ml.versions(decision.models_dir())["current"], 2)
         rows = {x["id"]: x for x in decision.case_view(self.cid, self.r)["items"]}
-        self.assertEqual((rows["T10"]["decision"]["status"], rows["T10"]["decision"]["cause"]), ("confirmed", "unknown"))
+        self.assertEqual((rows["T15"]["decision"]["status"], rows["T15"]["decision"]["cause"]), ("confirmed", "power"))
         ml.use(decision.models_dir(), 1)                                 # an engineer rolls back
         self.assertEqual(decision.model_card()["current"]["v"], 1)
         with self.assertRaises(ValueError):
             ml.use(decision.models_dir(), 9)
+
+    def test_a_correction_is_never_turned_away_for_what_the_check_left_out(self):
+        """With one small case, whichever verdict an engineer corrects, and to whatever: the new model is taken. It is tested
+        without the engineer's answers, but knows what the rules said of those power cycles, as the one in use does."""
+        for cyc, cause in (("T15", "power"), ("T10", "power"), ("T5", "power"), ("T11", "drive"), ("T9", "drive"), ("T16", "user")):
+            with self.subTest(cyc):
+                self.tearDown()
+                self.setUp()
+                decision.ensure_model()
+                for x in [x for x in ("T2", "T3", "T5", "T9", "T12") if x != cyc][:4]:
+                    decision.confirm(self.cid, self.r, x, decision.rule_cause(self.item(x)), by="Ana")
+                decision.confirm(self.cid, self.r, cyc, cause, by="Ana")
+                out = decision.retrain("test")
+                self.assertTrue(out["promoted"], out["entry"]["check"])
+                self.assertEqual(ml.current(decision.models_dir()).top(ml.features(self.item(cyc)))[0], cause)
 
     def test_similar_past_cases(self):
         decision.confirm(self.cid, self.r, "T8", "drive", note="resets then a forced power-off", by="Ana")
@@ -118,8 +134,12 @@ class TestLearned(Case):
     def test_learned_types_join_the_rules_carefully(self):
         self.write([
             {"provider": "Contoso-Filter", "eid": 500, "log": "s", "title": "Filter I/O timeout", "meaning": "m",
-             "category": "storage", "severity": "error", "drive_related": True, "status": "active"},
+             "category": "storage", "severity": "error", "drive_related": True, "status": "active", "backed": "logs"},
             {"provider": "Contoso-Agent", "eid": 42, "log": "a", "title": "Agent crashed", "meaning": "m",
+             "category": "app", "severity": "error", "status": "active", "backed": "engineer"},
+            {"provider": "Contoso-Agent", "eid": 44, "log": "a", "title": "Agent stalled", "meaning": "m",
+             "category": "app", "severity": "error", "status": "trial"},
+            {"provider": "Contoso-Agent", "eid": 45, "log": "a", "title": "From an earlier LENS", "meaning": "m",
              "category": "app", "severity": "error", "status": "active"},
             {"provider": "Contoso-Agent", "eid": 43, "log": "a", "title": "Agent heartbeat", "meaning": "m",
              "category": "app", "severity": "info", "status": "active"},
@@ -131,8 +151,10 @@ class TestLearned(Case):
         self.assertIn(["Contoso-Filter", 500, "Filter I/O timeout", "learned"], cfg["storage_events"])
         self.assertIn(["Contoso-Agent", 42, "Agent crashed", "app", "learned"], cfg["software_events"])
         self.assertFalse(any(r[1] == 43 for r in cfg["software_events"] if r[0] == "Contoso-Agent"))   # info: meaning only
+        self.assertFalse(any(r[1] in (44, 45) for r in cfg["software_events"] if r[0] == "Contoso-Agent"))   # the AI's word alone
         refs = {(r[1], r[2]): r[3] for r in cfg["references"]}
         self.assertEqual(refs[("Contoso-Agent", 43)], "Agent heartbeat")
+        self.assertEqual(refs[("Contoso-Agent", 44)], "Agent stalled")   # not counted, but named
         self.assertNotIn(("disk", 7), refs)                              # never over LENS's own meaning
         self.assertIn(["contoso-agent", 43], cfg["learned_refs"])        # marked as learned in the References tab
         self.assertFalse(any(r[0] == "Contoso-Old" for r in cfg["software_events"]))
@@ -140,7 +162,8 @@ class TestLearned(Case):
 
     def test_the_engine_counts_them_at_most_as_warnings(self):
         self.write([{"provider": "Contoso-Filter", "eid": 500, "log": "s", "title": "Filter I/O timeout",
-                     "meaning": "m", "category": "storage", "severity": "error", "drive_related": True, "status": "active"}])
+                     "meaning": "m", "category": "storage", "severity": "error", "drive_related": True, "status": "active",
+                     "backed": "logs"}])
         xml = ('<Events><Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event"><System>'
                '<Provider Name="Contoso-Filter"/><EventID>500</EventID><Level>{lvl}</Level>'
                '<TimeCreated SystemTime="2026-09-03T10:00:0{s}.000Z"/><EventRecordID>{s}</EventRecordID>'
@@ -214,6 +237,12 @@ class TestFlow(ProxyFlow):
         self.assertIn("plain words", sent[0]["content"])                 # the audience is in the instructions
         self.assertIn("THE POWER CYCLE THIS QUESTION IS ABOUT", sent[1]["content"])
         self.assertNotIn(self.r["computer"], json.dumps(sent))           # masked
+        for beside, pair in ((None, "T5 (failed) beside T4 (passed)"), ("T2", "T5 (failed) beside T2 (passed)"),   # as on the Compare tab
+                             ("T7", "T5 (failed) beside T4 (passed)"), ("T99", "T5 (failed) beside T4 (passed)")):  # T7 failed too
+            st, data = self.call("POST", "/api/ai/chat", {"case": self.cid, "cycle": "T5", **({"beside": beside} if beside else {}),
+                                                          "turns": [{"role": "user", "content": "Why did T5 fail?"}]})
+            self.assertEqual(st, 200, data)
+            self.assertIn(pair, self.fake.calls[-1]["messages"][1]["content"])
         st, data = self.call("POST", "/api/ai/chat", {"case": self.cid, "turns": [
             {"role": "user", "content": "Why?"}, {"role": "assistant", "content": "Because."},
             {"role": "user", "content": "And T7?"}]})
@@ -228,7 +257,7 @@ class TestFlow(ProxyFlow):
                                                      "eid": pick["eid"], "log": pick["log"]})
         self.assertEqual(data["learned"]["category"], "service")
         mine = next(x for x in decision.new_event_types(self.cid) if x["eid"] == pick["eid"])
-        self.assertEqual(mine["learned"]["status"], "active")
+        self.assertEqual((mine["learned"]["status"], mine["learned"]["asked"]), ("trial", 1))   # one answer never counts
         st, refs = self.call("GET", "/api/reference")
         self.assertFalse(any(r[6] for r in refs))   # LENS already had a meaning for it: the learned one does not replace it
 
@@ -251,10 +280,10 @@ class TestFlow(ProxyFlow):
             st, data = self.call("POST", "/api/ai/confirm", {"case": self.cid, "cycle": cyc, "by": "Ana",
                                                              "cause": decision.rule_cause(self.item(cyc))})
             self.assertIsNone(data["trained"])
-        st, data = self.call("POST", "/api/ai/confirm", {"case": self.cid, "cycle": "T10", "cause": "unknown", "by": "Ana"})
+        st, data = self.call("POST", "/api/ai/confirm", {"case": self.cid, "cycle": "T15", "cause": "power", "by": "Ana"})
         self.assertTrue(data["trained"]["promoted"])                    # the fifth answer retrains the model
         self.assertEqual(data["row"]["decision"]["status"], "confirmed")
-        st, data = self.call("POST", "/api/ai/confirm", {"case": self.cid, "cycle": "T10", "cause": None})
+        st, data = self.call("POST", "/api/ai/confirm", {"case": self.cid, "cycle": "T15", "cause": None})
         self.assertNotEqual(data["row"]["decision"]["status"], "confirmed")
 
         st, view = self.call("GET", f"/api/cases/{self.cid}/ai")
@@ -309,7 +338,11 @@ class TestOverviewSummary(ProxyFlow):
         self.assertEqual(data["state"], "done")
         self.assertTrue(data["summary"]["technical"])
         self.assertEqual(data["summary"]["for"], self.r["generated"])
-        self.assertIn("three or four sentences", self.fake.calls[-1]["messages"][-1]["content"])
+        asked = self.fake.calls[-1]["messages"][-1]["content"]
+        self.assertIn("twice, as bullets", asked)
+        self.assertIn("LENS'S OWN SUMMARY", asked)                       # the AI builds on what LENS counted
+        self.assertIn("T8 (failed) beside T4 (passed)", asked)           # and on where a failure and a normal stop part
+        self.assertTrue(all(x.startswith("- ") for x in data["summary"]["technical"].split("\n")), data["summary"])
         self.assertEqual(len(self.fake.calls), n + 1)
         for _ in range(3):                                               # opened again: read, nothing asked
             self.assertEqual(self.call("GET", f"/api/cases/{self.cid}/ai/summary")[1]["state"], "done")

@@ -1,7 +1,7 @@
 /* LENS - the AI panel (the sparkle button in the top bar), everything AI in one place:
      Summary     the whole case, or the power cycles you choose, with what LENS decided about each (decisions.js)
      Chat        any question about the case, one power cycle of it, or nothing in particular
-     Learning    the ML model (retrain, versions), engineers' answers, the event types the AI learned and the case's new ones
+     Learning    the ML model (retrain, versions), engineers' answers, the new event types: what the AI says, what the logs show
      Connection  CodeMate through the proxy (or OpenCode's program), tested before any case data is sent
    Also the pieces decisions.js shares: cause chips and the answer renderer (short Markdown, citations that point at the
    events). Loaded after app.js. */
@@ -34,7 +34,7 @@ async function aiCopy(text, what = "Copied") {
 function aiInline(s, refs, masked) {
   const codes = [];
   let h = esc(s).replace(/`([^`]+)`/g, (_, c) => `\u0000${codes.push(c) - 1}\u0000`);
-  h = h.replace(/\[((?:[ETS]\d+)(?:\s*[,;]\s*[ETS]\d+)*)\]/g, (_, g) => g.split(/\s*[,;]\s*/).map((t) => aiCite(t, refs)).join(""));
+  h = h.replace(/\[((?:[ETS]\d+)(?:\s*[,;]\s*[ETS]\d+)*)\]/g, (_, g) => g.split(/\s*[,;]\s*/).map((t) => aiCite(t, refs)).join(g.includes("E") ? "" : ", "));
   h = h.replace(/\[((?:PC|USER|SERIAL)-\d+|USER)\]/g, (m, t) => {
     const hit = (masked || []).find(([k]) => k === `[${t}]`);
     return `<span class="maskt" title="${esc(hit ? `Masked before sending: ${hit[1]}` : "Masked before sending")}">${esc(t)}</span>`;
@@ -236,7 +236,7 @@ function aiAskHtml() {
           <div class="muted small">${caseData ? "Power cycles, an error, an event ID, the SSD, memory: CodeMate answers from the case's logs (sent masked) and from what it knows, and says which is which. Click a citation to see its event." : "Any error, event ID, driver, SSD or memory question. Only what you type is sent."}</div></div></div>
         <div class="sugg">${sugg.map((x) => `<button class="fchip" data-q="${esc(x)}">${esc(x)}</button>`).join("")}</div></div>`}
       ${AI.busy?.task === "chat" ? aiWaitHtml() : ""}</div>
-    <div class="chat-in"><textarea id="aiText" rows="2" placeholder="Ask about ${AI.about === "cycle" ? esc(AI.cycle) : caseData ? "this case" : "event logs"}…  (Ctrl+Enter sends)">${esc(AI.text)}</textarea>
+    <div class="chat-in"><textarea id="aiText" rows="2" placeholder="Ask about ${AI.about === "cycle" ? esc(AI.cycle) : caseData ? "this case" : "event logs"}…" aria-label="Your question" title="Enter sends, Shift+Enter starts a new line">${esc(AI.text)}</textarea>
       <div class="col"><button class="btn primary" id="aiSend" ${aiAnyBusy() ? "disabled" : ""}>${ICON.ai} Ask</button>
         ${turns.length ? '<button class="btn ghost small" id="aiClear" title="Start a new conversation">New chat</button>' : ""}</div></div>
     ${st.log ? `<div class="muted small ai-foot">Every question and answer is logged on this PC: <span class="mono">${esc(st.log)}</span></div>` : ""}`;
@@ -277,7 +277,10 @@ function aiWireAsk() {
   $$("#aiAud button").forEach((x) => (x.onclick = () => { AI.audience = x.dataset.a; drawAI(); }));
   const ta = $("#aiText");
   ta.oninput = () => (AI.text = ta.value);
-  ta.onkeydown = (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) aiSend(); };
+  ta.onkeydown = (e) => {   // Enter asks, Shift+Enter starts a new line; an Enter that ends a Korean or Japanese word being typed does neither
+    if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229) return;
+    e.preventDefault(); aiSend();
+  };
   $("#aiSend").onclick = () => aiSend();
   $("#aiClear")?.addEventListener("click", () => { AI.chats[aiChatKey()] = []; drawAI(); });
   b.onclick = (e) => {
@@ -289,6 +292,7 @@ function aiWireAsk() {
     const a = e.target.closest("a.cyc"); if (a) return openDetail(a.dataset.id);
   };
   const ch = $("#aiChat"); ch.scrollTop = ch.scrollHeight;
+  ta.focus({ preventScroll: true }); ta.setSelectionRange(ta.value.length, ta.value.length);   // ready to type, also after an answer
 }
 async function aiSend(q) {
   const text = (q ?? AI.text).trim();
@@ -299,8 +303,10 @@ async function aiSend(q) {
   if (q == null) AI.text = "";
   const body = { job: aiJob(), audience: AI.audience, turns: turns.filter((t) => !t.error).map(({ role, content }) => ({ role, content })) };
   if (about !== "none" && S.c) { body.case = S.c.id; if (about === "cycle") body.cycle = AI.cycle; }
+  if (body.cycle && CMP.case === S.c.id && CMP.fail === body.cycle && CMP.pass) body.beside = CMP.pass;   // the pair on the Compare tab
   AI.busy = { task: "chat", job: body.job, t0: Date.now() };
   if (aiOpen()) drawAI();
+  $("#aiSaid").textContent = "Waiting for the AI";
   const tick = setInterval(() => { const c = $("#aiClock"); if (c && AI.busy) c.textContent = fmtDur((Date.now() - AI.busy.t0) / 1000); }, 500);
   try {
     const r = await api("/api/ai/chat", { method: "POST", body: JSON.stringify(body) });
@@ -309,7 +315,7 @@ async function aiSend(q) {
   } catch (e) {
     (AI.chats[key] = AI.chats[key] || []).push({ role: "assistant", content: "", error: e.data?.cancelled ? "Stopped" : e.message });
   } finally { clearInterval(tick); AI.busy = null; }
-  if (aiOpen()) drawAI(); else toast("The AI answered · open the AI panel to see it");
+  if (aiOpen()) { drawAI(); $("#aiSaid").textContent = "The AI answered"; } else toast("The AI answered · open the AI panel to see it");
 }
 async function aiCancel() {
   const b = AI.busy || (typeof DEC !== "undefined" && DEC.busy); if (!b) return;
@@ -330,16 +336,16 @@ function aiModelHtml(m, full = true) {
   return `<div class="mdl">
       <div class="mdl-h"><span class="mdl-v">v${cur.v}</span><div><b>ML model in use</b><div class="muted small">trained ${aiWhen(cur.time)} · ${cur.silver} rule verdicts + ${cur.gold} engineers' answers · ${cur.features} inputs</div></div>
         <span class="spacer"></span><button class="btn small" data-train="1" ${aiAnyBusy() || AI.training ? "disabled" : ""}>${AI.training ? "Training…" : "Retrain"}${m.pending ? ` <span class="badge">${m.pending} new</span>` : ""}</button></div>
-      <div class="mdl-stats"><div><b>${aiPct(cur.agree_rules)}</b><span>agrees with the rules</span></div><div><b>${cur.gold ? `${cur.gold_right}/${cur.gold}` : "—"}</b><span>engineers' answers it gets right</span></div><div><b>${m.learned}</b><span>event types learned</span></div></div>
+      <div class="mdl-stats"><div><b>${aiPct(cur.agree_rules)}</b><span>agrees with the rules</span></div>${cur.unseen ? `<div title="Each case was judged by a model trained without that case's answers. The rules alone: ${cur.unseen.rules} of ${cur.unseen.n}"><b>${cur.unseen.model}/${cur.unseen.n}</b><span>right on cases it had not seen (rules: ${cur.unseen.rules})</span></div>` : `<div><b>${cur.gold ? `${cur.gold_right}/${cur.gold}` : "—"}</b><span>engineers' answers it gets right</span></div>`}<div><b>${m.learned}</b><span>learned events that count</span></div></div>
       ${check ? `<div class="muted small">${esc(check)}</div>` : ""}
       ${full && m.versions?.length > 1 ? `<details class="ai-det"><summary>Versions · ${m.versions.length}</summary><ul class="vers">${m.versions.map((v) => `<li><b>v${v.v}</b><span class="chip ${v.status === "in use" ? "healthy" : v.status === "kept aside" ? "warning" : "nodata"}">${esc(v.status)}</span><span class="muted small">${esc(aiWhen(v.time))} · ${v.silver}+${v.gold} examples${v.check ? ` · ${v.check.share ? `${aiPct(v.check.new)} vs ${aiPct(v.check.old)}` : `${v.check.new}/${v.check.n} vs ${v.check.old}/${v.check.n}`}` : ""}</span>${v.status !== "in use" ? `<button class="lnk" data-use="${v.v}">Use this one</button>` : ""}</li>`).join("")}</ul></details>` : ""}
-      ${m.pending && m.pending < m.retrain_after ? `<div class="muted small">It retrains itself after ${m.retrain_after} new answers (${m.pending} so far).</div>` : ""}</div>`;
+      <div class="muted small">An answer that corrects it retrains it at once; ones that agree, after ${m.retrain_after}${m.pending ? ` (${m.pending} so far)` : ""}.</div></div>`;
 }
 function aiLearnHtml() {
   const m = AI.st?.model, lib = AI.lib, lrn = AI.learned;
-  return `<div class="sec"><h4>ML model · self-training</h4>${aiModelHtml(m)}
-      <div class="muted small" style="margin-top:8px">A new model is promoted only if it does at least as well on the power cycles engineers confirmed since the last one; otherwise the one in use stays.</div></div>
-    ${typeof decTypesSecHtml === "function" ? decTypesSecHtml() : ""}
+  return `${typeof decTypesSecHtml === "function" ? decTypesSecHtml() : ""}
+    <div class="sec"><h4>The model</h4>${aiModelHtml(m)}
+      <div class="muted small" style="margin-top:8px">A new version is used only if it gets no fewer of the engineers' answers right than the one before.</div></div>
     <div class="sec"><h4>Engineers' answers · ${lib ? lib.length : "…"}</h4>
       <div class="muted small" style="margin:-4px 0 8px">The model's training data, and the past cases the AI reviewer is shown.</div>
       ${!lib ? '<div class="loading"><div class="spin"></div></div>' : !lib.length ? '<div class="note">None yet. Open a power cycle: its AI card asks “Is this the cause?”</div>'
@@ -347,11 +353,18 @@ function aiLearnHtml() {
     ${lrn?.length ? `<div class="sec"><details class="ai-det"><summary>All event types the AI learned · ${lrn.length}</summary><div class="scrl lib">${lrn.map((r) => aiLearnedRow(r)).join("")}</div></details></div>` : ""}`;
 }
 const aiSevCls = { info: "info", warning: "warning", error: "error", critical: "error" };
-function aiLearnedRow(r, withProv = true) {
-  const off = r.status === "rejected";
-  return `<div class="lib-r ${off ? "off" : ""}">${withProv ? `<b class="mono">${esc(r.eid)}</b>` : ""}<span class="lib-t"><b>${esc(r.title || "")}</b>${withProv ? ` <span class="muted small">${esc(String(r.provider).replace("Microsoft-Windows-", ""))}</span>` : ""}<div class="muted small">${esc(r.meaning || "")}</div></span>
-    <span class="chips"><span class="chip other">${esc(r.category)}</span><span class="chip ${aiSevCls[r.severity] || "nodata"}">${esc(r.severity)}</span>${r.drive_related ? `<span class="chip samp">drive</span>` : ""}</span>
-    <button class="lnk" data-learned="${esc(JSON.stringify({ provider: r.provider, eid: r.eid, status: off ? "active" : "rejected" }))}">${off ? "Put back" : "Reject"}</button></div>`;
+/* where a learned event type stands (lens/learning.py): [word, chip] */
+const LRN = { active: ["Counts", "healthy"], trial: ["Watching", "info"], routine: ["Routine", "nodata"], noted: ["Name only", "nodata"],
+  unsure: ["AI unsure", "nodata"], rejected: ["Rejected", "nodata"] };
+const lrnChip = (r) => (r.ask ? '<span class="chip warning">Your call</span>' : `<span class="chip ${(LRN[r.status] || LRN.trial)[1]}">${(LRN[r.status] || LRN.trial)[0]}</span>`);
+/* what an engineer can do with it: settle it either way, or hand it back to the logs */
+function lrnActs(r) {
+  const b = (status, text) => `<button class="lnk" data-learned="${esc(JSON.stringify({ provider: r.provider, eid: r.eid, status }))}">${text}</button>`;
+  return r.backed === "engineer" ? b("auto", "Undo") : (r.status === "active" ? "" : b("active", "Count it")) + b("rejected", "Reject");
+}
+function aiLearnedRow(r) {
+  return `<div class="lib-r ${r.status === "rejected" ? "off" : ""}"><b class="mono">${esc(r.eid)}</b><span class="lib-t"><b>${esc(r.title || "")}</b> <span class="muted small">${esc(String(r.provider).replace("Microsoft-Windows-", ""))}</span>
+      <div class="muted small">${esc(r.why || "")}</div></span>${lrnChip(r)}<span class="acts">${lrnActs(r)}</span></div>`;
 }
 function aiWireLearn() {
   $("#aiBody").onclick = async (e) => {
@@ -367,7 +380,7 @@ async function aiSetLearned(body) {
   try {
     const r = await api("/api/ai/learned", { method: "POST", body: JSON.stringify({ ...body, by: aiUser() }) });
     AI.learned = r.learned; if (AI.st) AI.st.model = r.model;
-    toast(body.status === "rejected" ? "Rejected: it leaves the rules at the next analysis" : "Put back in the rules");
+    toast(body.status === "active" ? "It counts from the next analysis on" : body.status === "rejected" ? "Rejected: it never counts" : "Left to the logs again");
     if (typeof decRefresh === "function") decRefresh();
   } catch (e) { toast(e.message); }
 }

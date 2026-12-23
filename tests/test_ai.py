@@ -268,9 +268,22 @@ class TestTasks(AiCase):
                                                "drive_related": False, "use": "ignore", "confidence": 0.9}), q)
         self.assertEqual((c["category"], c["problems"]), ("service", []))
         s = ai_tasks.summary(self.r)
+        self.assertNotIn("Check next", s["prompt"])                                   # the Overview's: what was found, no to-do list
+        self.assertIn('**Check next:** the one', ai_tasks.summary(self.r, ids=["T5"])["prompt"])
         self.assertIn("Power cycles:", s["prompt"])
         self.assertNotIn(self.r["computer"], s["prompt"])
         self.assertEqual(ai_tasks.check_summary('{"technical": "a", "simple": "b"}', s)["problems"], [])
+
+    def test_summary_bullets_however_the_ai_writes_them(self):
+        def got(technical, simple="s"):
+            c = ai_tasks.check_summary(json.dumps({"technical": technical, "simple": simple}), {})
+            return c["technical"], c["problems"]
+        self.assertEqual(got(["**A:** one [T5]", "- two", "* three", "4. four\n  more", "", None]),
+                         ("- **A:** one [T5]\n- two\n- three\n- four more", []))
+        self.assertEqual(got({"What happened": "x", "The drive": "y"})[0], "- **What happened:** x\n- **The drive:** y")
+        self.assertEqual(got([{"label": "**A:**", "text": "x"}])[0], "- **A:** x")
+        self.assertEqual(got("An older answer, in sentences.")[0], "An older answer, in sentences.")
+        self.assertEqual(got([])[1], ["No technical summary"])
 
 
 class ProxyCase(unittest.TestCase):

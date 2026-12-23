@@ -27,34 +27,57 @@ from __future__ import annotations
 
 import bisect
 import re
+import struct
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Tuple
 
-from . import __version__, prepare, reference
-from .catalog import DEFAULTS
+from . import __version__, codes, prepare, reference
+from .catalog import DEFAULTS, crash_code
+from .confidence import Score
 from .models import Event, iso, no_gc, parse_time
 
 STATE_RANK = {"missing": 5, "reset": 4, "error": 3, "slow": 2, "warning": 1, "info": 0, "healthy": 0}
-BOOT_SIGNALS = {"BOOT_OS_START", "BOOT_LOG_START", "BOOT_OS_VERSION", "BOOT_TYPE"}
-CLEAN_SIGNALS = ["SHUTDOWN_REQUEST", "OS_STOP", "LOG_STOP", "KP_SHUTDOWN_INIT", "USER_LOGOFF"]
+# Kernel-Power 42 / 107 and Power-Troubleshooter 1 with target state 6 (shutdown) are a Fast Startup shutdown and the
+# start after it, not a sleep: Windows signs the user out and saves its core to the hibernation file
+FAST_TWIN = {"SLEEP_ENTER": "FAST_STOP", "SLEEP_RESUME": "FAST_RESUME", "SLEEP_REPORT": "FAST_REPORT"}
+FAST_BOOT = {"FAST_RESUME", "FAST_REPORT"}
+BOOT_SIGNALS = {"BOOT_OS_START", "BOOT_LOG_START", "BOOT_OS_VERSION", "BOOT_TYPE"} | FAST_BOOT
+CLEAN_SIGNALS = ["SHUTDOWN_REQUEST", "OS_STOP", "LOG_STOP", "KP_SHUTDOWN_INIT", "USER_LOGOFF", "FAST_STOP"]
 HARD_SIGNALS = ["KP_UNEXPECTED", "UNEXPECTED_PREV", "BUGCHECK"]
 # a boot marker after one of these belongs to a new boot: the session in between was running
-BREAK_SIGNALS = {"SHUTDOWN_REQUEST", "OS_STOP", "LOG_STOP", "KP_SHUTDOWN_INIT", "SLEEP_ENTER", "MS_ENTER"}
+BREAK_SIGNALS = {"SHUTDOWN_REQUEST", "OS_STOP", "LOG_STOP", "KP_SHUTDOWN_INIT", "SLEEP_ENTER", "MS_ENTER", "FAST_STOP"}
 # Kernel-Power 109's ShutdownActionType (Windows' POWER_ACTION): a number, the same in every language
 ACTION_KIND = {4: "shutdown", 5: "restart", 6: "shutdown"}
 ACTION_NAMES = {4: "shutdown", 5: "restart", 6: "power off"}
+# 41's SleepInProgress: the power state Windows was in or on its way to (its SYSTEM_POWER_STATE; older Windows: true / false).
+# 6 is no sleep: the PC was being shut down with Fast Startup
+GOING_TO = {2: "sleep S1", 3: "sleep S2", 4: "sleep S3", 5: "hibernate", 6: "shutdown with Fast Startup"}
 BOOT_TYPE_NAMES = {0: "Cold boot", 1: "Hybrid boot (Fast Startup)", 2: "Resume from hibernate"}
 # a hard shutdown with nothing logged around it, named for what happened (until 2026-12-07 these read "Inferred ...")
 SILENT_END = "Unexpected shutdown (no stop events)"
 SILENT_SLEEP = "Power lost during sleep/hibernate"
+# a normal shutdown that the next start calls unclean (41, 6008), because it could not go on from the saved state
+NOT_A_CRASH = "Fast Startup shutdown, next start failed"
+NO_CODE = "Crash, its code was not saved"              # volmgr 161: writing the crash dump failed
+NOT_LOGGED = "How it ended is not logged"               # neither a stop nor an unclean end: no verdict
 SILENT_END_FLAG = "Judged from what is missing: the session ends with no stop events, and the boot logged no 41/6008"
 SILENT_SLEEP_FLAG = ("Judged from what is missing: the machine was asleep and the next event is a fresh boot, "
                      "with no stop events and no 41/6008")
 RENAMED = {"Inferred: no stop events before boot": SILENT_END, "Power lost during sleep (inferred)": SILENT_SLEEP,
            "Inferred: log ends with no stop events and no 41/6008 on boot": SILENT_END_FLAG,
            "Inferred: machine was asleep and next event is a fresh boot, with no stop or 41/6008 events": SILENT_SLEEP_FLAG}
-CAUSE_LABELS = {"likely": "Likely", "possible": "Possibly", "no_evidence": "No drive evidence", "unknown": "Can't tell"}
+ENDS_UNLOGGED = "Shutdown started, end not logged"
+STOP_WORDS = {"SHUTDOWN_REQUEST": "a shutdown was asked for", "KP_SHUTDOWN_INIT": "the shutdown had started", "FAST_STOP": "Windows was "
+              "saved for Fast Startup", "USER_LOGOFF": "the user was signed out"}
+FAST_CUT = "Fast Startup shutdown, end not logged"
+EITHER = "Restart or shutdown (not logged which)"      # it stopped normally, and the time it was off fits both
+# what the log has of the drive right before it: said as logged, not as a guess at the cause. "likely" (it vanished, was
+# reset, reported errors, or the crash names it) and "possible" (it was slow or warned) are the names in the saved cases
+BEFORE_LABELS = {"missing": "Drive went missing", "reset": "Drive reset", "error": "Drive errors", "slow": "I/O retried",
+                 "warning": "Drive warnings"}
+CAUSE_LABELS = {"likely": "Crash points at the drive", "possible": "Hardware errors", "no_evidence": "No drive problem logged",
+                "unknown": "Not in the log", "n/a": "Stopped normally"}
 EFFECT_LABELS = {"missing": "Drive missing after {on}", "errors": "Errors after {on}", "warnings": "Warnings after {on}",
                  "none": "Healthy after {on}", "unknown": "No data after {on}"}
 # SCSI opcodes as seen in Storport events (NVMe I/O is translated to SCSI by stornvme)
@@ -67,7 +90,7 @@ SCSI_OPS = {0x00: "TEST UNIT READY", 0x03: "REQUEST SENSE", 0x12: "INQUIRY", 0x1
 FIELD_HINTS = ("description", "opcode", "status", "sense", "asc", "error", "reason", "latency", "duration", "timeout", "reset")
 
 # ---- drive identity
-HL_LABELS = {"yes": "{v} drive", "probably": "Probably the {v} drive", "no": "Another drive",
+HL_LABELS = {"yes": "{v} drive", "probably": "{v} drive (the only one)", "no": "Another drive",
              "unknown": "Drive not identified", "none": "No drive problems"}
 GENERIC_VENDOR_IDS = {"NVME", "ATA", "SCSI", "STANDARD", "(STANDARD DISK DRIVES)", "GENERIC"}
 _HARDDISK = re.compile(r"(?<![A-Za-z])Harddisk(\d+)(?![0-9A-Za-z])", re.I)   # \Device\Harddisk0\DR0, not HarddiskVolume3
@@ -91,12 +114,13 @@ TRIGGER_LABELS = {
     "hardware": "Hardware reason given", "power": "Power reason given", "unstable": "System unstable",
     "update_running": "Update was installing", "install_running": "Install was running",
     "hang": "Apps / services hung", "crash": "App crashed", "driver": "Display driver timeout",
+    "battery": "Battery empty", "heat": "Too hot",
     "not_logged": "Request not logged", "none": "No trigger found", "unknown": "Undetermined", "n/a": "n/a",
 }
-STRENGTH_LABELS = {"confirmed": "Confirmed", "likely": "Likely", "possible": "Possibly", "none": "No trigger found",
+STRENGTH_LABELS = {"confirmed": "Confirmed", "likely": "Logged by Windows", "possible": "Seen before it", "none": "No trigger found",
                    "unknown": "Undetermined", "n/a": "n/a"}
 # the trigger labels of a case analysed before 16 Dec 2026 -> today's (upgrade(); the page does the same)
-RELABEL = {"Not logged": "Request not logged", "No software evidence": "No trigger found", "Can't tell": "Undetermined"}
+RELABEL = {"Likely": STRENGTH_LABELS["likely"], "Possibly": STRENGTH_LABELS["possible"], "Not logged": "Request not logged", "No software evidence": "No trigger found", "Can't tell": "Undetermined"}
 # Windows Error Reporting 1001 event names -> (kind, label)
 WER_KINDS = {"bluescreen": ("bluescreen", "Crash report: blue screen"),
              "livekernelevent": ("kernel", "Kernel problem report (LiveKernelEvent)"),
@@ -105,7 +129,7 @@ WER_KINDS = {"bluescreen": ("bluescreen", "Crash report: blue screen"),
              "apphangb1": ("hang", "Hang report"), "apphangxprocb1": ("hang", "Hang report"),
              "moapphang": ("hang", "Hang report")}
 SW_ERROR = {"crash", "critical", "bluescreen", "fail"}
-SW_WARN = {"hang", "kernel", "driver", "memory", "reboot"}
+SW_WARN = {"hang", "kernel", "driver", "memory", "reboot", "battery", "heat"}
 SW_FOUND = ("confirmed", "likely", "possible")
 ACCOUNT_LABELS = {"user": "user account", "system": "Windows itself", "service": "a Windows service",
                   "computer": "the computer's own account"}
@@ -169,6 +193,46 @@ def _try_time(v) -> Optional[datetime]:
 
 def _flag(sev: str, text: str) -> dict:
     return {"severity": sev, "text": text}
+
+
+def _and(xs: List[str]) -> str:
+    return ", ".join(xs[:-1]) + " and " + xs[-1] if len(xs) > 1 else "".join(xs)
+
+
+def heartbeat(e: Event) -> Optional[float]:
+    """When Windows was last known to be running before an unexpected shutdown: 6008's binary data starts with that moment
+    twice, as Windows SYSTEMTIMEs - in local time, as its message says it, and in UTC. None when it isn't there, or the
+    two are not a time zone apart."""
+    try:
+        raw = bytes.fromhex(str(e.data.get("Binary") or "").strip())
+        local, utc = (datetime(y, mo, d, h, mi, s, ms * 1000, timezone.utc)
+                      for y, mo, _, d, h, mi, s, ms in struct.iter_unpack("<8H", raw[:32]))
+    except (ValueError, struct.error):
+        return None
+    apart = (local - utc).total_seconds()
+    return utc.timestamp() if abs(apart) <= 15 * 3600 and apart % 900 == 0 else None
+
+
+def pressed_at(data: dict) -> Optional[float]:
+    """When the power button was last pressed while Windows ran: 41's PowerButtonTimestamp, a Windows FILETIME (UTC). None
+    when it was not pressed, or the number is no time."""
+    t = (_int(data.get("PowerButtonTimestamp"), 0) or 0) / 1e7 - 11644473600
+    return t if 946684800 <= t < 4102444800 else None      # 2000 to 2100
+
+
+def _status(data: dict) -> str:
+    """The status of Kernel-Boot 29 and 16, as Windows' messages write it: 0xC00000D4."""
+    n = _int(data.get("FailureStatus"))
+    return f"0x{n:X}" if n else str(data.get("FailureStatus") or "")
+
+
+def _saved_state(failed: Optional[Event], f41: dict) -> str:
+    """Where Windows says that a start could not go on from the state it had saved: Kernel-Boot 29 or 16, or the same status
+    in event 41 (BootAppStatus). "" when nothing says so."""
+    if failed is not None:
+        return f"Kernel-Boot {failed.eid}" + (f", status {_status(failed.data)}" if _status(failed.data) else "")
+    status = _int(f41.get("BootAppStatus"), 0)
+    return f"event 41, BootAppStatus 0x{status:X}" if status else ""
 
 
 def _clamp(x: float) -> float:
@@ -293,6 +357,7 @@ class Analyzer:
                          [_rx(x) for x in rule.get("models", [])]) for name, rule in self.cfg.get("drive_vendors", [])]
         self.critical = {p.lower() for p in self.cfg.get("critical_processes", [])}
         self._requests: Dict[int, Event] = {}
+        self.more_crashes = {_int(k): str(v[0] if isinstance(v, list) else v) for k, v in (self.cfg.get("storage_bugchecks") or {}).items()}
 
     # ------------------------------------------------------------------ 1. tagging
     def tag(self):
@@ -315,6 +380,8 @@ class Analyzer:
         for e in self.events:
             p = e.provider.lower()
             e.signal = sig.get((p, e.eid))
+            if e.signal in FAST_TWIN and _int(e.data.get("TargetState")) == 6:
+                e.signal = FAST_TWIN[e.signal]
             # an event type the AI learned counts only when Windows logged it as a warning or an error
             if (p, e.eid) in sw and (sw[(p, e.eid)][2] != "learned" or e.level in (1, 2, 3)):
                 e.software = self._software_tag(e, *sw[(p, e.eid)])
@@ -333,6 +400,9 @@ class Analyzer:
                     state = "warning" if e.level in (1, 2, 3) else None
                 if state:
                     e.storage = {"label": label, "state": state}
+                    says = codes.io_says(e.eid, e.data.get("Binary")) if p == "disk" else ""
+                    if says:
+                        e.storage["says"] = says
         self.storage = [e for e in self.events if e.storage]
         self.storage_times = [e.ts for e in self.storage]
         self.software = [e for e in self.events if e.software]
@@ -383,6 +453,9 @@ class Analyzer:
         elif kind == "power":
             ac = v("AcOnline").lower()
             subject = "on battery" if ac in ("false", "0") else "on AC power" if ac in ("true", "1") else ""
+            left, full = _int(v("RemainingCapacity")), _int(v("FullChargeCapacity"))
+            if left is not None and full and 0 <= left <= full:
+                detail = f"{round(100 * left / full)}% charged"
         if group == "app" and kind == "crash" and subject.lower() in self.critical:
             kind, label = "critical", "System process crashed"
         if kind == "learned":   # an event type the AI learned: its own level says how bad (never a trigger on its own)
@@ -437,10 +510,14 @@ class Analyzer:
 
         kinds = {c["kind"] for c in channels}
         missing = [name for name, kind in self.cfg["expected_channels"].items() if kind not in kinds]
+        # Windows logs far more information than errors: a System log with none is an export of the errors only
+        system = [e for ch, evs in by_chan.items() if channel_kind(ch) == "system" for e in evs]
+        filtered = bool(system) and not any(e.level in (0, 4, 5) for e in system)
         self.integrity_out = {
             "record_gaps": self.record_gaps, "clears": clears, "clock_backwards": clock_back,
-            "missing_channels": missing, "time_changes": [], "unexplained_gaps": [],
+            "missing_channels": missing, "filtered": filtered, "time_changes": [], "unexplained_gaps": [],
             "unreadable_files": [s for s in self.sources if s.get("error")],
+            "cut_files": [s for s in self.sources if s.get("cut")],
             "duplicates": self.prep.get("duplicates", 0),
             "other_computers": self.prep.get("other_computers", []),
             "renamed": self.prep.get("renamed", []),
@@ -464,39 +541,162 @@ class Analyzer:
     def find_boots(self):
         """Boot markers make one boot while they follow each other with nothing of a running session between them:
         each marker once, no stop, shutdown or sleep event in between, and no later than boot_cluster_max_s after the
-        first. A slow boot, whose 6005 comes minutes after its 12, stays one boot."""
+        first. A slow boot, whose 6005 comes minutes after its 12, stays one boot.
+
+        A start from Fast Startup is a boot too: the user shut the PC down and turned it on again, though Windows' core
+        only woke from its hibernation file (Kernel-Boot 27 type 1, or 107 / Power-Troubleshooter 1 with target state 6).
+        A resume from hibernate (27 type 2) is not: it ends a sleep."""
         cap = self.s.get("boot_cluster_max_s", self.s["boot_cluster_s"])
         clusters, last_break = [], -1
+        awaited, came_on = set(), None      # after a Fast Startup shutdown: the resume and the report of the start after it
+        self.hib_resumes = []
         for e in self.events:
-            if e.signal in BREAK_SIGNALS:
+            sig = e.signal
+            if awaited and came_on is not None and e.ts - came_on > self.s["pt1_merge_s"]:
+                awaited = set()
+            if FAST_TWIN.get(sig) in awaited and _int(e.data.get("TargetState")) is None:
+                sig = e.signal = FAST_TWIN[sig]   # a "resume" with no target state right after one is that start
+            if sig in BREAK_SIGNALS:
                 last_break = e.idx
+                awaited, came_on = (set(FAST_BOOT) if sig == "FAST_STOP" else set()), None
                 continue
-            if e.signal not in BOOT_SIGNALS:
+            if awaited and sig in BOOT_SIGNALS:
+                awaited.discard(sig)
+                came_on = came_on or e.ts
+            if sig not in BOOT_SIGNALS:
+                continue
+            if sig == "BOOT_TYPE" and _int(e.data.get("BootType")) == 2:
+                self.hib_resumes.append({"start_ts": e.ts, "events": [e]})
                 continue
             c = clusters[-1] if clusters else None
-            if c and e.signal not in c["signals"] and e.ts - c["start_ts"] <= cap and last_break < c["last_idx"]:
+            # 12 is the first thing a full boot logs: one that comes well after other markers starts the next boot
+            if c and sig not in c["signals"] and e.ts - c["start_ts"] <= cap and last_break < c["last_idx"] \
+                    and not (sig == "BOOT_OS_START" and e.ts - c["last_ts"] > 60):
+                c["events"].append(e)
+                c["signals"].add(sig)
+                c["last_idx"], c["last_ts"] = e.idx, e.ts
+            else:
+                clusters.append({"start_ts": e.ts, "events": [e], "signals": {sig}, "last_idx": e.idx, "last_ts": e.ts})
+        self.uptimes = [(e, up) for e in self.events if e.signal == "UPTIME"
+                        for up in (_int(e.data.get("param5")),) if up is not None and 0 <= up < 10 * 366 * 86400]
+        boots, self.log_restarts = [], []
+        for c in clusters:
+            bt = next((_int(e.data.get("BootType")) for e in c["events"] if e.signal == "BOOT_TYPE"), None)
+            c.update(boot_type=bt, orphan=False,
+                     fast=bt == 1 or (bt is None and bool(c["signals"] & FAST_BOOT) and "BOOT_OS_START" not in c["signals"]))
+            if not (c["fast"] or bt == 0 or c["signals"] & {"BOOT_OS_START", "BOOT_LOG_START"}):
+                continue
+            if boots and self._only_the_log_restarted(c, boots[-1]):
+                continue
+            if "BOOT_OS_START" not in c["signals"]:   # its first marker need not be its first event
+                c["start_ts"] = self._by_uptime(c, self._after_silence(c["events"][0]))
+            boots.append(c)
+        boots += self._boots_from_reports(boots)
+        boots = sorted(boots + self._boots_from_stops(boots), key=lambda c: c["start_ts"])
+        for c in boots:
+            c["start"] = datetime.fromtimestamp(c["start_ts"], timezone.utc)
+        self.boots = boots
+        self.boot_ts = [b["start_ts"] for b in boots]
+
+    def _after_silence(self, marker: Event) -> float:
+        """When the boot that logs this marker began: at the first event after the longest silence in the two minutes
+        before it (the PC was off), or at the marker itself. Never before a stop event: that one ended the session."""
+        i, longest, start = marker.idx, 5.0, marker.ts
+        while i > 0:
+            gap = self.times[i] - self.times[i - 1]
+            if gap >= longest:
+                longest, start = gap, self.times[i]
+            i -= 1
+            if marker.ts - self.times[i] > 120 or self.events[i].signal in BREAK_SIGNALS:
+                break
+        return start
+
+    def _by_uptime(self, c: dict, start: float) -> float:
+        """The event log can start minutes after Windows. When its own events (6005, 6009) are all there is of a start,
+        Windows' uptime counter (6013), read with them, says when Windows started: the first event from then on is the
+        start's first - unless a stop event lies in between. Without it, 41 does: an unclean end is reported by 41 and 6008
+        both, so a 41 before them and a 6008 with no 41 after them are of one start."""
+        if c["signals"] - {"BOOT_LOG_START", "BOOT_OS_VERSION"}:
+            return start
+        first, last = c["events"][0].idx, c["events"][-1].idx
+        said = next((e.ts - up for e, up in self.uptimes if 0 <= e.ts - c["last_ts"] <= 120), None)
+        if said is None:
+            near = [e.signal for e in self.events[last:bisect.bisect_right(self.times, c["last_ts"] + self.s["boot_window_s"])]]
+            i = next((i for i in range(first - 1, bisect.bisect_left(self.times, start - self.s["boot_window_s"]) - 1, -1)
+                      if self.events[i].signal == "KP_UNEXPECTED"), None)
+            if i is None or "UNEXPECTED_PREV" not in near or "KP_UNEXPECTED" in near:
+                return start
+            said = self._after_silence(self.events[i])
+        if not 5 < start - said <= self.s["boot_cluster_max_s"]:
+            return start
+        i = bisect.bisect_left(self.times, said - 3)
+        return start if any(e.signal in BREAK_SIGNALS for e in self.events[i:first]) else min(start, self.times[i])
+
+    def _only_the_log_restarted(self, c: dict, before: dict) -> bool:
+        """6005 with nothing else of a boot, while Windows' uptime counter (6013) says the PC has been up since the boot
+        before it: the event log service was restarted, not the PC. Its 6006 is then no stop event either."""
+        if c["signals"] - {"BOOT_LOG_START", "BOOT_OS_VERSION"}:
+            return False
+        tol = self.s["uptime_tolerance_s"]
+        if not any(0 <= e.ts - c["start_ts"] <= 120 and abs(e.ts - up - before["start_ts"]) <= tol for e, up in self.uptimes):
+            return False
+        i = c["events"][0].idx - 1
+        while i >= 0 and c["start_ts"] - self.times[i] <= 600:
+            if self.events[i].signal == "LOG_STOP":
+                self.events[i].signal = None
+                break
+            i -= 1
+        self.log_restarts.append(iso(c["events"][0].time))
+        return True
+
+    def _boots_from_reports(self, boots: List[dict]) -> List[dict]:
+        """Windows writes 41 and 6008 only right after a start. One with no boot found before it shows a start whose own
+        events are not in these logs - lost, or left out of a filtered export: no unclean shutdown goes missing."""
+        starts, used, out = [b["start_ts"] for b in boots], set(), []
+        for e in self.events:
+            if e.signal not in ("KP_UNEXPECTED", "UNEXPECTED_PREV"):
+                continue
+            j = bisect.bisect_right(starts, e.ts) - 1
+            if j >= 0 and e.ts - starts[j] <= self.s["boot_window_s"] and (j, e.signal) not in used:
+                used.add((j, e.signal))
+                continue
+            c = out[-1] if out else None
+            if c and e.signal not in c["signals"] and e.ts - c["last_ts"] <= self.s["boot_window_s"]:
                 c["events"].append(e)
                 c["signals"].add(e.signal)
-                c["last_idx"] = e.idx
+                c["last_ts"] = e.ts
             else:
-                clusters.append({"start_ts": e.ts, "events": [e], "signals": {e.signal}, "last_idx": e.idx})
-        boots, hib_resumes = [], []
-        for c in clusters:
-            bt = None
-            for e in c["events"]:
-                if e.signal == "BOOT_TYPE":
-                    bt = _int(e.data.get("BootType"))
-            c["boot_type"] = bt
-            c["start"] = c["events"][0].time
-            real = bool(c["signals"] & {"BOOT_OS_START", "BOOT_LOG_START"}) or (
-                "BOOT_TYPE" in c["signals"] and bt in (0, 1))
-            if real:
-                boots.append(c)
-            elif bt == 2:
-                hib_resumes.append(c)
-        self.boots = boots
-        self.hib_resumes = hib_resumes
-        self.boot_ts = [b["start_ts"] for b in boots]
+                out.append({"events": [e], "signals": {e.signal}, "last_ts": e.ts, "boot_type": None, "fast": False})
+        for c in out:
+            c["start_ts"] = self._after_silence(c["events"][0])
+            c["orphan"] = f"Windows logs {_and(sorted(str(e.eid) for e in c['events']))} right after one"
+        return out
+
+    def _boots_from_stops(self, boots: List[dict]) -> List[dict]:
+        """Once Windows has stopped (13), or saved itself for Fast Startup (42), nothing runs: whatever is logged after that
+        shows it was started again, even when that start left none of its own events."""
+        boots = sorted(boots, key=lambda b: b["start_ts"])
+        starts, out, inf = [b["start_ts"] for b in boots], [], float("inf")
+        stops = [e for e in self.events if e.signal in ("OS_STOP", "FAST_STOP")]
+        for e, following in zip(stops, stops[1:] + [None]):
+            j, quiet = bisect.bisect_right(starts, e.ts), 15 if e.signal == "FAST_STOP" else 5
+            nxt = boots[j] if j < len(boots) else None
+            end = min(nxt["start_ts"] if nxt else inf, following.ts if following else inf)
+            i = e.idx + 1
+            while i < len(self.times) and self.times[i] < end and self.times[i] - self.times[i - 1] < quiet:
+                i += 1
+            if i == len(self.times) or self.times[i] >= end:
+                continue
+            start = self.times[i]
+            # a Fast Startup never follows a full stop: with one between them, a start of its own is missing
+            own = nxt and nxt["fast"] and e.signal == "OS_STOP"
+            if nxt and end == nxt["start_ts"] and end - start <= self.s["boot_cluster_max_s"] and not own:
+                if "BOOT_OS_START" not in nxt["signals"]:
+                    nxt["start_ts"] = start          # the same start: its first markers are missing
+                continue                             # a stray event or two before a start that did log its 12
+            out.append({"start_ts": start, "events": [], "signals": set(), "boot_type": None, "fast": False,
+                        "orphan": f"Windows had stopped ({e.eid}) and was logging again later"})
+        return out
 
     def _session_of(self, ts: float) -> int:
         """-1 = before first boot in the log."""
@@ -641,6 +841,8 @@ class Analyzer:
                     self.inv_recs.append({"ts": e.ts, "session": self._session_of(e.ts), "disk": ident["disk"],
                                           "drive": ident["drive"]})
         self._index_inventory()
+        disks = {n for e in self.storage for n in (self._disk_number(e.data),) if n is not None and not e.data.get("SerialNumber")}
+        models = Counter(d["model"] for d in self.drives)
         for e in self.storage:
             ident, n, sure, basis, dev = named.get(e.idx), None, True, "", None
             if ident:
@@ -656,18 +858,22 @@ class Analyzer:
                 if dev is None and not self._is_platform(e):
                     cands, this_boot = self._drives_in(k)
                     only = cands[0] if len(cands) == 1 else None
+                    if only and not this_boot and disks - (only["disks"] or {0}):
+                        only = None         # no inventory for this boot, and the logs name another disk: it is not the only one
                     if only and (n is None or (n in only["disks"] if only["disks"] else n == 0)):
                         dev, sure = only, False
                         basis = "only drive in this boot" if this_boot else "only drive in these logs"
             if dev is None:
                 e.storage["device"] = {"hl": "", "name": f"Disk {n}" if n is not None else "", "vendor": None,
                                        "sure": False, "basis": "not identified" + (
-                                           f" - Disk {n} is not in the Partition inventory" if n is not None else "")}
+                                           "" if n is None else f" - Disk {n} is not in the Partition inventory" if self.inv_recs else
+                                           f" - only the Partition log says which drive Disk {n} is")}
                 continue
             vendor = dev.get("vendor")
             hl = ("yes" if sure else "probably") if vendor and vendor == self.hl_vendor else "no"
             e.storage["device"] = {"hl": hl, "name": dev.get("model") or vendor or "", "vendor": vendor,
-                                   "serial": dev.get("serial") or "", "sure": sure, "basis": basis}
+                                   "serial": dev.get("serial") or "", "sure": sure, "basis": basis,
+                                   "twin": models[dev.get("model")] > 1}     # another drive has the same name
 
     def _ev(self, e: Event, note: str = "") -> dict:
         return {"signal": e.signal, "label": self.labels.get(e.signal, f"{e.provider} {e.eid}"),
@@ -689,33 +895,51 @@ class Analyzer:
             def new_ep(kind, start_e=None, start_ts=None):
                 return {"kind": kind, "session": k, "start_ts": start_e.ts if start_e else start_ts,
                         "end_ts": None, "found": [], "flags": [], "wake_source": None, "target": None,
-                        "_sig": set()}
+                        "_sig": set(), "_from": start_e}
 
             for e in stream:
                 sig = e.signal
                 if sig in ("SLEEP_ENTER", "MS_ENTER"):
                     kind = "modern_standby" if sig == "MS_ENTER" else "sleep"
+                    tgt = _int(e.data.get("TargetState"))
                     if open_ep and e.ts - open_ep["start_ts"] <= 10:
                         open_ep["found"].append(self._ev(e))
                         open_ep["_sig"].add(sig)
+                        if sig == "SLEEP_ENTER" and tgt == 5:
+                            open_ep["kind"] = "hibernate"
+                        continue
+                    if open_ep and open_ep["kind"] == "modern_standby" and sig == "SLEEP_ENTER":
+                        # still away: Windows moved the PC from Modern Standby into hibernate (or sleep) meanwhile
+                        open_ep["kind"] = "hibernate" if tgt == 5 else "sleep"
+                        open_ep["from_standby"] = True
+                        open_ep["found"].append(self._ev(e, f"TargetState={e.data.get('TargetState', '?')}"))
+                        open_ep["_sig"].add(sig)
+                        open_ep["_from"] = e
                         continue
                     if open_ep:
-                        open_ep["flags"].append(_flag("warn", "No resume logged before the next sleep entry"))
+                        open_ep["end_ts"] = self._woke_at(evs, open_ep, e.ts)
+                        open_ep["cut"] = "next sleep" if open_ep["end_ts"] is None else None
                         eps.append(open_ep)
                     open_ep = new_ep(kind, e)
-                    tgt = _int(e.data.get("TargetState"))
                     if tgt == 5:
                         open_ep["kind"] = "hibernate"
                     open_ep["target"] = tgt
-                    open_ep["found"].append(self._ev(e, f"TargetState={e.data.get('TargetState', '?')}"))
+                    open_ep["found"].append(self._ev(e, f"TargetState={e.data.get('TargetState', '?')}"
+                                                     if sig == "SLEEP_ENTER" else ""))
                     open_ep["_sig"].add(sig)
                 elif sig in ("SLEEP_RESUME", "MS_EXIT", "BOOT_TYPE"):
                     note = "Kernel-Boot 27 BootType=2 (resume from hibernate)" if sig == "BOOT_TYPE" else ""
+                    last = eps[-1] if eps else None
+                    if open_ep is None and last and last["end_ts"] and e.ts - last["end_ts"] <= 60 and sig not in last["_sig"]:
+                        last["found"].append(self._ev(e, note))   # the same wake, logged by a second event
+                        last["_sig"].add(sig)
+                        if sig == "BOOT_TYPE":
+                            last["kind"] = "hibernate"
+                        continue
                     if open_ep is None:
                         kind = "modern_standby" if sig == "MS_EXIT" else "hibernate" if sig == "BOOT_TYPE" else "sleep"
                         open_ep = new_ep(kind, start_ts=None)
-                        open_ep["flags"].append(_flag("info", "Sleep entry not logged - rebuilt from resume"))
-                    if sig == "BOOT_TYPE":
+                    if sig == "BOOT_TYPE" or _int(e.data.get("TargetState")) == 5:
                         open_ep["kind"] = "hibernate"
                     open_ep["end_ts"] = e.ts
                     open_ep["found"].append(self._ev(e, note))
@@ -740,7 +964,6 @@ class Analyzer:
                     else:
                         target = new_ep("sleep", start_ts=st.timestamp() if st else None)
                         target["end_ts"] = wt.timestamp() if wt else e.ts
-                        target["flags"].append(_flag("info", "Entry and resume events not logged - rebuilt from Power-Troubleshooter 1"))
                         eps.append(target)
                     if target["start_ts"] is None and st:
                         target["start_ts"] = st.timestamp()
@@ -750,30 +973,25 @@ class Analyzer:
                     target["found"].append(self._ev(e, note))
                     target["_sig"].add(sig)
             if open_ep:
-                open_ep["flags"].append(_flag("warn", "No resume logged - session ended while asleep"))
-                open_ep["open"] = True
+                open_ep["end_ts"] = self._woke_at(evs, open_ep, float("inf"))
+                if open_ep["end_ts"] is None:      # a PC that was shut down after that had woken: when, is not known
+                    down = any(e.signal in CLEAN_SIGNALS and e.signal != "USER_LOGOFF" and e.ts > open_ep["start_ts"] + 10 for e in evs)
+                    open_ep["cut" if down else "open"] = "shutdown that followed" if down else True
                 eps.append(open_ep)
             out.extend(eps)
 
         sleeps = []
         for ep in out:
-            sigs = ep.pop("_sig")
-            if ep["kind"] == "modern_standby":
-                expected = ["MS_ENTER", "MS_EXIT"]
-                conf = 0.9 if {"MS_ENTER", "MS_EXIT"} <= sigs else 0.5
-            else:
-                expected = ["SLEEP_ENTER", "SLEEP_RESUME", "SLEEP_REPORT"]
-                have = len(sigs & {"SLEEP_ENTER", "SLEEP_RESUME", "SLEEP_REPORT", "BOOT_TYPE"})
-                conf = {0: 0.3, 1: 0.6, 2: 0.85}.get(have, 1.0)
-            if ep.get("open"):
-                conf = min(conf, 0.5)
-            missing = [self.labels[x] for x in expected if x not in sigs]
-            if ep["kind"] == "hibernate" and "BOOT_TYPE" in sigs and "SLEEP_RESUME" in missing:
-                missing.remove(self.labels["SLEEP_RESUME"])
-            start_ts = ep["start_ts"]
-            end_ts = ep["end_ts"]
-            sub = {"sleep": "Sleep (S3)", "hibernate": "Hibernate (S4)",
-                   "modern_standby": "Modern Standby"}[ep["kind"]]
+            sigs, start_ts, end_ts = ep.pop("_sig"), ep["start_ts"], ep["end_ts"]
+            score = self._sleep_score(ep, sigs)
+            expected = ["MS_ENTER", "MS_EXIT"] if ep["kind"] == "modern_standby" else ["SLEEP_ENTER", "SLEEP_RESUME"]
+            if ep.get("from_standby"):
+                expected = ["MS_ENTER", "SLEEP_ENTER", "SLEEP_RESUME"]
+            missing = [self.labels[x] for x in expected if x not in sigs
+                       and not (x == "SLEEP_RESUME" and sigs & {"BOOT_TYPE", "MS_EXIT"})]
+            sub = {"sleep": "Sleep (S3)", "hibernate": "Hibernate (S4)", "modern_standby": "Modern Standby"}[ep["kind"]]
+            if ep.get("from_standby"):
+                sub = "Modern Standby, then " + sub[0].lower() + sub[1:]
             sleeps.append({
                 "type": "sleep", "kind": ep["kind"], "subtype": sub, "session": ep["session"],
                 "time": iso(datetime.fromtimestamp(start_ts, timezone.utc)) if start_ts else None,
@@ -782,10 +1000,50 @@ class Analyzer:
                 "duration_s": round(end_ts - start_ts) if start_ts and end_ts else None,
                 "duration": _fmt_dur(end_ts - start_ts) if start_ts and end_ts else "?",
                 "wake_source": ep["wake_source"], "open": bool(ep.get("open")),
-                "evidence_found": ep["found"], "evidence_missing": missing, "flags": ep["flags"],
-                "confidence": _clamp(conf),
+                "evidence_found": ep["found"], "evidence_missing": missing, "flags": ep["flags"], **score,
             })
         self.sleeps = sorted(sleeps, key=lambda x: x["time_ts"] or 0)
+
+    def _woke_at(self, evs: List[Event], ep: dict, until: float) -> Optional[float]:
+        """The wake of a sleep that logged none: nothing runs in S3 or S4, so anything logged later in the session shows the
+        PC was awake again - from the first event after the longest silence. None: nothing was logged after it went to
+        sleep, or it was in Modern Standby, where Windows keeps logging."""
+        start = ep.get("_from")
+        if start is None or ep["kind"] == "modern_standby":
+            return None
+        times = self.times[start.idx:min(evs[-1].idx + 1, bisect.bisect_left(self.times, until))]
+        if len(times) < 2 or times[-1] - start.ts <= 120:      # what is logged on the way down is no sign of a wake
+            return None
+        gap, i = max((b - a, i) for i, (a, b) in enumerate(zip(times, times[1:])))
+        if gap < 30:
+            return None
+        ep["guessed_wake"] = True
+        return times[i + 1]
+
+    def _sleep_score(self, ep: dict, sigs: set) -> dict:
+        """How sure a sleep is: its start and its wake, each logged or not (lens/confidence.py)."""
+        sc = Score(self.cfg)
+        start, end = ep["start_ts"], ep["end_ts"]
+        entry, wake = sigs & {"SLEEP_ENTER", "MS_ENTER"}, sigs & {"SLEEP_RESUME", "MS_EXIT", "BOOT_TYPE"}
+        report = "SLEEP_REPORT" in sigs
+        if not entry:
+            sc.off("sleep_entry_missing" if report and start else "sleep_start_unknown")
+        if ep.get("open"):
+            sc.off("never_woke")
+        elif ep.get("cut"):
+            sc.off("wake_before_next", next=ep["cut"])
+        elif ep.get("guessed_wake"):
+            sc.off("wake_guessed", gap=_fmt_dur(end - start))
+        elif not wake:
+            sc.off("wake_missing")
+        if start and end and end < start:
+            sc.off("clock_moved")
+        ids = {"SLEEP_ENTER": "42", "MS_ENTER": "506", "SLEEP_RESUME": "107", "MS_EXIT": "507", "BOOT_TYPE": "Kernel-Boot 27",
+               "SLEEP_REPORT": "Power-Troubleshooter 1"}
+        named = lambda xs: ", ".join(ids[x] for x in ids if x in xs)   # noqa: E731
+        seen = [f"{what} ({named(xs)})" for what, xs in (("its start", entry), ("its wake", wake),
+                                                        ("the wake report", {"SLEEP_REPORT"} if report else set())) if xs]
+        return sc.result("Windows logged " + (", ".join(seen[:-1]) + " and " + seen[-1] if len(seen) > 1 else seen[0]) + ".")
 
     # ------------------------------------------------------------------ 5. classify boundaries
     def _shutdown_kind_from_1074(self, e: Event) -> Optional[str]:
@@ -802,260 +1060,469 @@ class Analyzer:
                 return "shutdown"
         return None
 
-    @staticmethod
-    def _kind_from_109(e: Event) -> Optional[str]:
-        """Restart or shutdown, from Kernel-Power 109's ShutdownActionType."""
-        return ACTION_KIND.get(_int(e.data.get("ShutdownActionType")))
+    def _learn_actions(self) -> Tuple[Dict[int, tuple], set]:
+        """What Kernel-Power 109's ShutdownActionType means on this PC, from the stops of this log whose request (1074) says
+        restart or shutdown in words -> ({action: (kind, stops that agree, stops)}, actions that mean both here). An action
+        counts as known once at least 3 stops have it and 9 of 10 of them agree."""
+        seen, req = defaultdict(Counter), None
+        for e in self.events:
+            if e.signal in BOOT_SIGNALS:
+                req = None
+            elif e.signal == "SHUTDOWN_REQUEST":
+                req = e
+            elif e.signal == "KP_SHUTDOWN_INIT" and req is not None:
+                action, kind = _int(e.data.get("ShutdownActionType")), self._shutdown_kind_from_1074(req)
+                if action is not None and kind:
+                    seen[action][kind] += 1
+        known, mixed = {}, set()
+        for action, c in seen.items():
+            (kind, n), total = c.most_common(1)[0], sum(c.values())
+            if n / total < 0.9:
+                mixed.add(action)
+            elif total >= 3:
+                known[action] = (kind, n, total)
+        return known, mixed
 
-    @staticmethod
-    def _kind_confidence(how: Optional[str], gap: Optional[float]) -> Tuple[float, str]:
-        """How sure "restart" or "shutdown" is, and why: said by Windows, or guessed from the time it was off."""
-        if how == "109":
-            return 0.95, "said by the kernel's shutdown event (109)"
-        if how == "fast":
-            return 0.95, "a Fast Startup boot follows"
-        if how == "1074":
-            return 0.9, "said by the shutdown request (1074)"
-        clear = gap is not None and (gap <= 60 or gap >= 3600)
-        return (0.7 if clear else 0.55), f"guessed from the {_fmt_dur(gap)} between the stop and the boot"
+    def _kind(self, stop: dict, gap: Optional[float], sc: Score) -> str:
+        """Restart or shutdown: the words of the request (1074); else the kernel's own action (109) - checked against this
+        log's other stops, or an assumption; else counted by the time it was off, and said to be not logged."""
+        req, k109 = stop.get("SHUTDOWN_REQUEST"), stop.get("KP_SHUTDOWN_INIT")
+        said = self._shutdown_kind_from_1074(req) if req else None
+        action = _int(k109.data.get("ShutdownActionType")) if k109 else None
+        known = self.actions.get(action)
+        if self.cfg.get("trust_109_action") and action in ACTION_KIND:
+            known = (ACTION_KIND[action], 1, 1)
+        if said:
+            if known and known[0] != said:
+                sc.off("kind_conflict", said=said, other=known[0])
+            return said
+        if known:
+            if not self.cfg.get("trust_109_action"):
+                sc.off("kind_109_learned", n=f"all {known[2]}" if known[1] == known[2] else f"{known[1]} of {known[2]}")
+            return known[0]
+        if action in ACTION_KIND and action not in self.actions_mixed:
+            sc.off("kind_109_assumed", action=f"{action}, {ACTION_NAMES[action]}")
+            return ACTION_KIND[action]
+        kind = "restart" if gap is not None and gap <= self.s["restart_gap_s"] else "shutdown"
+        clear = kind == "restart" or (gap is not None and gap >= self.s["shutdown_gap_s"])
+        word = (req.data.get("param5") or "").strip() if req else ""
+        sc.off("kind_gap_clear" if clear else "kind_gap", kind=f"a {kind}", gap=_fmt_dur(gap),
+               word=f" (the request, 1074, says “{word[:40]}”, a word LENS does not know)" if word else "")
+        return kind
+
+    def _note(self, e: Event) -> str:
+        """What a power event says, in short, for the evidence list."""
+        d = e.data
+        if e.signal == "SHUTDOWN_REQUEST":
+            return ", ".join(f"{k}: {d[p]}" for k, p in (("type", "param5"), ("process", "param1"), ("reason", "param3"),
+                                                        ("user", "param7")) if d.get(p))
+        if e.signal == "KP_UNEXPECTED":
+            bc, press = _int(d.get("BugcheckCode"), 0) or 0, pressed_at(d)
+            going, status = GOING_TO.get(_int(d.get("SleepInProgress"))), _int(d.get("BootAppStatus"), 0)
+            return (f"BugcheckCode=0x{bc:X}, PowerButtonTimestamp={d.get('PowerButtonTimestamp', '?')}"
+                    + (f" (last pressed at {iso(datetime.fromtimestamp(press, timezone.utc))})" if press else "")
+                    + f", SleepInProgress={d.get('SleepInProgress', '?')}" + (f" ({going})" if going else "")
+                    + (f", BootAppStatus=0x{status:X}" if status else "")
+                    + "".join(f", {x}={d[x]}" for x in ("LongPowerButtonPressDetected", "ConnectedStandbyInProgress",
+                                                       "BugcheckInfoFromEFI", "Checkpoint", "CheckpointStatus")
+                              if str(d.get(x) or "").strip()))
+        if e.signal == "KP_SHUTDOWN_INIT":
+            a = _int(d.get("ShutdownActionType"))
+            return f"ShutdownActionType={a} ({ACTION_NAMES.get(a, 'other')})" if a is not None else ""
+        if e.signal in ("FAST_STOP", "FAST_RESUME", "FAST_REPORT"):
+            return f"TargetState={d.get('TargetState', '?')} (shutdown)"
+        if e.signal in ("FAST_FAILED", "HIB_FAILED"):
+            return f"status {_status(d)}" if _status(d) else ""
+        if e.signal == "UNEXPECTED_PREV":
+            t = heartbeat(e)
+            return f"Windows was last known running at {iso(datetime.fromtimestamp(t, timezone.utc))}" if t else ""
+        if e.signal == "BUGCHECK":
+            return d.get("param1", "")
+        if e.signal == "BOOT_STATUS":
+            return f"LastShutdownGood={d.get('LastShutdownGood', '?')}, LastBootGood={d.get('LastBootGood', '?')}"
+        if e.signal == "BOOT_TYPE":
+            bt = _int(d.get("BootType"))
+            return f"BootType={bt} ({BOOT_TYPE_NAMES.get(bt, '?')})"
+        return ""
+
+    def _crash_name(self, bc: Optional[int]) -> str:
+        """A crash, named: Windows raises 0x1C8 when the power button is held, and 0xE2 when someone starts a crash on
+        purpose - neither is a fault of its own."""
+        if bc == 0x1C8:
+            return "Power button long-press (crash 0x1C8)"
+        if bc == 0xE2:
+            return "Crash started by hand (0xE2)"
+        return f"Crash (bugcheck 0x{bc:X})" if bc else "Crash (bugcheck)"
 
     def classify(self):
-        s, W = self.s, self.cfg["weights"]
-        open_sleep_by_session = {sl["session"]: sl for sl in self.sleeps if sl["open"]}
-        transitions = []
-        for k, boot in enumerate(self.boots):
-            prev = self.session_events.get(k - 1, [])
-            cur = self.session_events.get(k, [])
-            bstart = boot["start_ts"]
-            boot_type = boot["boot_type"]
-            flags: List[dict] = []
-            found: List[dict] = []
+        """Every boot tells how the session before it ended."""
+        self.actions, self.actions_mixed = self._learn_actions()
+        asleep = {sl["session"]: sl for sl in self.sleeps if sl["open"]}
+        self.transitions = [self._boundary(k, boot, asleep.get(k - 1)) for k, boot in enumerate(self.boots)]
 
-            last_alive = prev[-1] if prev else None
-            tail = [e for e in prev if last_alive and e.ts >= last_alive.ts - s["tail_window_s"]]
-            stop = {}
-            for e in tail:
-                if e.signal in CLEAN_SIGNALS:
-                    stop[e.signal] = e  # keep the latest
-            if "SHUTDOWN_REQUEST" in stop:
-                self._requests[k] = stop["SHUTDOWN_REQUEST"]
-            bwin = [e for e in cur if e.ts <= bstart + s["boot_window_s"]]
-            hard = {}
-            for e in bwin:
-                if e.signal in HARD_SIGNALS and e.signal not in hard:
-                    hard[e.signal] = e
-            # a crash report (1001) is about the crash before this boot wherever it falls in the session: Windows writes
-            # it once the dump is saved, which can be long after the boot. Taken when the boot already says the shutdown
-            # was unclean, or nothing stopped the session before - never after an orderly stop
-            if "BUGCHECK" not in hard and (hard or not stop):
-                late = next((e for e in cur if e.signal == "BUGCHECK"), None)
-                if late is not None:
-                    hard["BUGCHECK"] = late
-                    flags.append(_flag("info", f"Crash report (1001) written {_fmt_dur(late.ts - bstart)} after the boot"))
-            status = next((e for e in bwin if e.signal == "BOOT_STATUS"), None)   # Kernel-Boot 20: Windows' own verdict
-            shut_good = _bool(status.data.get("LastShutdownGood")) if status else None
-            sleep_open = open_sleep_by_session.get(k - 1)
-            prev_visible = bool(prev)
-            sys_prev = any(channel_kind(e.channel) == "system" for e in prev)
-            # the stop asked for: the kernel's own shutdown action (109) first - a number, the same in every language -
-            # then the words of the request (1074)
-            k109 = (self._kind_from_109(stop["KP_SHUTDOWN_INIT"])
-                    if "KP_SHUTDOWN_INIT" in stop and self.cfg.get("trust_109_action") else None)
-            k1074 = self._shutdown_kind_from_1074(stop["SHUTDOWN_REQUEST"]) if "SHUTDOWN_REQUEST" in stop else None
-            asked = k109 or k1074
-            started = any(x in stop for x in ("SHUTDOWN_REQUEST", "KP_SHUTDOWN_INIT", "OS_STOP", "LOG_STOP"))
-            how, gap = None, None
+    def _boundary(self, k: int, boot: dict, sleep_open: Optional[dict]) -> dict:
+        """How session k-1 ended, and how sure that is: the stop events logged before this boot, and what Windows itself
+        reports right after it. An orderly stop and a hard one each have events Windows always writes; the score says
+        which of them are there (lens/confidence.py)."""
+        s, sc = self.s, Score(self.cfg)
+        prev, cur = self.session_events.get(k - 1, []), self.session_events.get(k, [])
+        bstart, boot_type, fast = boot["start_ts"], boot["boot_type"], boot["fast"]
+        last = prev[-1] if prev else None
+        flags: List[dict] = []
 
-            # integrity around the boundary
-            t0 = (last_alive.ts if last_alive else bstart) - s["tail_window_s"]
-            gaps = self._gap_overlaps(t0, bstart + s["boot_window_s"])
-            integrity_issue = bool(gaps) or (prev_visible and not sys_prev)
-            if gaps:
-                flags.append(_flag("warn", f"System log has {sum(g['missing'] for g in gaps)} missing record(s) "
-                                           f"at this boundary - stop events may be lost"))
-            if prev_visible and not sys_prev:
-                flags.append(_flag("warn", "System log does not cover the end of the previous session"))
+        # ---- before it: the stop events, the latest of each
+        stop: Dict[str, Event] = {}
+        for e in prev:
+            if e.signal in CLEAN_SIGNALS and e.ts >= last.ts - s["tail_window_s"]:
+                stop[e.signal] = e
+        req, late = stop.get("SHUTDOWN_REQUEST"), None
+        if req and last.ts - req.ts > s["stale_request_s"] and not any(e.ts >= req.ts for x, e in stop.items() if x != "SHUTDOWN_REQUEST"):
+            late = stop.pop("SHUTDOWN_REQUEST")     # asked for, and then nothing of a shutdown while the PC ran on
+            flags.append(_flag("info", f"A {self._shutdown_kind_from_1074(late) or 'shutdown'} was asked for (1074) "
+                                       f"{_fmt_dur(last.ts - late.ts)} before the end, but the PC kept running: it was cancelled or "
+                                       f"blocked"))
+        # a Fast Startup's own report (Power-Troubleshooter 1) says when that shutdown was. With records missing before it, that is
+        # when the PC went off, and stop events from long before it are of an earlier stop whose start is among the missing records
+        saved = next((_try_time(e.data.get("SleepTime")) for e in boot["events"] if e.signal == "FAST_REPORT"), None) if fast else None
+        saved = saved.timestamp() if saved and last and last.ts + 60 < saved.timestamp() <= bstart and \
+            self._gap_overlaps(last.ts + 0.001, bstart) else None
+        for x in [x for x, e in stop.items() if saved and saved - e.ts > s["stale_request_s"]]:
+            del stop[x]
+        if "SHUTDOWN_REQUEST" in stop:
+            self._requests[k] = stop["SHUTDOWN_REQUEST"]
+        full_stop = "OS_STOP" in stop and "LOG_STOP" in stop
+        stopped = "OS_STOP" in stop or "LOG_STOP" in stop
+        started = stopped or any(x in stop for x in ("SHUTDOWN_REQUEST", "KP_SHUTDOWN_INIT", "FAST_STOP"))
 
-            for e in list(stop.values()) + list(hard.values()) + ([status] if status else []):
-                note = ""
-                if e.signal == "SHUTDOWN_REQUEST":
-                    note = ", ".join(x for x in [
-                        f"type: {e.data.get('param5')}" if e.data.get("param5") else "",
-                        f"process: {e.data.get('param1')}" if e.data.get("param1") else "",
-                        f"reason: {e.data.get('param3')}" if e.data.get("param3") else "",
-                        f"user: {e.data.get('param7')}" if e.data.get("param7") else ""] if x)
-                elif e.signal == "KP_UNEXPECTED":
-                    bc = _int(e.data.get("BugcheckCode"), 0) or 0
-                    note = (f"BugcheckCode=0x{bc:X}, PowerButtonTimestamp={e.data.get('PowerButtonTimestamp', '?')}, "
-                            f"SleepInProgress={e.data.get('SleepInProgress', '?')}")
-                    note += "".join(f", {x}={e.data[x]}" for x in ("LongPowerButtonPressDetected", "ConnectedStandbyInProgress",
-                                                                    "BugcheckInfoFromEFI", "Checkpoint", "CheckpointStatus")
-                                    if str(e.data.get(x) or "").strip())
-                elif e.signal == "KP_SHUTDOWN_INIT":
-                    a = _int(e.data.get("ShutdownActionType"))
-                    note = f"ShutdownActionType={a} ({ACTION_NAMES.get(a, 'other')})" if a is not None else ""
-                elif e.signal == "BUGCHECK":
-                    note = e.data.get("param1", "")
-                elif e.signal == "BOOT_STATUS":
-                    note = (f"LastShutdownGood={e.data.get('LastShutdownGood', '?')}, "
-                            f"LastBootGood={e.data.get('LastBootGood', '?')}")
-                found.append(self._ev(e, note))
-            for e in boot["events"]:
-                note = f"BootType={boot_type} ({BOOT_TYPE_NAMES.get(boot_type, '?')})" if e.signal == "BOOT_TYPE" else ""
-                found.append(self._ev(e, note))
-            found.sort(key=lambda x: x["idx"])
+        # ---- after it: what Windows reports at the next boot
+        hard: Dict[str, Event] = {}
+        status = failed = None
+        # Windows had no crash dump set up (volmgr 46, 49): a crash would leave no code. Or it failed to write one (161): it had crashed
+        no_dump, unsaved = next((e for e in reversed(prev) if e.eid in (46, 49) and e.provider.lower() == "volmgr"), None), False
+        for e in cur:
+            if e.ts > bstart + s["boot_window_s"]:
+                break
+            if e.signal in HARD_SIGNALS:
+                hard.setdefault(e.signal, e)
+            elif e.signal == "BOOT_STATUS":
+                status = status or e
+            elif e.eid == 161 and e.provider.lower() == "volmgr":
+                unsaved = True
+            elif e.signal in ("FAST_FAILED", "HIB_FAILED"):
+                failed = failed or e
+        good = _bool(status.data.get("LastShutdownGood")) if status else None     # Kernel-Boot 20: Windows' own verdict
+        reported = "KP_UNEXPECTED" in hard or "UNEXPECTED_PREV" in hard
+        # a crash report (1001) is written once the dump is saved, which can be long after the boot. It is about this stop
+        # when the boot reports it unclean, or nothing shows an orderly one; after an orderly stop it is an older crash's
+        if "BUGCHECK" in hard and not reported and (stopped or fast or "FAST_STOP" in stop):
+            hard.pop("BUGCHECK")
+            flags.append(_flag("info", "The crash report (1001) after this boot is about an earlier crash: this stop was orderly"))
+        elif "BUGCHECK" not in hard and not fast and (reported or not started):
+            e = next((e for e in cur if e.signal == "BUGCHECK"), None)
+            if e is not None and self._gap_overlaps(bstart, e.ts):      # that crash's own start can be among the missing records
+                flags.append(_flag("info", f"A crash report (1001) came {_fmt_dur(e.ts - bstart)} after the boot, with records missing in "
+                                           "between: which crash it is about is not in the log"))
+            elif e is not None:
+                hard["BUGCHECK"] = e
+                flags.append(_flag("info", f"Crash report (1001) written {_fmt_dur(e.ts - bstart)} after the boot"))
 
-            clean_score = min(1.0, sum(W["clean"].get(x, 0) for x in stop))
-            stop_time = max((e.ts for e in stop.values()), default=None)
-            t = {"type": None, "subtype": None, "boot_index": k}
-            bc = 0
+        # ---- records missing from the System log: where Windows would have written them (after the last event before the
+        # boot, or in its first minutes), and anywhere near the end - which matters when a stop event is missing
+        system = next((e for e in reversed(prev) if channel_kind(e.channel) == "system"), None)
+        system_ends = bool(prev) and system is None
+        lost = near = 0
+        if system is not None:
+            lost = sum(g["missing"] for g in self._gap_overlaps(system.ts + 0.001, bstart + 300))
+            near = sum(g["missing"] for g in self._gap_overlaps(system.ts - s["tail_window_s"], bstart + 300))
 
-            if hard:
-                e41 = hard.get("KP_UNEXPECTED")
-                f41 = e41.data if e41 else {}
-                bc = _int(f41.get("BugcheckCode"), 0) if e41 else 0
-                if not bc and "BUGCHECK" in hard:  # 1001 param1 starts with the code, e.g. "0x0000009f (...)"
-                    m = re.search(r"0x[0-9a-fA-F]+", hard["BUGCHECK"].data.get("param1", ""))
-                    bc = int(m.group(0), 16) if m else 0
-                # 41's fields: a crash the firmware knew of, the power button held (its time, or Windows 11's own
-                # flag), and power lost while asleep - in S3 sleep or in Modern Standby
-                crash = "BUGCHECK" in hard or (bc or 0) != 0 or _bool(f41.get("BugcheckInfoFromEFI")) is True
-                held = _bool(f41.get("PowerButtonTimestamp")) is True or _bool(f41.get("LongPowerButtonPressDetected")) is True
-                asleep = (_bool(f41.get("SleepInProgress")) is True or _bool(f41.get("ConnectedStandbyInProgress")) is True
-                          or bool(sleep_open))
-                score = sum(W["hard"].get(x, 0) for x in hard)
-                if not stop:
-                    score += W["silent_end"] if prev_visible else 0
-                if crash:
-                    sub = f"Crash (bugcheck 0x{bc:X})" if bc else "Crash (bugcheck)"
-                elif held:   # a shutdown or restart that hung, ended by holding the button: both are said
-                    sub = f"Power button long-press after a hung {asked or 'shutdown'}" if started else "Power button long-press"
-                elif asleep:
-                    sub = "Power lost during sleep/hibernate"
-                elif stop:
-                    sub = "Shutdown started but did not complete (hang)"
-                else:
-                    sub = "Power loss / hang / forced reset"
-                if "OS_STOP" in stop and "LOG_STOP" in stop:
-                    score -= W["conflict_penalty"]
-                    flags.append(_flag("warn", "Clean stop (13 + 6006) recorded, yet Windows reports an unclean "
-                                               "shutdown on next boot - check manually"))
-                if "KP_UNEXPECTED" in hard and "UNEXPECTED_PREV" not in hard:
-                    flags.append(_flag("info", "41 logged without 6008"))
-                if "UNEXPECTED_PREV" in hard and "KP_UNEXPECTED" not in hard:
-                    flags.append(_flag("info", "6008 logged without 41"))
-                t.update(type="hard", subtype=sub)
-                expected = ["KP_UNEXPECTED", "UNEXPECTED_PREV"]
-            elif stop:
-                kind = None
-                if k109:
-                    kind, how = k109, "109"
-                    if k1074 and k1074 != k109:
-                        flags.append(_flag("info", f"The request (1074) says {k1074}, the kernel's shutdown (109) says "
-                                                   f"{k109}: 109 is taken"))
-                elif k1074:
-                    kind, how = k1074, "1074"
-                gap = bstart - stop_time if stop_time else None
-                if boot_type == 1:
-                    if kind == "restart":
-                        flags.append(_flag("warn", "A restart was asked for, but next boot is a Fast Startup hybrid boot"))
-                    kind, how = "shutdown", "fast"
-                if kind is None:
-                    kind, how = ("restart" if gap is not None and gap <= s["restart_gap_s"] else "shutdown"), "gap"
-                    flags.append(_flag("info", f"Restart vs shutdown inferred from {_fmt_dur(gap)} gap "
-                                               f"(1074 type not available)"))
-                explicit = how != "gap"
-                if kind == "restart" and gap is not None and gap > s["long_restart_gap_s"]:
-                    flags.append(_flag("warn", f"Restart requested but next boot came {_fmt_dur(gap)} later"))
-                score = clean_score + (W["explicit_type_bonus"] if explicit else 0)
-                if kind == "shutdown":
-                    sub = {1: "Fast Startup (kernel hibernated)", 0: "Full shutdown"}.get(boot_type, "Shutdown")
-                else:
-                    sub = "Restart"
-                if sleep_open:
-                    flags.append(_flag("info", "A sleep without resume preceded this shutdown"))
-                t.update(type=kind, subtype=sub)
-                expected = ["SHUTDOWN_REQUEST", "OS_STOP", "LOG_STOP"]
+        f41 = hard["KP_UNEXPECTED"].data if "KP_UNEXPECTED" in hard else {}
+        bc = _int(f41.get("BugcheckCode"), 0) or 0
+        if not bc and "BUGCHECK" in hard:      # 1001 param1 starts with the code, e.g. "0x0000009f (...)"
+            m = re.search(r"0x[0-9a-fA-F]+", hard["BUGCHECK"].data.get("param1", ""))
+            bc = int(m.group(0), 16) if m else 0
+        crash = "BUGCHECK" in hard or bc != 0 or _bool(f41.get("BugcheckInfoFromEFI")) is True
+        # 41 also says what Windows was doing (GOING_TO), and whether the next start tried to go on from a saved state
+        fast_down, not_used = _int(f41.get("SleepInProgress")) == 6, _saved_state(failed, f41)
+        standby = _bool(f41.get("ConnectedStandbyInProgress"))
+        asleep = not fast_down and (_bool(f41.get("SleepInProgress")) is True or standby is True or (
+            sleep_open is not None and not (sleep_open["kind"] == "modern_standby" and standby is False)))
+        # and when the power button was last pressed. That was a hold that switched the PC off - unless Windows ran on after it, or
+        # it only asked for the sleep or the Fast Startup shutdown that followed at once and the PC stayed off: a hold makes Windows
+        # begin those too, but then somebody starts the PC again. LongPowerButtonPressDetected: Windows saw that it was held
+        alive = heartbeat(hard["UNEXPECTED_PREV"]) if "UNEXPECTED_PREV" in hard else None
+        seen = max(last.ts if last else 0, alive or 0)
+        press, long_press = pressed_at(f41), _bool(f41.get("LongPowerButtonPressDetected"))
+        ran_on = press is not None and seen > press + s["button_hold_s"]
+        soon = press is not None and bstart - press < s["back_at_once_s"]
+        began = min(e.ts for x, e in stop.items() if x != "USER_LOGOFF") if started else \
+            sleep_open["start_ts"] if sleep_open and not fast_down else None      # 41 says shutting down: not an older sleep
+        asked = press is not None and (started or asleep or fast_down) and (
+            began is None or press <= began + (s["button_hold_s"] if fast_down and not_used else 5))
+        pressed = _bool(f41.get("PowerButtonTimestamp")) is True and not ran_on
+        held = not ran_on and (long_press is True or (pressed and not (asked and (fast_down or (asleep and not soon)))))
+
+        # Windows closed its log and logged that it stopped, with no 41: a lone 6008 does not make that a hard shutdown
+        lone_6008 = set(hard) == {"UNEXPECTED_PREV"} and full_stop and good is not False
+        # shut down with Fast Startup, and the next start could not use the saved state: Windows started from scratch and
+        # reports 41 / 6008 about the state it lost, not about how the user turned the PC off. Kernel-Boot 29 says so by
+        # itself, and so does 41 when Windows was shutting down with Fast Startup: only that leaves a state to start from.
+        # Not when the button was pressed right before that start: it may have hung then, and Windows' own word stands
+        not_resumed = bool(reported and not crash and not held and not soon and not_used and (fast_down or "FAST_STOP" in stop or (
+            failed is not None and failed.signal == "FAST_FAILED" and not stopped and sleep_open is None)))
+
+        t = {"boot_index": k}
+        gap = None
+        stop_ts = max((e.ts for x, e in stop.items() if x != "USER_LOGOFF" or started), default=None)
+        order = sorted((e.ts, e.idx, x) for x, e in stop.items())
+        if hard and not lone_6008 and not not_resumed:
+            ok = self._ended_hard(t, sc, stop, hard, good, crash, bc, held, asked, soon and _fmt_dur(max(0, bstart - press)), asleep,
+                                  sleep_open, failed, fast, fast_down, flags, prev, unsaved and not crash)
+            what = "sleep" if asleep else "shutdown"
+            if held and not crash and long_press is not True and (asked or long_press is False):
+                sc.off("press_or_hold", what=what) if asked and long_press is None else sc.off("press_not_long")
+            if ran_on:
+                flags.append(_flag("info", f"The power button was last pressed {_fmt_dur(seen - press)} before the end (41), and Windows ran "
+                                           f"on after it: that press did not switch the PC off"))
+            elif asked and not held and not crash and not (soon and fast_down):
+                flags.append(_flag("info", f"The power button was last pressed just as the {what} began (41): that press asked for it, and "
+                                           "no later one is recorded" if began else f"The power button was pressed (41). Whether that asked "
+                                           f"for the {what} or was a hold that turned the PC off is not logged"))
+            if lost:
+                sc.off("log_gap_hard", n=lost)
+            if no_dump is not None and not crash and not held and not unsaved:
+                sc.off("no_dump", seen=f"volmgr {no_dump.eid}")
+            expected = ["KP_UNEXPECTED", "UNEXPECTED_PREV"]
+        elif fast or started or not_resumed:
+            gap = bstart - stop_ts if stop_ts else None
+            if good is False and not stopped and not fast and not not_resumed and failed is not None and failed.signal == "FAST_FAILED":
+                ok, expected = self._undecided(t, sc, FAST_CUT, "fast_unfinished", seen="Kernel-Boot 29"), ["FAST_STOP", "KP_UNEXPECTED"]
+            elif good is False and not stopped and not fast and not not_resumed and "FAST_STOP" not in stop:
+                # it was asked to stop, no stop event followed, and the next boot says it never completed
+                t.update(type="hard", subtype="Shutdown started but did not complete (hang)")
+                sc.off("only_status")
+                ok = "The next boot says the last shutdown did not complete (Kernel-Boot 20), and no stop event (13, 6006) was logged."
+                expected = ["OS_STOP", "LOG_STOP", "KP_UNEXPECTED", "UNEXPECTED_PREV"]
             else:
-                expected = ["SHUTDOWN_REQUEST", "OS_STOP", "LOG_STOP", "KP_UNEXPECTED", "UNEXPECTED_PREV"]
-                if not prev_visible:
-                    t.update(type="unknown", subtype="Previous session not in log")
-                    score = 0.0
-                    flags.append(_flag("info", "Log starts at this boot - how the machine was turned off before is not recorded"))
-                elif integrity_issue:
-                    t.update(type="unknown", subtype="Log gap at boundary")
-                    score = 0.2
-                # named for what happened; that nothing was logged is in the flag and the low confidence
-                elif sleep_open:
-                    t.update(type="hard", subtype=SILENT_SLEEP)
-                    score = W["silent_end"]
-                    flags.append(_flag("warn", SILENT_SLEEP_FLAG))
-                else:
-                    t.update(type="hard", subtype=SILENT_END)
-                    score = W["silent_end"]
-                    flags.append(_flag("warn", SILENT_END_FLAG))
+                ok = self._ended_orderly(t, sc, stop, gap, boot, good, full_stop, lone_6008, not_resumed, not_used, fast_down, flags)
+                if not_resumed and pressed and long_press is None:
+                    sc.off("press_or_hold", what="shutdown")
+                if not_resumed and seen and bstart - seen < s["back_at_once_s"]:
+                    sc.off("back_at_once", gap=_fmt_dur(max(0, bstart - seen)))
+                expected = ["FAST_STOP"] if fast or not_resumed or "FAST_STOP" in stop else ["SHUTDOWN_REQUEST", "OS_STOP", "LOG_STOP"]
+            if system_ends:
+                sc.off("system_ends_early")
+            elif near and sc.why:
+                sc.off("log_gap", n=near)
+            if sleep_open:
+                flags.append(_flag("info", "A sleep without a logged wake came before this shutdown"))
+        else:
+            ok, expected = self._ended_silent(t, sc, prev, stop, good, failed, lost, system_ends, sleep_open), \
+                ["SHUTDOWN_REQUEST", "OS_STOP", "LOG_STOP", "KP_UNEXPECTED", "UNEXPECTED_PREV"]
+        if t["type"] == "hard" and set(hard) == {"UNEXPECTED_PREV"} and lost:
+            ok = self._undecided(t, sc, "Log gap at boundary", "only_6008_gap", n=lost)
+        elif t["type"] == "hard" and held and long_press is not True and not crash and lost:
+            ok = self._undecided(t, sc, "Log gap at boundary", "press_gap", n=lost)
+        elif t["type"] == "hard" and full_stop and near and "UNEXPECTED_PREV" not in hard and not crash:
+            ok = self._undecided(t, sc, "Log gap at boundary", "stopped_gap", n=near)
+        elif t["type"] == "hard" and not set(hard) - {"UNEXPECTED_PREV"} and not stopped and (stop or (
+                failed is not None and failed.signal == "FAST_FAILED")):
+            seen = _and([f"{STOP_WORDS[x]} ({stop[x].eid})" for x in STOP_WORDS if x in stop] or ["the next start tried a Fast Startup (29)"])
+            ok = self._undecided(t, sc, NOT_LOGGED if set(stop) == {"USER_LOGOFF"} else ENDS_UNLOGGED, "no_41_down", seen=seen[0].upper() + seen[1:])
+        if t["type"] == "restart" and near and any(w["key"] == "restart_late" for w in sc.why):
+            ok = self._undecided(t, sc, "Log gap at boundary", "restart_gap", n=near, gap=_fmt_dur(gap))
+        if boot["orphan"] and t["type"] != "unknown":
+            sc.off("boot_not_logged", seen=boot["orphan"])
+        self._check_uptime(boot, k, sc)
 
-            # Windows' own verdict at boot (Kernel-Boot 20): it agrees, contradicts, or decides a boundary whose
-            # events are lost
-            if shut_good is not None:
-                if t["type"] in ("shutdown", "restart") and shut_good is False:
-                    if "OS_STOP" not in stop and "LOG_STOP" not in stop:
-                        t.update(type="hard", subtype="Shutdown started but did not complete (hang)")
-                        score = W["boot_status"] + W["silent_end"]
-                        expected = ["OS_STOP", "LOG_STOP", "KP_UNEXPECTED", "UNEXPECTED_PREV"]
-                        flags.append(_flag("warn", "Windows says the last shutdown did not complete (Kernel-Boot 20), "
-                                                   "and its stop events (13 / 6006) were never logged"))
-                    else:
-                        score -= W["conflict_penalty"]
-                        flags.append(_flag("warn", "Stop events were logged, yet Windows says the last shutdown did not "
-                                                   "complete (Kernel-Boot 20) - check manually"))
-                elif t["type"] == "hard" and shut_good:
-                    if t["subtype"] == SILENT_END:
-                        t.update(type="unknown", subtype="No stop events, but Windows says the shutdown completed")
-                        score = 0.3
-                        flags.append(_flag("warn", "No stop events were logged, but Windows says the last shutdown "
-                                                   "completed (Kernel-Boot 20) - check manually"))
-                    elif t["subtype"] != SILENT_SLEEP:   # a hibernate that completed before the power went is consistent
-                        score -= W["conflict_penalty"]
-                        flags.append(_flag("warn", "Windows says the last shutdown completed (Kernel-Boot 20), yet the "
-                                                   "boot reports it unclean - check manually"))
-                elif t["type"] == "hard":
-                    score += W["boot_status"]
-                    flags.append(_flag("info", "Windows confirms it: the last shutdown did not complete (Kernel-Boot 20)"))
-                elif t["type"] == "unknown" and t["subtype"] == "Log gap at boundary" and shut_good is False:
-                    t.update(type="hard", subtype="Power loss / hang / forced reset")
-                    score = W["boot_status"]
-                    flags.append(_flag("warn", "Judged from Kernel-Boot 20 alone: Windows says the last shutdown did not "
-                                               "complete; its other events are lost in the log gap"))
-            if integrity_issue and t["type"] != "unknown":
-                score -= W["integrity_penalty"]
-            # one confidence per question: how it ended, and - for an orderly stop - restart or shutdown. The verdict's
-            # confidence is the lowest of them: a guessed type can't hide behind a clean ending
-            parts = [{"q": "ended", "value": _clamp(score),
-                      "label": {"shutdown": "Ended cleanly", "restart": "Ended cleanly", "hard": "Ended hard"}.get(t["type"], "How it ended")}]
-            if t["type"] in ("shutdown", "restart"):
-                kc, why = self._kind_confidence(how, gap)
-                parts.append({"q": "kind", "label": "Restart or shutdown", "value": kc, "why": why})
-            conf = min(p["value"] for p in parts)
-            missing = [self.labels[x] for x in expected if x not in stop and x not in hard]
-            alive_ts = last_alive.ts if last_alive else None
-            gap_s = bstart - alive_ts if alive_ts else None
-            t.update({
-                "time": iso(last_alive.time) if last_alive else iso(boot["start"]),
-                "time_ts": alive_ts if alive_ts else bstart,
-                "last_alive": iso(last_alive.time) if last_alive else None,
-                "last_alive_ts": alive_ts,
-                "stop_time": iso(datetime.fromtimestamp(stop_time, timezone.utc)) if stop_time else None,
-                "boot_time": iso(boot["start"]), "boot_ts": bstart,
-                "boot_type": BOOT_TYPE_NAMES.get(boot_type) if boot_type is not None else None,
-                "gap_s": round(gap_s) if gap_s is not None else None,
-                "gap": _fmt_dur(gap_s) if gap_s is not None else "?",
-                "bugcheck": bc or None,
-                "confidence": conf, "confidence_parts": parts,
-                "evidence_found": found, "evidence_missing": missing, "flags": flags,
-            })
-            transitions.append(t)
-        self.transitions = transitions
+        found = [self._ev(e, self._note(e)) for e in list(stop.values()) + list(hard.values()) + [
+            x for x in (late, status, failed) if x is not None] + [e for e in boot["events"] if e.signal not in hard]]
+        found.sort(key=lambda x: x["idx"])
+        # when it went off: the last event - or later, when 6008 says Windows was still running then
+        off_ts, basis = (last.ts, "last_event") if last else (None, "")
+        if alive is not None and (off_ts is None or alive > off_ts) and alive <= bstart + 60 and t["type"] in ("hard", "unknown"):
+            off_ts, basis = min(alive, bstart), "heartbeat"
+        elif saved:
+            off_ts, basis = saved, "fast_report"
+        gap_s = bstart - off_ts if off_ts is not None else None
+        t.update({
+            "time": _dt(off_ts) if off_ts is not None else iso(boot["start"]),
+            "time_ts": off_ts if off_ts is not None else bstart,
+            "off_ts": off_ts, "off_basis": basis,
+            "heartbeat_ts": alive if alive is not None and alive <= bstart + 60 else None,     # 6008: the last full minute Windows ran
+            "last_alive": iso(last.time) if last else None, "last_alive_ts": last.ts if last else None,
+            "stop_time": _dt(stop_ts) if stop_ts else None,
+            "reached": order[-1][2] if order and started else None,
+            "boot_time": iso(boot["start"]), "boot_ts": bstart, "boot_logged": not boot["orphan"],
+            "boot_type": BOOT_TYPE_NAMES.get(boot_type) if boot_type is not None else BOOT_TYPE_NAMES[1] if fast else None,
+            "gap_s": round(gap_s) if gap_s is not None else None,
+            "gap": _fmt_dur(gap_s) if gap_s is not None else "?",
+            "bugcheck": bc or None,
+            **({"bugcheck_params": codes.bugcheck_params(f41, hard["BUGCHECK"].data.get("param1", "") if "BUGCHECK" in hard else "")}
+               if bc else {}),
+            "evidence_found": found, "flags": flags,
+            "evidence_missing": [self.labels[x] for x in expected if x not in stop and x not in hard],
+            **sc.result(ok),
+        })
+        return t
+
+    @staticmethod
+    def _undecided(t: dict, sc: Score, subtype: str, key: str, **v) -> str:
+        """The log does not say how it ended: no verdict, and why."""
+        t.update(type="unknown", subtype=subtype)
+        sc.undecided(key, **v)
+        return ""
+
+    def _ended_hard(self, t, sc, stop, hard, good, crash, bc, held, by_press, soon, asleep, sleep_open, failed, fast, fast_down, flags,
+                    prev, unsaved) -> str:
+        """Windows reports an unclean end: name it, and take the points for what does not fit. -> what shows it."""
+        started = any(x in stop for x in ("SHUTDOWN_REQUEST", "KP_SHUTDOWN_INIT", "OS_STOP", "LOG_STOP", "FAST_STOP"))
+        req = stop.get("SHUTDOWN_REQUEST")
+        asked = (self._shutdown_kind_from_1074(req) if req else None) or "shutdown"
+        f41 = hard["KP_UNEXPECTED"].data if "KP_UNEXPECTED" in hard else {}
+        not_used = _saved_state(failed, f41)
+        hibernated = sleep_open is not None and sleep_open["kind"] == "hibernate" or (
+            failed is not None and failed.signal == "HIB_FAILED") or bool(_int(f41.get("SleepInProgress")) == 5 and not_used)
+        if unsaved and (held or hibernated or asleep):
+            flags.append(_flag("warn", "Windows failed to write a crash dump (volmgr 161), and it only writes one when it crashes: it had crashed "
+                                       "before it went off"))
+        if crash:
+            sub = self._crash_name(bc)
+        elif held:   # a shutdown that hung, or a PC that did not wake, ended by holding the button: both are said. Not when
+            # that shutdown or sleep only began because the button was pressed (by_press)
+            sub = "Power button long-press" + ("" if by_press else f" after a hung {asked}" if started or fast_down else
+                                               " - did not wake from sleep" if asleep else "")
+        elif hibernated:
+            sub = "Did not resume from hibernate"
+            if not_used:
+                flags.append(_flag("warn", f"Windows could not resume from the hibernation file ({not_used}), so it started "
+                                           "from scratch. That file is read back from the system drive"))
+        elif asleep:
+            sub = "Power lost during sleep/hibernate"
+        elif unsaved:
+            sub = NO_CODE
+            sc.off("crash_no_code")
+        elif "FAST_STOP" in stop or fast_down:
+            sub = FAST_CUT
+            seen = "42" if "FAST_STOP" in stop else "41, SleepInProgress 6"
+            sc.undecided("fast_cut", seen=seen, gap=soon) if soon else sc.undecided("fast_unfinished", seen=seen)
+        elif started:
+            sub = "Shutdown started but did not complete (hang)"
+        else:
+            sub = "Power loss / hang / forced reset"
+        t.update(type="unknown" if sub == FAST_CUT else "hard", subtype=sub)
+        k41, k6008 = "KP_UNEXPECTED" in hard, "UNEXPECTED_PREV" in hard
+        says = [x for x, there in (("41 (not shut down cleanly)", k41), ("6008 (unexpected shutdown)", k6008),
+                                   ("1001 (crash report)", "BUGCHECK" in hard),
+                                   ("Kernel-Boot 20 (last shutdown not completed)", good is False)) if there]
+        if not k41:      # 41 says how: a crash and its code, the power button, asleep or not
+            sc.off("only_1001" if says == ["1001 (crash report)"] else "no_41_crash" if crash else "no_41")
+        elif len(says) == 1:
+            sc.off("only_41")
+        if "OS_STOP" in stop and "LOG_STOP" in stop:
+            sc.off("stopped_first")
+        if fast:
+            sc.off("fast_conflict")
+        elif good is True and not asleep:   # a sleep or hibernate that began in good order before the power went fits
+            sc.off("status_good")
+        text = f"The next boot reports it: {_and(says)}."
+        if started:
+            last = max(stop.values(), key=lambda e: (e.ts, e.idx))
+            return text + f" The shutdown had got as far as: {self.labels[last.signal]}."
+        return text + (" No stop event was logged before it." if prev else "")
+
+    def _ended_orderly(self, t, sc, stop, gap, boot, good, full_stop, lone_6008, not_resumed, not_used, fast_down, flags) -> str:
+        """Windows stopped in good order: restart or shutdown, and what is missing. -> what shows it."""
+        req, fast, boot_type = stop.get("SHUTDOWN_REQUEST"), boot["fast"], boot["boot_type"]
+        asked = self._shutdown_kind_from_1074(req) if req else None
+        steps = [text for x, text in (("SHUTDOWN_REQUEST", f"asked for (1074{', ' + asked if asked else ''})"),
+                                      ("KP_SHUTDOWN_INIT", "shutdown started by the kernel (109)"),
+                                      ("LOG_STOP", "event log closed (6006)"), ("OS_STOP", "Windows stopped (13)"),
+                                      ("FAST_STOP", "Windows' core saved for Fast Startup (42)")) if x in stop]
+        if fast or not_resumed or "FAST_STOP" in stop:
+            t.update(type="shutdown", subtype="Fast Startup (kernel hibernated)" if fast else NOT_A_CRASH if not_resumed
+                     else "Fast Startup shutdown")
+            if fast:
+                if not steps:
+                    sc.off("fast_not_logged")
+                steps.append("the next start was a Fast Startup" + (" (Kernel-Boot 27)" if boot_type == 1 else ""))
+            elif not_resumed or not boot["orphan"]:
+                sc.off("fast_not_resumed", why=f" ({not_used})" if not_used else "")
+                if not_resumed:
+                    if "FAST_STOP" not in stop:
+                        sc.off("no_42_fast", seen="Event 41 says that such a shutdown was under way (SleepInProgress 6)." if fast_down else
+                               "The next start tried a Fast Startup (Kernel-Boot 29), which only follows such a shutdown.")
+                        steps.append("Windows was shutting down with Fast Startup (41)" if fast_down else
+                                     "the next start tried a Fast Startup (Kernel-Boot 29)")
+                    flags.append(_flag("warn", f"Not a crash: the next start could not use the state Windows had saved ({not_used}), so it "
+                                               "started from scratch and logged 41 / 6008 about that. The state is read back from the "
+                                               "system drive"))
+            if asked == "restart":
+                sc.off("restart_then_fast")
+            return f"Windows logged a Fast Startup shutdown: {_and(steps)}."
+        kind = self._kind(stop, gap, sc)
+        t.update(type=kind, subtype=EITHER if any(w["key"] == "kind_gap" for w in sc.why) else "Restart" if kind == "restart"
+                 else "Full shutdown" if boot_type == 0 else "Shutdown")
+        if not full_stop:
+            if "OS_STOP" in stop or "LOG_STOP" in stop:
+                sc.off("no_6006" if "OS_STOP" in stop else "no_13")
+            else:
+                seen = "the request (1074)" if req else "the kernel's event 109"
+                if not good:
+                    return self._undecided(t, sc, "Shutdown asked for, end not logged" if req else ENDS_UNLOGGED,
+                                           "no_stop_events", seen=seen)
+                sc.off("no_stop_events_ok")
+        if good is False:
+            sc.off("status_bad")
+        if lone_6008:
+            sc.off("only_6008")
+        if kind == "restart" and gap is not None and gap > self.s["long_restart_gap_s"] and not boot["orphan"]:
+            sc.off("restart_late", gap=_fmt_dur(gap))
+        return (f"Windows logged the {'whole stop' if full_stop and req else 'stop'}: {_and(steps)}."
+                + ("" if good is False or lone_6008 else " The next boot confirms that it completed (Kernel-Boot 20)." if good
+                   else " The next boot reports nothing wrong."))
+
+    def _ended_silent(self, t, sc, prev, stop, good, failed, lost, system_ends, sleep_open) -> str:
+        """Nothing shows an orderly stop and the next boot reports none that was unclean: what is left is what is missing."""
+        if not prev:
+            t.update(type="unknown", subtype="Previous session not in log")
+            sc.undecided("log_starts")
+        elif good is False and failed is not None and failed.signal == "FAST_FAILED":
+            self._undecided(t, sc, FAST_CUT, "fast_unfinished", seen="Kernel-Boot 29")
+        elif good is False:
+            t.update(type="hard", subtype="Power loss / hang / forced reset" if lost or system_ends else SILENT_END)
+            sc.off("only_status")
+            if lost:
+                sc.off("log_gap_hard", n=lost)
+            return "The next boot says the last shutdown did not complete (Kernel-Boot 20)."
+        elif lost:
+            t.update(type="unknown", subtype="Log gap at boundary")
+            sc.undecided("gap_hides_it", n=lost)
+        elif system_ends:
+            t.update(type="unknown", subtype="Log gap at boundary")
+            sc.undecided("system_missing")
+        elif sleep_open:      # a sleep that began in good order: Kernel-Boot 20 can call that good
+            self._undecided(t, sc, NOT_LOGGED, "slept_then_nothing")
+        elif good:
+            t.update(type="unknown", subtype="No stop events, but Windows says the shutdown completed")
+            sc.undecided("status_says_good")
+        elif stop:
+            t.update(type="unknown", subtype="Only a logoff was logged")
+            sc.undecided("only_logoff")
+        else:
+            self._undecided(t, sc, NOT_LOGGED, "nothing_logged")
+        return ""
+
+    def _check_uptime(self, boot: dict, k: int, sc: Score) -> None:
+        """Windows' uptime counter, read soon after this boot (6013), against the boot itself: one that says the PC has been
+        up since the boot before it takes points off this one."""
+        if k == 0 or boot["fast"]:       # the counter runs on through a Fast Startup
+            return
+        for e, up in self.uptimes:
+            if boot["start_ts"] <= e.ts <= boot["start_ts"] + 600:
+                if up > e.ts - boot["start_ts"] + self.s["uptime_tolerance_s"] and any(
+                        abs(e.ts - up - b) <= self.s["uptime_tolerance_s"] for b in self.boot_ts[:k]):
+                    sc.off("uptime_differs", up=_fmt_dur(up - (e.ts - boot["start_ts"])))
+                return
 
     # ------------------------------------------------------------------ 7. drive correlation
     def _storage_between(self, t0: float, t1: float, info: bool = False) -> List[Event]:
@@ -1088,6 +1555,7 @@ class Analyzer:
             g["total"] += 1
             g["probable"] += 1 if dev.get("hl") and not dev.get("sure") else 0
             g["bases"][dev.get("basis") or "not identified"] += 1
+        says = Counter(e.storage["says"] for e in bad if e.storage.get("says"))
         by_drive = [dict(g, counts=dict(g["counts"]), bases=dict(g["bases"]))
                     for g in sorted(by.values(), key=lambda g: (not g["highlight"], not g["identified"], -g["total"]))]
 
@@ -1097,7 +1565,7 @@ class Analyzer:
                 "to": iso(datetime.fromtimestamp(t1, timezone.utc)),
                 "anchor": iso(datetime.fromtimestamp(anchor, timezone.utc)),
                 "storport_covered": self._covered("storport", t0, t1),
-                "counts": dict(Counter(e.storage["label"] for e in bad)),
+                "counts": dict(Counter(e.storage["label"] for e in bad)), "says": dict(says),
                 "platform_counts": dict(Counter(e.storage["label"] for e in bad if self._is_platform(e))),
                 "first_issue_s": round(bad[0].ts - anchor, 1) if bad else None,
                 "last_issue_s": round(bad[-1].ts - anchor, 1) if bad else None,
@@ -1105,13 +1573,14 @@ class Analyzer:
                 "events": [{"idx": e.idx, "time": iso(e.time), "offset_s": round(e.ts - anchor, 1),
                             "provider": e.provider, "eid": e.eid, "channel": e.channel,
                             "label": e.storage["label"], "state": e.storage["state"], "level": e.level,
-                            "fields": _fields(e.data), **self._dev_fields(e)} for e in evs]}   # every one: no cap
+                            "fields": "  ".join(x for x in (e.storage.get("says"), _fields({k: v for k, v in e.data.items() if k != "Binary"})) if x),
+                            **self._dev_fields(e)} for e in evs]}   # every one: no cap
 
     @staticmethod
     def _dev_fields(e: Event) -> dict:
         dev = e.storage.get("device") or {}
         return {"dev": dev.get("name") or "", "vendor": dev.get("vendor") or "", "hl": dev.get("hl") or "",
-                "dev_basis": dev.get("basis") or ""}
+                "dev_basis": dev.get("basis") or "", **({"dev_sn": dev["serial"]} if dev.get("twin") and dev.get("serial") else {})}
 
     def correlate(self):
         w = self.s["drive_window_s"]
@@ -1128,16 +1597,17 @@ class Analyzer:
                 item["flags"].append(_flag("info", "Storport log does not cover this time"))
 
         for t in self.transitions:
-            attach(t, t["last_alive_ts"], t["boot_ts"])
+            attach(t, t["off_ts"], t["boot_ts"])
         for sl in self.sleeps:
             attach(sl, sl["start_ts"], sl["end_ts"])
 
     # ------------------------------------------------------------------ 8. did the drive cause it?
-    def _bugcheck_info(self, code: Optional[int]) -> Optional[Tuple[str, str]]:
-        for k, (name, strength) in self.cfg.get("storage_bugchecks", {}).items():
-            if code and _int(k) == code:
-                return name, strength
-        return None
+    def _crash_says(self, it: dict) -> Optional[Tuple[bool, str]]:
+        """Whether this crash points at the drive, and why (lens/codes.py); None when Microsoft's page for it names no storage."""
+        code = it.get("bugcheck")
+        if code in self.more_crashes:
+            return True, self.more_crashes[code]
+        return codes.crash_says(code, it.get("bugcheck_params") or [])
 
     def assess(self):
         for t in self.transitions:
@@ -1163,12 +1633,21 @@ class Analyzer:
         return "no" if gs else "none"
 
     def _drive_lines(self, w: dict, when: str) -> List[str]:
-        out = []
+        out, one = [], len(w.get("by_drive", [])) == 1
         for g in w.get("by_drive", []):
             name, what = f" ({g['name']})" if g["name"] else "", _counts_text(g["counts"])
+            if one:       # all of them on one drive: whose() has said which, this says how that is known
+                n, k = g["total"], g["probable"] if g["highlight"] else 0
+                if k:
+                    only = next((b for b in g["bases"] if b.startswith("only")), "only drive")
+                    out.append((f"The one {when} names" if n == 1 else f"{k} of the {n} {when} name{'s' if k == 1 else ''}")
+                               + f" no drive: the {self.hl_vendor} drive is the {only}")
+                elif not g["identified"] and not self.inv_recs:
+                    out.append("The Partition/Diagnostic log would tell the drives apart by disk number")
+                continue
             if g["highlight"]:
                 only = next((b for b in g["bases"] if b.startswith("only")), "only drive")
-                prob = f" - {g['probable']} of these name no drive and are counted here as the {only}" if g["probable"] else ""
+                prob = f" - {g['probable']} of these name no drive: it is the {only}" if g["probable"] else ""
                 out.append(f"{self.hl_vendor} drive{name} {when}: {what}{prob}")
             elif g["identified"]:
                 out.append(f"Other drive{name or (' (' + g['vendor'] + ')' if g['vendor'] else '')} {when}: {what}")
@@ -1198,7 +1677,7 @@ class Analyzer:
             if last >= -0.5:
                 when = "the last one right at sleep entry" if sleep else "a drive event was the last thing logged"
             else:
-                when = f"the last one {abs(last):.0f} s before " + ("sleep" if sleep else "the last logged event")
+                when = f"the last one {abs(last):.0f} s before {off}"
             before.append(f"{w} s before {off}: {_counts_text(pre['counts'])} - {when}")
         else:
             before.append(f"No drive warnings or errors in the {w} s before {off}" + coverage_note(pre))
@@ -1217,38 +1696,26 @@ class Analyzer:
         if sleep:
             cause, cause_label = "n/a", "n/a"
         elif typ in ("shutdown", "restart"):
-            cause, cause_label = "n/a", "No (orderly)"
-            if pre and pre["state"] not in quiet:
-                notes.append("The shutdown was orderly, so these drive problems did not cause it - "
-                             "but check for failed writes or flushes")
+            cause, cause_label = "n/a", CAUSE_LABELS["n/a"]
         else:
-            bc = it.get("bugcheck")
-            bci = self._bugcheck_info(bc)
+            crash = self._crash_says(it)
             ds = pre["drive_state"] if pre else None
             ps = pre["state"] if pre else None
-            if bci:
-                before.append(f"Crash code 0x{bc:X} ({bci[0]}) " +
-                              ("points at storage" if bci[1] == "strong" else "is sometimes caused by storage"))
-            if (bci and bci[1] == "strong") or ds in ("missing", "reset", "error"):
+            if crash:
+                before.append(("Crash code " if crash[0] else "The crash was no drive fault, ") + f"{crash_code(it['bugcheck'])}: {crash[1]}")
+            if (crash and crash[0]) or ds in ("missing", "reset", "error"):
                 cause = "likely"
-            elif bci or ds in ("slow", "warning") or ps not in (None, "healthy", "no data"):
+            elif ds in ("slow", "warning") or ps not in (None, "healthy", "no data"):
                 cause = "possible"
             elif ps == "healthy":
                 cause = "no_evidence"
             else:
                 cause = "unknown"
-            if pre and pre["platform_counts"] and ds in quiet:
-                notes.append("Only platform (WHEA) hardware errors were logged - they may come from another device")
             if typ == "unknown":
                 cause = {"likely": "possible", "no_evidence": "unknown"}.get(cause, cause)
-                notes.append("How this session ended is undetermined, so the drive verdict is uncertain too")
-            if cause == "no_evidence":
-                notes.append("A quiet log does not clear the drive: Windows keeps its logs on the system drive, so if that "
-                             "drive froze suddenly its last events may never have been saved - cross-check the drive's "
-                             "own SMART and error logs")
-            if cause in ("likely", "possible") and any(x in it["subtype"].lower() for x in ("hang", "long-press")):
-                notes.append("Drive trouble right before a hang or forced power-off fits a drive that stopped responding")
-            cause_label = CAUSE_LABELS[cause]
+            if cause in ("likely", "possible") and ds not in (None, *quiet) and "long-press" in it["subtype"].lower():
+                notes.append("The power button was held right after these drive problems")
+            cause_label = before_label(d, cause)
 
         if post is None or post["state"] == "no data":
             effect = "unknown"
@@ -1257,14 +1724,12 @@ class Analyzer:
                       "warning": "warnings"}.get(post["drive_state"], "none" if post["state"] == "healthy" else "warnings")
         hl, v = self._highlight(pre, post), self.hl_vendor
         lines = [x for win, when in ((pre, f"before {off}"), (post, f"after {on}")) if win for x in self._drive_lines(win, when)]
-        if cause in ("likely", "possible") and hl in ("yes", "probably", "no"):
-            notes.append({"yes": f"These drive problems are on the {v} drive",
-                          "probably": f"These drive problems are probably on the {v} drive: it is the only drive seen, "
-                                      f"but the events do not name it",
-                          "no": f"These drive problems are on another drive, not the {v} drive"}[hl])
-        d.update(cause=cause, cause_label=cause_label, effect=effect,
-                 effect_label=EFFECT_LABELS[effect].format(on=on), highlight=hl,
+        for win, when in ((pre, f"before {off}"), (post, f"after {on}")):
+            if win and win["says"]:
+                lines.append(f"What Windows recorded of the failed I/O {when}: {_counts_text(win['says'])}")
+        d.update(cause=cause, cause_label=cause_label, effect=effect, effect_label=EFFECT_LABELS[effect].format(on=on), highlight=hl,
                  highlight_label=HL_LABELS[hl].format(v=v), reasons=before + after + lines + notes)
+        d["points"] = drive_points(it, v, w) + [x.rstrip(".") + "." for x in lines + notes]
 
     # ------------------------------------------------------------------ 8b. what triggered it (software)?
     def _software_between(self, t0: float, t1: float) -> List[Event]:
@@ -1287,7 +1752,7 @@ class Analyzer:
         A sleep never resumed ends no stretch; one whose start was not logged ends the stretch before it at its wake."""
         marks = []
         for x in self.transitions + self.sleeps:
-            off, on = (x["start_ts"], x["end_ts"]) if x["type"] == "sleep" else (x["last_alive_ts"], x["boot_ts"])
+            off, on = (x["start_ts"], x["end_ts"]) if x["type"] == "sleep" else (x["off_ts"], x["boot_ts"])
             marks.append((x["id"], off if off is not None else on, on))
         ons = sorted((on, i) for i, _, on in marks if on is not None)
         offs = sorted((off, i) for i, off, _ in marks if off is not None)
@@ -1378,7 +1843,7 @@ class Analyzer:
         The verdict never reads past those ends: what came before the power cycle before belongs to that one."""
         s, W = self.s, self.cfg["weights"]["software"]
         win, after_s = s["software_window_s"], s["software_after_s"]
-        t_off = it["start_ts"] if sleep else it["last_alive_ts"]
+        t_off = it["start_ts"] if sleep else it["off_ts"]
         t_on = it["end_ts"] if sleep else it["boot_ts"]
         (t_since, since), (t_until, until) = bounds
         pre_all, pre = self._sw_window(min(t_since, t_off), t_off + 5, t_off, since=since) if t_off else ([], None)
@@ -1460,7 +1925,12 @@ class Analyzer:
                     reasons.append(f"Held up by: {names(held)}")
         elif typ in ("shutdown", "restart"):
             svc, inst, upd = has("service", "reboot"), has("install", "reboot"), has("update", "reboot")
-            if svc or inst or upd:
+            why = has("system", "battery", "heat")
+            if why:
+                trigger, strength, conf = why[-1].software["kind"], "likely", W["battery"]
+                reasons.append(f"{what(why[-1])} ({ago(why[-1])}, Kernel-Power {why[-1].eid}) - Windows then switches the PC off "
+                               f"by itself, so no request (1074) is logged")
+            elif svc or inst or upd:
                 e = (svc or inst or upd)[-1]
                 trigger = "service" if svc else "installer" if inst else "update"
                 strength, conf = "likely", W["restart_logged"]
@@ -1476,10 +1946,11 @@ class Analyzer:
                 reasons.append("Who asked for this shutdown was not logged (no User32 1074) - for example a short "
                                "power-button press, a lid or battery action, or Windows itself")
         elif pre is None:
-            reasons.append("The log has nothing before this boot, so what led up to it can't be checked")
+            reasons.append("The log has nothing before this boot, so what led up to it is not in it")
         else:
             covered = app_covered or self._covered("system", t0, t_off)
             crit, svc, drv = has("app", "critical"), has("service", "reboot"), has("system", "driver")
+            flat = has("system", "battery", "heat")
             hangs = has("app", "hang") + has("service", "hang")
             crashes = has("app", "crash") + has("service", "crash")
             if crit:
@@ -1492,33 +1963,35 @@ class Analyzer:
             elif svc:
                 trigger, strength, conf = "service", "likely", W["restart_logged"]
                 reasons.append(f"{what(svc[-1])} ({ago(svc[-1])}) - the restart it started did not complete")
+            elif flat and not bc:      # a crash has a cause of its own
+                trigger, strength, conf = flat[-1].software["kind"], "likely", W["battery"]
+                reasons.append(f"{what(flat[-1])} ({ago(flat[-1])}, Kernel-Power {flat[-1].eid}) - "
+                               + ("an empty battery cuts the power" if trigger == "battery" else "a PC that overheats switches itself off"))
             elif running:
                 trigger = "update_running" if running.software["group"] == "update" else "install_running"
                 strength, conf = "possible", W["work_in_progress"]
                 reasons.append(f"{what(running)} ({ago(running)}) and had not finished when the PC went down")
             elif hangs:
                 trigger, strength, conf = "hang", "possible", W["hang"]
-                reasons.append(f"Stopped responding right before {off}: {names(hangs)} "
-                               f"- a PC that stops responding is often forced off with the power button")
+                reasons.append(f"Stopped responding right before {off}: {names(hangs)}")
             elif drv:
                 trigger, strength, conf = "driver", "possible", W["driver"]
                 reasons.append(f"{what(drv[-1])} ({ago(drv[-1])})")
             elif crashes:
                 trigger, strength, conf = "crash", "possible", W["crash"]
-                reasons.append(f"Crashed right before {off}: {names(crashes)} - an ordinary app crash does not take "
-                               f"Windows down by itself; it shows what was failing at the time")
+                reasons.append(f"Crashed right before {off}: {names(crashes)}. An app that crashes does not take Windows down by itself")
             elif covered and typ != "unknown":
                 trigger, strength = "none", "none"
             elif covered:
-                tail = [f"How this session ended is undetermined ({it['subtype'].lower()}), "
-                        f"so a quiet log here proves nothing"] + tail
+                tail = [f"The log does not show how this session ended ({it['subtype'].lower()})"] + tail
             else:
                 tail = [f"No Application or System log covers the {read}"]
             if typ == "unknown" and strength == "likely":
                 strength = "possible"
             pw = [e for e in self._software_between(sess0, t_off + 5) if e.software["kind"] == "power" and e.software["subject"]]
             if pw and pw[-1].software["subject"] == "on battery":
-                reasons.append(f"Running on battery (switched {ago(pw[-1])}, Kernel-Power 105) - "
+                left = pw[-1].software["detail"]
+                reasons.append(f"Running on battery (switched {ago(pw[-1])}{', ' + left if left else ''}, Kernel-Power 105) - "
                                f"a drained battery cuts power without warning")
         if pending and trigger not in ("update", "installer"):
             reasons.append(f"Waiting for a restart: {what(pending)} ({ago(pending)})")
@@ -1532,17 +2005,53 @@ class Analyzer:
                 and drive.get("cause") in ("likely", "possible") \
                 and (drive.get("before") or {}).get("drive_state") not in (None, "healthy", "no data"):
             conf -= W["drive_conflict"]
-            reasons.append(f"The drive also had problems right before this (drive caused it? \"{drive.get('cause_label')}\"). "
-                           f"A drive that stalls makes apps and services hang or crash, so these may be a symptom of the "
-                           f"drive rather than the cause")
+            reasons.append(f"The drive had problems right before it too ({drive.get('cause_label')}): apps and services stop when their "
+                           f"drive does, so look at the drive first")
         sw.update(trigger=trigger, label=TRIGGER_LABELS.get(trigger, trigger), strength=strength,
                   strength_label=STRENGTH_LABELS[strength], confidence=_clamp(conf) if strength in SW_FOUND else None,
                   initiator=init, pending=self._sw_ev(pending) if pending else None,
                   running=self._sw_ev(running) if running else None, reasons=reasons + tail)
 
+    # ------------------------------------------------------------------ LENS's boots against Windows' own count
+    def boot_check(self) -> dict:
+        """Windows logs how long it has been up (6013: at every start, and once a day). Counted back from there lies the
+        start it means: every reading must meet a boot LENS found, with none in between. This checks the power cycles by a
+        source the rules never read. -> {"readings", "agree", "off": [{"time", "says", "found"}], "early": readings that
+        go back to before the log}."""
+        tol, first = self.s["uptime_tolerance_s"], self.events[0].ts if self.events else 0
+        changes = [(e.ts, (new - old).total_seconds()) for e in self.events if e.signal == "TIME_CHANGE"
+                   for new, old in ((_try_time(e.data.get("NewTime")), _try_time(e.data.get("OldTime"))),) if new and old]
+        out = {"readings": 0, "agree": 0, "early": 0, "off": [], "log_restarts": self.log_restarts}
+        for e, up in self.uptimes:
+            start = e.ts - up
+            k = bisect.bisect_right(self.boot_ts, e.ts) - 1
+            # a Fast Startup keeps Windows' core, and its counter, running: the start meant is that of the last full boot
+            chain = []
+            while k >= 0:
+                chain.append(self.boot_ts[k])
+                if not self.boots[k]["fast"]:
+                    break
+                k -= 1
+            if start < first - tol and not any(abs(start - b) <= tol for b in chain):
+                if not chain or self.boots[max(k, 0)]["fast"]:   # it was already running when the log starts
+                    out["early"] += 1
+                    continue
+            out["readings"] += 1
+            nearest = min(chain, key=lambda b: abs(start - b)) if chain else None
+            moved = sum(d for t, d in changes if nearest is not None and nearest <= t <= e.ts)
+            slept = sum((sl["end_ts"] or 0) - (sl["start_ts"] or 0) for sl in self.sleeps
+                        if sl["start_ts"] and sl["end_ts"] and nearest is not None and nearest <= sl["start_ts"] <= e.ts)
+            # it agrees too when only a clock change, or time asleep, lies between the two
+            if nearest is not None and any(abs(start - nearest - x) <= tol for x in (0, moved, slept, moved + slept)):
+                out["agree"] += 1
+            else:
+                out["off"].append({"time": iso(e.time), "says": _dt(start), "found": _dt(nearest) if nearest is not None else None})
+        return out
+
     # ------------------------------------------------------------------ extra data-quality checks
     def quality(self):
         s = self.s
+        self.integrity_out["boot_check"] = self.boot_check()
         tc = []
         for e in self.events:
             if e.signal != "TIME_CHANGE":
@@ -1685,17 +2194,50 @@ class Analyzer:
         }
 
 
-DRIVE_SAYS = {"likely": "likely the cause", "possible": "possibly the cause", "no_evidence": "no drive evidence",
-              "unknown": "undetermined", "n/a": "not the cause (orderly)"}
+def before_label(d: dict, cause: str) -> str:
+    """The drive before a power cycle, in two or three words: what was logged of it."""
+    state = (d.get("before") or {}).get("drive_state")
+    return BEFORE_LABELS[state] if cause in ("likely", "possible") and state in BEFORE_LABELS else CAUSE_LABELS.get(cause, "")
 
 
-def drive_brief(it: dict, vendor: str = "Samsung", window_s: float = 60) -> str:
-    """The drive at a power cycle in two or three sentences, as the app's panel says it (web/app.js driveBrief): what it
-    logged before power-off, whether it caused it and on which drive, and how it was after boot."""
+def crash_text(it: dict) -> str:
+    """The crash a power cycle ended with, in words: its code and name, or that the code was not saved. "" when it was none."""
+    return crash_code(it["bugcheck"]) if it.get("bugcheck") else "its code was not saved" if it.get("subtype") == NO_CODE else ""
+
+
+def last_sign(it: dict) -> Tuple[Optional[str], str]:
+    """(when this PC last showed it was running before the power cycle, how that is known): the last event it logged, or
+    the later time Windows itself noted (event 6008). (None, "") when the log starts at the boot."""
+    if "off_ts" not in it:      # a case analysed before that time was read
+        return it.get("last_alive"), ""
+    if it["off_ts"] is None:
+        return None, ""
+    return it["time"], {"heartbeat": "noted by Windows in event 6008", "fast_report": "noted by Windows in event 1"}.get(it.get("off_basis"), "")
+
+
+def whose(x: dict, vendor: str = "Samsung", name: bool = False) -> str:
+    """Whose drive a window's warnings and errors were on, counted: ", 8 of them on the Samsung drive"; name: its model too."""
+    groups = (x or {}).get("by_drive") or []
+    ours, n = [g for g in groups if g["highlight"]], sum(g["total"] for g in groups)
+    k = sum(g["total"] for g in ours)
+    if not groups:
+        return ""
+    model = f" ({groups[0]['name']})" if name and len(groups) == 1 and groups[0]["name"] else ""
+    if ours:
+        return f", {f'{k} of them ' if k < n else ''}on the {vendor} drive{model}"
+    named = [g["identified"] for g in groups]
+    if not any(named):
+        return ", in events that name no drive" if n > 1 else ", in an event that names no drive"
+    return f", on another drive{model}, not the {vendor} drive" if all(named) else f", none of them tied to the {vendor} drive"
+
+
+def drive_points(it: dict, vendor: str = "Samsung", window_s: float = 60) -> List[str]:
+    """The drive at a power cycle, a sentence each, as the panel and the exports say it: what it logged before power-off and on
+    which drive, what the crash code says of it, and how it was after boot."""
     d, sleep = it.get("drive") or {}, it.get("type") == "sleep"
     w = d.get("window_s") or window_s
     off, on = ("sleep", "wake") if sleep else ("power-off", "boot")
-    pre, post = d.get("before"), d.get("after")
+    pre, post, cause = d.get("before"), d.get("after"), d.get("cause")
 
     def quiet(x):
         return bool(x) and x.get("state") == "healthy"
@@ -1704,8 +2246,8 @@ def drive_brief(it: dict, vendor: str = "Samsung", window_s: float = 60) -> str:
         p = sorted((x.get("counts") or {}).items(), key=lambda kv: -kv[1])
         n = sum(v for _, v in p)
         kind = "hardware" if x.get("drive_state") in ("healthy", "no data", None) else "drive"
-        return (f"{n} {kind} {'warning or error' if n == 1 else 'warnings or errors'} {when}: " + ", ".join(f"{k} x{v}" for k, v in p[:3])
-                + (", ..." if len(p) > 3 else "") + ".")
+        return (f"{n} {kind} {'warning or error' if n == 1 else 'warnings or errors'} {when}{whose(x, vendor, True)}: " + ", ".join(f"{k} x{v}" for k, v in p[:3])
+                + (", ..." if len(p) > 3 else "."))
 
     out = []
     both = quiet(pre) and quiet(post)
@@ -1717,24 +2259,16 @@ def drive_brief(it: dict, vendor: str = "Samsung", window_s: float = 60) -> str:
         out.append(f"No log covers the {w} s before {off}.")
     else:
         out.append(f"No drive warnings or errors in the {w} s before {off}." if quiet(pre) else what(pre, f"in the {w} s before {off}"))
-    where = {"yes": f", on the {vendor} drive", "probably": f", probably on the {vendor} drive (the only drive seen)",
-             "no": f", on another drive, not the {vendor} drive", "unknown": ", on a drive the events do not name"}.get(d.get("highlight"), "")
-    cause = d.get("cause")
     if not sleep:
-        if cause == "likely":
-            out.append(f"The drive is the likely cause{where}.")
-        elif cause == "possible":
-            out.append(f"The drive may have caused it{where}.")
-        elif cause == "no_evidence":
-            out.append("Nothing points at the drive, though a drive that froze may not have saved its last events.")
-        elif cause == "unknown":
-            out.append("How this session ended is undetermined, so the drive's part in it is too." if it.get("type") == "unknown"
-                       else "The drive's part in it can't be judged from these logs.")
-        elif cause == "n/a" and pre and not quiet(pre) and pre.get("state") != "no data":
-            out.append("The shutdown was orderly, so these did not cause it; check for failed writes or flushes.")
-        crash = next((r for r in d.get("reasons") or [] if r.startswith("Crash code ")), None)
-        if crash and cause in ("likely", "possible"):
+        crash = next((r for r in d.get("reasons") or [] if r.startswith(("Crash code ", "The crash was no drive fault"))), None)
+        if crash:
             out.append(crash.rstrip(".") + ".")
+        if cause == "no_evidence":
+            out.append("If the system drive itself froze, its last events were never saved: read its SMART and error logs.")
+        elif cause == "unknown" and it.get("type") == "unknown" and pre:
+            out.append("The log does not show how this session ended.")
+        elif cause == "n/a" and pre and not quiet(pre) and pre.get("state") != "no data":
+            out.append("The shutdown completed, so these did not cause it; check for failed writes or flushes.")
     if not both:
         if not post:
             out.append("No wake was logged." if sleep else "")
@@ -1743,8 +2277,11 @@ def drive_brief(it: dict, vendor: str = "Samsung", window_s: float = 60) -> str:
         elif quiet(post):
             out.append(f"Healthy after {on}.")
         else:
-            out.append(f"The drive went missing after {on}." if d.get("effect") == "missing" else what(post, f"in the first {w} s after {on}"))
-    return " ".join(x for x in out if x)
+            out.append(f"The drive went missing after {on}." if d.get("effect") == "missing" else
+                       what(post, f"in the first {w} s after {on}"))
+    if any(quiet(x) and not x.get("storport_covered", True) for x in (pre, post)):
+        out.append("No Storport log covers this time: only the System log's drive events could be read.")
+    return [x for x in out if x]
 
 
 def upgrade(result: dict) -> dict:
@@ -1754,6 +2291,13 @@ def upgrade(result: dict) -> dict:
         for f in x.get("flags", []):
             f["text"] = RENAMED.get(f.get("text"), f.get("text"))
         sw = x.get("software") or {}
+        d = x.get("drive") or {}
+        if d.get("cause") and x.get("type") != "sleep":      # said as a guess before 23 Dec 2026
+            d["cause_label"] = before_label(d, d["cause"])
+        if str(d.get("highlight_label") or "").startswith("Probably the "):
+            d["highlight_label"] = HL_LABELS["probably"].format(v=result.get("highlight_vendor") or "Samsung")
+        if d and "points" not in d:
+            d["points"] = drive_points(x, result.get("highlight_vendor") or "Samsung")
         for k in ("label", "strength_label"):
             if sw.get(k) in RELABEL:
                 sw[k] = RELABEL[sw[k]]
