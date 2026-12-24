@@ -1,0 +1,41 @@
+CODEMATE PROXY STARTER
+
+Put this folder in your user folder, beside LENS, not inside it:
+
+    C:\Users\<you>\
+      LENS\            lens-app and proxy
+      LENS-data\
+      proxy-starter\   this folder
+
+
+WHAT TO DO
+
+  1. Double-click start-proxy.cmd.
+     If it asks "Put a copy of OpenCode 1.x into the proxy's folder now?",
+     press Enter for Yes. It asks only once.
+     At the end it says "CodeMate answered".
+
+  2. Double-click start-at-log-on.cmd once. The proxy then starts whenever
+     you log on, also after a power-off. Double-click it again to undo that.
+
+
+WHAT WAS WRONG
+
+  After a power-off: when the proxy starts, it writes a small file, run.json.
+  Only stopping the proxy properly deletes it. After a power-off the file is
+  still there, so the proxy believes it is running and refuses to start.
+
+  "502 ... POST /session -> 405": the proxy works with OpenCode 1.x only, and
+  OpenCode on the PC became 2.x. So the proxy gets its own copy of 1.x, which
+  no OpenCode update touches.
+
+
+WHAT IT CHANGES, in the proxy's folder only
+
+  run.json               a leftover one is renamed to run.json.old
+  opencode\opencode.exe  the copy of OpenCode 1.x (about 200 MB)
+  settings.json          one line, OpencodeExe. The file as it was is kept as
+                         settings.json.before, and comes back by itself if the
+                         proxy does not start after the change.
+
+  Nothing in LENS. Show settings.json to nobody: the proxy's key is in it.
