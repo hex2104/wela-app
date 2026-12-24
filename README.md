@@ -45,15 +45,27 @@ In **VS Code**: open this folder, then press **F5** and pick **LENS: start UI**.
 
 ### A new version, with nothing lost
 
-**With Git, by a double-click.** Get LENS once with Git (no account, no login: the repository is public):
+**With Git, by a double-click.** Get LENS once with Git (no account, no login: the repository is public). Open Command Prompt or
+PowerShell; both start in your user folder, and the new folders are made there:
 
 ```bat
-git clone -b ai-integration https://github.com/hex2104/wela-app.git "%USERPROFILE%\LENS"
+git clone -b ai-integration https://github.com/hex2104/wela-app.git LENS/lens-app
 ```
 
-From then on a double-click on **`update-lens.cmd`** in that folder gets the newest version, says what is new, and starts LENS. It first makes
-a copy of the answers and the model, does not run while LENS is open, leaves a program file that somebody changed by hand alone and says
-so, and takes a version that does not start on this PC back by itself. `update-lens.cmd back` goes to the version before, and stays there
+Put the CodeMate proxy beside it, and everything has one place of its own:
+
+```
+C:\Users\<you>\
+  LENS\
+    lens-app\     the program: the only folder an update changes
+    proxy\        the CodeMate proxy, with opencode-openai-shim in it: LENS finds it here by itself, and no update touches it
+  LENS-data\     the cases, the answers, the model and the settings (LENS makes it)
+```
+
+From then on a double-click on **`update-lens.cmd`** in `lens-app` gets the newest version, says what is new, and starts LENS as it ran
+before (alone, for the team in the window, or in the background). It first makes a copy of the answers and the model, does not run while
+LENS is open, leaves a program file that somebody changed by hand alone and says so, and takes a version that does not start on this PC
+back by itself. `update-lens.cmd back` goes to the version before, and stays there
 until there is a newer one. LENS itself never looks for a new version and never contacts GitHub: only this script does, when you start it.
 
 **Without Git,** by the ZIP. What people make and what LENS learned is not in the program's folder. It is in **`LENS-data` in your user folder**
@@ -107,8 +119,8 @@ One PC runs LENS. Everybody else opens `https://<its address>:8765` in Edge or C
 
 ### Start it (Windows)
 
-1. Put the whole LENS folder on that PC's own disk, with a short path, such as `C:\Users\<you>\LENS`. Not in OneDrive and not on a
-   network drive.
+1. Put LENS on that PC's own disk, with a short path, such as `C:\Users\<you>\LENS\lens-app`, and the CodeMate proxy beside it
+   (`LENS\proxy`). Not in OneDrive and not on a network drive.
 2. Double-click **`host\start-lens.cmd`**. The first start asks for your SECDS username (you become the admin), whether LENS starts the
    CodeMate proxy with it, and whether to let the other PCs in: one rule in Windows' firewall, for which Windows asks for an
    administrator's permission.
@@ -169,8 +181,9 @@ In [`LENS-data`](#a-new-version-with-nothing-lost), made at the first start; LEN
 
 - **Daily copy:** the answers, the model and the list go into a zip in `cases/_backup` every day; 14 are kept. The cases and their logs are
   not in it: `python run_lens.py backup --all`.
-- **An update:** `host\setup.cmd`, number 3 (stop); `update-lens.cmd`, or the new program in the old one's place, under the same name;
-  number 2 (start). The cases, the answers and the model are [not in it](#a-new-version-with-nothing-lost).
+- **An update:** `host\setup.cmd`, number 3 (stop); then `update-lens.cmd`, which also starts LENS again: in the background if number 2
+  was ever chosen on this PC (Windows asks for permission), else in its window. By ZIP: the new program in the old one's place, under the
+  same name, and number 2 (start). The cases, the answers and the model are [not in it](#a-new-version-with-nothing-lost).
 - **Another PC,** such as a test PC: stop LENS, copy the program to it and `LENS-data` into the user folder there, and start
   `host\start-lens.cmd`. LENS makes a
   certificate for the new PC, so hand out `host\for-the-team` again. On the old PC: `host\setup.cmd`, number 4.
@@ -287,6 +300,7 @@ The AI panel (the sparkle button in the top bar):
 
 The Overview's last row is the AI's summary of the case, written once per case from what LENS has counted. A power cycle's
 panel has an AI card: what the log points to, the AI's summary, **Is this the cause?** for the engineer, and **Ask about Tn**.
+A sleep's card has the summary and the questions: it woke, so there is no cause to decide, and it teaches the model nothing.
 Below it come the drive, the apps and updates, and at the end the confidence with its reasons and the sequence of events.
 
 - **No case data before the test.** The connection test asks the AI to read a file LENS puts in the proxy's empty

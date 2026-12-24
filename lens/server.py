@@ -903,6 +903,10 @@ class Handler(BaseHTTPRequestHandler):
                               "said": {"technical": rv.get("technical") or "", "simple": rv.get("simple") or ""}
                               if decision.reviewer_valid(rv) else None,
                               "confirmed": {k: c.get(k) for k in ("cause", "by", "when", "note", "issue")} if c else None}
+        for x in v["sleeps"]:
+            rv = x["reviewer"]
+            if rv and rv.get("reasons") and rv.get("found") == rv.get("cited"):
+                items[x["id"]] = {"sleep": True, "said": {"technical": rv.get("technical") or "", "simple": rv.get("simple") or ""}}
         return {"items": items, "summary": v["summary"], "model_v": (v["model"]["current"] or {}).get("v"),
                 "counts": v["counts"]}
 

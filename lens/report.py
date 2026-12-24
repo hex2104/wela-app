@@ -202,9 +202,9 @@ def _cause(c) -> str:
 
 def _ai_cols(a) -> dict:
     """The decision layer in a row: the decision, its probability, each voice, what the AI says and the engineer's answer."""
-    if not a:
+    if not a or a.get("sleep"):      # a sleep is described, not judged
         return {"AI decision": "", "AI probability": "", "Rules say": "", "Model says": "", "AI reviewer says": "",
-                "What the AI says": "", "Engineer": ""}
+                "What the AI says": ((a or {}).get("said") or {}).get("technical") or "", "Engineer": ""}
     d, m, c = a.get("decision") or {}, a.get("model"), a.get("confirmed")
     rv = a.get("reviewer")
     return {"AI decision": AI_STATUS.get(d.get("status"), "") + (f": {d.get('label') or _cause(d.get('cause'))}" if d.get("cause") else ""),
@@ -652,8 +652,9 @@ def _ai_html(result: dict, offset_min: int, tz: str, summary: bool = True) -> li
         cols, d = _ai_cols(a), a.get("decision") or {}
         cls = {"agree": "healthy", "partial": "restart", "confirmed": "healthy"}.get(d.get("status"), "info")
         tag = "" if d.get("status") == "review" else _chip(cls, cols["AI decision"])   # they differ: who said what
+        said_by = f"{tag}<div class='small'>{e(_voices(a, cols))}</div>" if not a.get("sleep") else "<div class='small'>A sleep: no cause to decide</div>"
         rows_.append(f"<tr><td class='cid'>{it['id']}</td><td>{_fmt(it.get('time'), offset_min)}</td>"
-                     f"<td>{tag}<div class='small'>{e(_voices(a, cols))}</div></td>"
+                     f"<td>{said_by}</td>"
                      f"<td>{e(_plain(cols['What the AI says'])) or '<span class=small>Not read by the AI</span>'}</td><td>{e(cols['Engineer'])}</td></tr>")
     out.append(_table(["ID", f"When ({tz})", "Decision", "What the AI says", "Engineer"], rows_, [6, 15, 29, 34, 16])
                if rows_ else "<div class='none'>No shutdowns among the power cycles chosen.</div>")
@@ -667,7 +668,7 @@ def _ai_block(a: dict) -> str:
     cls = {"agree": "healthy", "partial": "restart", "confirmed": "healthy"}.get(d.get("status"), "info")
     said = _plain(cols["What the AI says"])
     tag = "" if d.get("status") == "review" else _chip(cls, cols["AI decision"]) + " "
-    out = [f"<h4>AI review</h4><div>{tag}<span class='small'>{e(_voices(a, cols))}</span></div>",
+    out = ["<h4>AI review</h4>" + (f"<div>{tag}<span class='small'>{e(_voices(a, cols))}</span></div>" if not a.get("sleep") else ""),
            f"<div class='brief'>{e(said)}</div>" if said else "<div class='small'>Not read by the AI.</div>"]
     if cols["Engineer"]:
         out.append(f"<div><span class='small'>Engineer:</span> {e(cols['Engineer'])}</div>")
@@ -711,7 +712,7 @@ def _detail_html(it: dict, result: dict, offset_min: int, tz: str) -> str:
         more = [x for x in it.get("issues") or [] if x["key"] != it["claim"].get("issue")]
         if more:
             out.append("<div class='small'>Logged as well: " + "; ".join(e(_issue(x)) for x in more) + ".</div>")
-    if a and not sleep:
+    if a:
         out.append(_ai_block(a))
     # the drive: what it comes to, a line each, then every event in its windows
     sam = _sam_chip(drv.get("highlight"), drv.get("highlight_label", "")) if drv.get("highlight") in ("yes", "probably") else ""

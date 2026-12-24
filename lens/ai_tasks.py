@@ -149,7 +149,14 @@ def review(result: dict, cycle_id: str, mask: bool = True, past: List[dict] = No
         out += ["\nPAST CASES - similar power cycles from earlier cases, their cause confirmed by an engineer; examples "
                 "only: judge this power cycle by its own events"] + past_lines
     data = m("\n".join(out))
+    sleep = it.get("type") == "sleep"
     prompt = data + _task(f"""
+You describe sleep {it['id']} of a PC with an SSD, for engineers. From the events above only, say what kind of sleep it was, what
+put the PC to sleep, what woke it, and whether the drive or an app logged a problem right before the sleep or right after the wake.
+Reply with JSON only, in exactly this shape:
+{{"reasons": [{{"text": "one short sentence", "events": ["E1"]}}], "technical_summary": "two or three sentences for an engineer", "simple_summary": "one or two plain sentences for someone who is not an engineer"}}
+{PLAIN}
+Give at most 5 reasons. Every reason cites at least one event by its tag, and only tags listed above (E1, E2 ...).""" if sleep else f"""
 You are the second opinion on power cycle {it['id']} for engineers who find out why PCs with an SSD went off. From the events above only, decide:
 - verdict: what kind of power cycle it was - "shutdown" (an orderly power-off), "restart", "hard" (a hard shutdown:
   power lost, a hang, a crash or a forced reset, with no clean stop), "sleep" (sleep, hibernate or modern standby, then
@@ -166,7 +173,7 @@ Reply with JSON only, in exactly this shape:
 Give at most 5 reasons. Every reason cites at least one event by its tag, and only tags listed above (E1, E2 ...: never
 a past case's P1 or an issue's I1).""")
     return {"prompt": prompt, "tags": {t: m(x) for t, x in tags.items()}, "idx": {t: i for i, t in by_idx.items()}, "issues": known,
-            "masked": m.legend(data), "cycle": it["id"], "past": past or [],
+            "masked": m.legend(data), "cycle": it["id"], "past": past or [], "sleep": sleep,
             "lens": {"verdict": it.get("type"), "cause": lens_cause(it), "confidence": it.get("confidence"),
                      "subtype": it.get("subtype"), "needs_review": bool(it.get("needs_review"))}}
 
@@ -295,6 +302,8 @@ def check_review(answer: str, q: dict) -> dict:
                 "problems": ["The answer was not the JSON asked for: LENS cannot check it"]}
     problems = []
     v, c = _word(obj.get("verdict"), VERDICTS, _VERDICT_WORDS), _word(obj.get("cause"), CAUSES, _CAUSE_WORDS)
+    if q.get("sleep"):          # described, not judged: a sleep that woke has no cause to find
+        v, c = "sleep", None
     reasons, cited, found = [], 0, 0
     for r in obj.get("reasons") or []:
         if isinstance(r, str):
@@ -324,7 +333,7 @@ def check_review(answer: str, q: dict) -> dict:
     elif what and what["event"] and what["event"] not in {e["tag"] for r in reasons for e in r["events"]}:
         problems.append("It names an issue, but none of its reasons cites that issue's event")
     agree_v = v == lens["verdict"]
-    agree_c = None if "unknown" in (c, lens["cause"]) else c == lens["cause"]
+    agree_c = None if q.get("sleep") or "unknown" in (c, lens["cause"]) else c == lens["cause"]
     if not agree_v:
         problems.insert(0, f"The kinds differ: the rules say {TYPE_WORDS.get(lens['verdict'], lens['verdict'])}, "
                            f"the AI {TYPE_WORDS.get(v, v)}")

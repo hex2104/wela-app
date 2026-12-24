@@ -16,7 +16,7 @@ import subprocess
 import sys
 from typing import List
 
-from . import data, disk, host, store
+from . import data, disk, host, pc, store
 
 HERE = data.HERE
 FROM = "https://github.com/hex2104/wela-app.git"
@@ -56,8 +56,8 @@ def _when(commit: str) -> str:
 def _ready() -> str:
     """The version there is. Raises Problem when it must not be touched."""
     if not os.path.exists(os.path.join(HERE, ".git")):
-        raise Problem(f"This LENS folder was not made by Git (it came from a ZIP), so Git cannot update it. Once, in Command Prompt:\n\n"
-                      f"    git clone -b {BRANCH} {FROM} \"%USERPROFILE%\\LENS\"\n\n  Then use update-lens.cmd in that folder. Your cases and the model are in "
+        raise Problem(f"This LENS folder was not made by Git (it came from a ZIP), so Git cannot update it. Once, in Command Prompt or PowerShell:\n\n"
+                      f"    git clone -b {BRANCH} {FROM} LENS/lens-app\n\n  Then use update-lens.cmd in LENS\\lens-app, and keep the CodeMate proxy beside it (LENS\\proxy). Your cases and the model are in "
                       f"{data.now()}: the new one finds them there")
     if any(not _free(name) for name in ("one", "team")):
         raise Problem("LENS is open. Close it first (its window; for a team: host\\setup.cmd, number 3), then start this again")
@@ -136,10 +136,19 @@ def run(go_back: bool = False, only: bool = False) -> int:
     print("\n  " + "\n  ".join(said) + "\n", flush=True)
     if only or not _free("one") or not _free("team"):
         return 0 if ok else 1
-    if os.path.isfile(host.CONFIG):          # LENS for a team: in its window or in the background, as its owner starts it
-        print("  Start LENS for the team again: host\\setup.cmd, number 2, or host\\start-lens.cmd\n")
-        return 0 if ok else 1
+    how = _how()
     try:                                     # a Python of its own: this one still has the old program loaded
-        return subprocess.call([sys.executable, os.path.join(HERE, "run_lens.py")], cwd=HERE)
+        code = subprocess.call([sys.executable, os.path.join(HERE, "run_lens.py"), *how], cwd=HERE)
     except KeyboardInterrupt:
         return 0
+    if how[:1] == ["setup"] and not code:    # nothing keeps this window open, and what is new is in it
+        host._ask("  Enter closes this window. ")
+    return code
+
+
+def _how() -> List[str]:
+    """LENS as it ran before: for one person; for a team in this window, or in the background where Windows has a task for it. That
+    task is made anew (number 2 of host/setup.cmd), so it starts the program in this folder, wherever it was made."""
+    if not os.path.isfile(host.CONFIG):
+        return []
+    return ["setup", "background"] if pc.background() else ["host"]

@@ -173,7 +173,7 @@ def answer(prompt, modes, root):
         return "NO-TOOLS"
     if "badjson" in modes:
         return "I think it was probably the drive, but I cannot say in JSON."
-    if "second opinion on power cycle" in prompt:
+    if "second opinion on power cycle" in prompt or "You describe sleep" in prompt:
         return review(prompt, modes)
     if "AN EVENT ID FROM A WINDOWS PC" in prompt:
         return explain(prompt)

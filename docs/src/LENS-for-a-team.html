@@ -95,7 +95,7 @@ figure { margin: 0 0 4mm; break-inside: avoid; } figure img { width: 100%; displ
 
 <section>
   <h2>Set it up on your PC</h2>
-  <p class="lead">Once, by you. The folder must be on this PC's own disk with a short path, such as <code>C:\Users\&lt;you&gt;\LENS</code>. Not in OneDrive, not on a network drive. Python 3.9 or later must be there.</p>
+  <p class="lead">Once, by you. The folder must be on this PC's own disk with a short path, such as <code>C:\Users\&lt;you&gt;\LENS\lens-app</code>, with the CodeMate proxy beside it in <code>LENS\proxy</code>. Not in OneDrive, not on a network drive. Python 3.9 or later must be there.</p>
   <ol class="steps">
     <li><p><b>Double-click <code>host\start-lens.cmd</code>.</b> A window opens and asks three things. For the third, Windows wants an administrator's permission, and a second window says when it is done: close it, and press Enter in the first. You are no administrator? See page 4.</p>
 <pre>First start. LENS lets in only people on its team list, and Samsung Jira checks their password.
@@ -255,7 +255,7 @@ Let the other PCs in? Windows asks for your permission (its firewall, TCP port 8
   <div class="two">
     <div><h3><code>host\setup.cmd</code>, the menu</h3>
       <table><tr><td class="k" style="width:7mm">1</td><td>Let the other PCs in (Windows' firewall)</td></tr><tr><td class="k">2</td><td>Run LENS in the background</td></tr><tr><td class="k">3</td><td>Stop LENS</td></tr><tr><td class="k">4</td><td>Take back 1 and 2</td></tr><tr><td class="k">5</td><td>Check everything</td></tr></table></div>
-    <div><h3>An update of LENS</h3><ol><li>Menu 3: stop.</li><li>Got LENS with Git? Double-click <code>update-lens.cmd</code>. From a ZIP? Put the new program in the old one's place, under the same name. The cases and the model are not in it: <code>C:\Users\&lt;you&gt;\LENS-data</code>.</li><li>Menu 2: start.</li></ol></div>
+    <div><h3>An update of LENS</h3><ol><li>Menu 3: stop.</li><li>Got LENS with Git? Double-click <code>update-lens.cmd</code>: it also starts LENS again, and leaves the proxy beside it alone. From a ZIP? Put the new program in the old one's place, under the same name, then menu 2: start.</li><li>The cases and the model are not in it: <code>C:\Users\&lt;you&gt;\LENS-data</code>.</li></ol></div>
   </div>
   <h3>Commands, in the LENS folder</h3>
   <p class="small">Windows does not know <code>python</code>? Then <code>host\start-lens.cmd</code> in place of <code>python run_lens.py</code>: it finds Python by itself.</p>

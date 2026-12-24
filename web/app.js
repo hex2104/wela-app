@@ -799,12 +799,12 @@ function openDetail(id) {
         <h2>${esc(it.subtype)}</h2><div class="muted small">${fmt(it.time)} ${tzLabel()}</div></div>
       ${wins.length ? searchBox("drQ", "dr-q") : ""}
       ${failed ? '<button class="btn small" id="drCmp" title="Set it beside a power cycle that passed">Compare</button>' : ""}
-      ${isSleep ? "" : `<button class="icon-btn" id="drAI" title="What the AI makes of this power cycle" aria-label="AI">${ICON.ai}</button>`}
+      <button class="icon-btn" id="drAI" title="What the AI makes of this ${isSleep ? "sleep" : "power cycle"}" aria-label="AI">${ICON.ai}</button>
       <button class="icon-btn" id="drExp" title="Download everything shown here" aria-label="Download this power cycle">${ICON.dl}</button>
       <button class="icon-btn dr-close" aria-label="Close">${ICON.x}</button></div>
     <div class="dr-b">
       <div class="sec"><dl class="kv">${kv.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join("")}</dl></div>
-      ${isSleep ? "" : '<div class="sec" id="aiSec"><div class="aib"><div class="aib-h"><span class="chip ai">AI</span><span class="muted small">Loading…</span></div></div></div>'}
+      <div class="sec" id="aiSec"><div class="aib"><div class="aib-h"><span class="chip ai">AI</span><span class="muted small">Loading…</span></div></div></div>
       ${driveSec}
       ${swSec}
       ${rest.length ? `<div class="sec"><h4>Other events before it</h4><div class="muted small" style="margin:-4px 0 8px">What goes with the failures, warnings LENS has no rule for, and the drive's from earlier. If you know one, name it in the AI card.</div>
@@ -1008,7 +1008,7 @@ function exportOne(id) {
   d.innerHTML = `<div class="dlg-h"><h2>Download ${esc(id)}</h2><span class="muted small">${esc(TYPES[it.type].label)} · ${fmt(it.time)}</span><button class="icon-btn" id="xpX" aria-label="Close">${ICON.x}</button></div>
     <div class="dlg-b">
       <div class="xp-row"><span class="xp-l">Format</span><div class="seg">${EXP_ONE.map(([k, l]) => `<button data-fmt="${k}">${l}</button>`).join("")}</div></div>
-      <div class="xp-note muted small">Everything in ${esc(id)}'s panel:${it.type === "sleep" ? "" : " the AI review,"} the drive's analysis and every drive event before and after, the trigger and every app, update and service event before and after, the confidence, flags and evidence.</div>
+      <div class="xp-note muted small">Everything in ${esc(id)}'s panel: the AI review, the drive's analysis and every drive event before and after, the trigger and every app, update and service event before and after, the confidence, flags and evidence.</div>
       <label class="xp-names" title="The accounts of the people who shut the PC down. Left out by default: a download leaves this PC. Windows' own accounts are always shown."><input type="checkbox" id="xpNames"> Include people's account names</label>
       <div class="err" id="xpErr"></div>
     </div>

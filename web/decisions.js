@@ -37,15 +37,16 @@ function decRedraw() {
   refreshCycleSec();
   if (aiOpen() && (AI.view === "summary" || AI.view === "learn")) drawAI();
 }
-const decRow = (id) => DEC.view?.items.find((x) => x.id === id);
+const decRow = (id) => DEC.view?.items.find((x) => x.id === id) || DEC.view?.sleeps?.find((x) => x.id === id);
 function decSet(row) {
   const v = DEC.view; if (!v || !row) return;
+  if (row.type === "sleep") { const n = v.sleeps.findIndex((x) => x.id === row.id); if (n >= 0) v.sleeps[n] = row; return; }
   const i = v.items.findIndex((x) => x.id === row.id); if (i >= 0) v.items[i] = row;
   v.counts = { agree: 0, partial: 0, review: 0, confirmed: 0 };
   v.items.forEach((x) => v.counts[x.decision.status]++);
   v.reviewed = v.items.filter((x) => x.reviewer).length;
 }
-const decValid = (rv) => !!(rv && rv.json && rv.reasons?.length && rv.found === rv.cited && rv.cause);
+const decValid = (rv) => !!(rv && rv.json && rv.reasons?.length && rv.found === rv.cited && (rv.cause || rv.verdict === "sleep"));
 function decRefs(rv) {
   const refs = {};
   (rv?.reasons || []).forEach((rs) => rs.events.forEach((e) => (refs[e.tag] = { ok: e.ok, line: e.line, idx: e.idx })));
@@ -137,7 +138,8 @@ function ovDraw() {
   };
 }
 
-/* ------------------------------------------------------------------ the AI card at the top of a power cycle's panel */
+/* ------------------------------------------------------------------ the AI card at the top of a power cycle's panel. A sleep
+   that woke has no cause to decide: its card has the AI's summary, what the AI saw and the questions, and nothing to answer */
 function aiCycleSec(it) {
   const box = $("#aiSec"); if (!box) return;
   box.dataset.id = it.id;
@@ -164,27 +166,27 @@ function refreshCycleSec() { const box = $("#aiSec"); if (box?.dataset.id && DEC
 function fillCycleSec(id) {
   const box = $("#aiSec"); if (!box || box.dataset.id !== id) return;
   const x = decRow(id); if (!x) { box.innerHTML = ""; return; }
-  const d = x.decision, rv = x.reviewer, cf = x.confirmed, ready = AI.st?.ready, simple = AI.audience === "simple";
+  const sleep = x.type === "sleep", d = x.decision, rv = x.reviewer, cf = x.confirmed, ready = AI.st?.ready, simple = AI.audience === "simple";
   const reading = DEC.busy?.task === "review" && DEC.busy.cycle === id, text = decText(rv);
   const was = cf?.issue && decIssue(x, cf.issue.key);      // the issue the engineer said it was, by the team's name for it
-  const head = cf ? `<b>Cause</b>${aiCauseChip(cf.cause, null, d.label)}<span class="small">${esc(was?.team ? decTeam(was.team) : cf.issue?.name || "")}</span><span class="muted small">${esc(d.why)} · ${esc(aiWhen(cf.when))}</span><span class="spacer"></span><button class="lnk" data-undo="1">Undo</button>`
+  const head = sleep ? '<span class="muted small">What the log shows about this sleep</span>' : cf ? `<b>Cause</b>${aiCauseChip(cf.cause, null, d.label)}<span class="small">${esc(was?.team ? decTeam(was.team) : cf.issue?.name || "")}</span><span class="muted small">${esc(d.why)} · ${esc(aiWhen(cf.when))}</span><span class="spacer"></span><button class="lnk" data-undo="1">Undo</button>`
     : d.status === "review" ? `<b>Cause</b><span class="muted small">${esc(decWhyShort(x).replace(/^./, (ch) => ch.toUpperCase()))}</span>`
       : `<b>The log points to</b>${aiCauseChip(d.cause, null, d.label)}<span class="muted small">${d.status === "agree" ? "the rules, the model and the AI agree" : "the rules and the model agree"}</span>`;
   const sum = reading ? `<div class="aib-wait"><span class="dots"><i></i><i></i><i></i></span><span class="muted small">The AI is reading ${esc(id)}'s events… <span class="ai-place"></span><b id="decClock2">${fmtDur((Date.now() - DEC.busy.t0) / 1000)}</b></span><button class="lnk" data-stop="1">Cancel</button></div>`
     : text ? aiMd(text, decRefs(rv), rv.masked)
       : rv ? `<div class="muted small">The AI's answer could not be checked${rv.problems?.length ? `: ${esc(rv.problems.join(" · "))}` : ""}. ${ready ? '<button class="lnk" data-sum="1">Ask again</button>' : ""}</div>`
-        : ready ? `<div class="aib-go"><button class="btn small primary" data-sum="1" ${aiAnyBusy() ? "disabled" : ""}>${ICON.ai} Summarize with AI</button><span class="muted small">CodeMate reads this power cycle's own events and cites them</span></div>`
-          : `<div class="muted small">The AI is not connected: the result above comes from the rules and the model. <a data-ai="conn">Connect the AI ›</a></div>`;
+        : ready ? `<div class="aib-go"><button class="btn small primary" data-sum="1" ${aiAnyBusy() ? "disabled" : ""}>${ICON.ai} Summarize with AI</button><span class="muted small">CodeMate reads this ${sleep ? "sleep" : "power cycle"}'s own events and cites them</span></div>`
+          : `<div class="muted small">The AI is not connected${sleep ? "." : ": the result above comes from the rules and the model."} <a data-ai="conn">Connect the AI ›</a></div>`;
   box.innerHTML = `<div class="aib ${cf ? "done" : ""}">
       <div class="aib-h"><span class="chip ai">${ICON.ai}AI</span>${head}</div>
       ${cf?.note ? `<div class="aib-note">“${esc(cf.note)}”</div>` : ""}
       ${decLoggedHtml(x)}
       <div class="aib-s">${sum}</div>
-      ${DEC.fix?.id === id ? decFormHtml(x) : cf ? "" : decEngHtml(x)}
+      ${sleep ? "" : DEC.fix?.id === id ? decFormHtml(x) : cf ? "" : decEngHtml(x)}
       ${DEC.ask === id ? decAskHtml(x) : ""}
-      ${DEC.more === id ? decMoreHtml(x) : ""}
+      ${DEC.more === id ? (sleep ? `<div class="aib-m">${decSawHtml(rv)}</div>` : decMoreHtml(x)) : ""}
       <div class="aib-f"><button class="lnk" data-tog="ask">${DEC.ask === id ? "Hide the question" : `Ask about ${esc(id)}`}</button>
-        <button class="lnk" data-tog="more">${DEC.more === id ? "Hide how LENS decided" : "How LENS decided"}</button>
+        ${sleep && !rv?.reasons?.length ? "" : `<button class="lnk" data-tog="more">${DEC.more === id ? "Hide " : ""}${sleep ? (DEC.more === id ? "what" : "What") + " the AI saw" : (DEC.more === id ? "how" : "How") + " LENS decided"}</button>`}
         ${text ? `<button class="lnk" data-aud="1">${simple ? "For an engineer" : "In simple words"}</button>` : ""}<span class="spacer"></span>
         ${rv ? `<span class="muted small">${esc([aiWhen(rv.time), rv.model].filter(Boolean).join(" · "))}</span>` : ""}</div></div>`;
   box.onclick = (e) => decCardClick(e, id);
@@ -225,19 +227,24 @@ const decChatKey = (id) => `${S.c.id}|${id}|${AI.audience}`;
 function decAskHtml(x) {
   const turns = AI.chats[decChatKey(x.id)] || [], busy = DEC.busy?.task === "chat" && DEC.busy.cycle === x.id;
   const last = [...turns].reverse().find((t) => t.role === "assistant"), lastQ = [...turns].reverse().find((t) => t.role === "user");
-  const c = ["agree", "partial", "confirmed"].includes(x.decision.status) ? x.decision.cause : null;
-  const sugg = c && c !== "unknown" ? [DEC_WHY[c], ...DEC_CAUSES.filter((k) => k !== c && k !== "unknown").slice(0, 2).map((k) => DEC_COULD[k])]
+  const sleep = x.type === "sleep", c = ["agree", "partial", "confirmed"].includes(x.decision?.status) ? x.decision.cause : null;
+  const sugg = sleep ? ["What put it to sleep?", "What woke it?", "Did the drive have trouble?"] : c && c !== "unknown" ? [DEC_WHY[c], ...DEC_CAUSES.filter((k) => k !== c && k !== "unknown").slice(0, 2).map((k) => DEC_COULD[k])]
     : ["Was it the drive?", "Was it software?", "What would settle it?"];
   return `<div class="aib-q">
     <div class="sugg">${sugg.map((q) => `<button class="fchip" data-q="${esc(q)}" ${!AI.st?.ready || aiAnyBusy() ? "disabled" : ""}>${esc(q)}</button>`).join("")}</div>
-    <div class="aib-in"><input type="text" id="decQ" placeholder="Ask about ${esc(x.id)}: e.g. is the app crash the cause?" ${busy ? "disabled" : ""}><button class="btn small" data-qgo="1" ${!AI.st?.ready || aiAnyBusy() ? "disabled" : ""}>${ICON.ai} Ask</button></div>
+    <div class="aib-in"><input type="text" id="decQ" placeholder="Ask about ${esc(x.id)}: e.g. ${sleep ? "what woke it?" : "is the app crash the cause?"}" ${busy ? "disabled" : ""}><button class="btn small" data-qgo="1" ${!AI.st?.ready || aiAnyBusy() ? "disabled" : ""}>${ICON.ai} Ask</button></div>
     ${busy ? `<div class="aib-wait"><span class="dots"><i></i><i></i><i></i></span><span class="muted small">Asking… <span class="ai-place"></span><b id="decClock3">${fmtDur((Date.now() - DEC.busy.t0) / 1000)}</b></span><button class="lnk" data-stop="1">Cancel</button></div>`
       : last ? `<div class="aib-a">${lastQ ? `<div class="muted small">You asked: ${esc(lastQ.content)}</div>` : ""}${last.error ? `<div class="err" style="display:block">${esc(last.error)}</div>` : aiMd(last.content, last.refs, last.masked)}
         <button class="lnk" data-chat="1">Continue in the chat ›</button></div>` : ""}
     ${AI.st?.ready ? "" : `<div class="muted small">${esc(AI.st?.why || "The AI is not connected")}.</div>`}</div>`;
 }
+function decSawHtml(rv) {
+  const refs = decRefs(rv);
+  return rv?.reasons?.length ? `<div class="dec-l">What the AI saw <span class="muted small">· ${rv.found} of ${rv.cited} citation${rv.cited === 1 ? "" : "s"} found in this power cycle's lists · click one to see it</span></div>
+      <ul class="reasons">${rv.reasons.map((rs) => `<li>${aiInline(rs.text, refs, rv.masked)} ${rs.events.map((e) => aiCite(e.tag, refs)).join("")}</li>`).join("")}</ul>` : "";
+}
 function decMoreHtml(x) {
-  const r = x.rules, m = x.model, rv = x.reviewer, refs = decRefs(rv), xs = decIssues(x);
+  const r = x.rules, m = x.model, rv = x.reviewer, xs = decIssues(x);
   return `<div class="aib-m">
     ${xs.length ? `<div class="dec-l">Logged before it</div><ul class="reasons">${xs.map((i) => `<li><b>${esc(i.team ? decTeam(i.team) : i.name)}</b><span class="muted small"> ${esc([i.team && i.name, i.when, i.counted].filter(Boolean).join(" · "))}</span></li>`).join("")}</ul>` : ""}
     <div class="voices">
@@ -245,8 +252,7 @@ function decMoreHtml(x) {
       <div class="voice"><span>ML model${m?.v ? ` v${m.v}` : ""}</span>${m ? aiCauseChip(m.cause, m.p) : '<span class="muted small">no model yet</span>'}<small>${m ? "how sure it is" : ""}</small></div>
       <div class="voice"><span>AI reviewer</span>${rv ? (decValid(rv) ? aiCauseChip(rv.cause, rv.confidence) : '<span class="chip warning">can\'t check</span>') : '<span class="muted small">not asked</span>'}<small>${esc(rv?.verdict ? TYPES[rv.verdict]?.label || rv.verdict : "")}</small></div>
     </div>
-    ${rv?.reasons?.length ? `<div class="dec-l">What the AI saw <span class="muted small">· ${rv.found} of ${rv.cited} citation${rv.cited === 1 ? "" : "s"} found in this power cycle's lists · click one to see it</span></div>
-      <ul class="reasons">${rv.reasons.map((rs) => `<li>${aiInline(rs.text, refs, rv.masked)} ${rs.events.map((e) => aiCite(e.tag, refs)).join("")}</li>`).join("")}</ul>` : ""}
+    ${decSawHtml(rv)}
     ${m ? `<div class="dec-l">The model's odds</div><div class="probs">${DEC_CAUSES.map((c) => `<div class="pb ${c === m.cause ? "on" : ""}"><span>${esc(aiCauseWord(c))}</span><div class="track"><b class="${AI_CAUSE[c][1]}" style="width:${Math.max(1, (m.probs?.[c] || 0) * 100)}%"></b></div><em>${aiPct(m.probs?.[c] || 0)}</em></div>`).join("")}</div>
       ${m.why?.length ? `<div class="why">${m.why.map(([w, s]) => `<span class="chip other" title="weight +${s}">${esc(w)}</span>`).join("")}</div>` : ""}` : ""}
     ${rv?.past?.length ? `<div class="dec-l">Past cases the AI was shown</div><ul class="past">${rv.past.map((p, i) => `<li><b>P${i + 1}</b> ${aiCauseChip(p.cause)} <span class="muted small">${esc(p.case_name)} ${esc(p.cycle)} · similarity ${p.similarity}</span></li>`).join("")}</ul>` : ""}

@@ -1,4 +1,4 @@
-"""LENS's decision layer, the AI box of the flow diagram, around the rules. For each shutdown (sleeps are not judged):
+"""LENS's decision layer, the AI box of the flow diagram, around the rules. For each shutdown (a sleep is not judged: the AI describes it, see sleeps):
 
   rules      the rule engine's verdict, as a cause (rule_cause);
   model      the ML model's most likely cause and its probability (lens/ml.py);
@@ -589,9 +589,16 @@ def _rows(cid: str, result: dict, only: str = None) -> List[dict]:
     return rows
 
 
+def sleeps(cid: str, result: dict, only: str = None) -> List[dict]:
+    """The sleeps, each with what the AI said of it. No cause and no engineer's answer: they woke, and teach the model nothing."""
+    said = case_ai(cid)["reviews"]
+    return [{"id": it["id"], "time": it.get("time"), "type": "sleep", "subtype": it.get("subtype"), "reviewer": said.get(it["id"])}
+            for it in result.get("items") or [] if it.get("type") == "sleep" and only in (None, it.get("id"))]
+
+
 def row(cid: str, result: dict, cycle: str) -> Optional[dict]:
-    """One shutdown's voices and decision (after a review or a confirmation)."""
-    rows = _rows(cid, result, cycle)
+    """One shutdown's voices and decision (after a review or a confirmation), or what the AI said of a sleep."""
+    rows = _rows(cid, result, cycle) or sleeps(cid, result, cycle)
     return rows[0] if rows else None
 
 
@@ -608,7 +615,7 @@ def case_view(cid: str, result: dict) -> dict:
     here = {learning.key_of(s["p"], s["e"]) for s in store.event_ids(cid) if s["er"] + s["wa"]}
     newer = sum(1 for r in learned() if learning.key_of(r["provider"], r["eid"]) in here and _ts(r.get("since")) > analysed
                 and (r.get("status") == "active" or r.get("status") == "rejected"))
-    return {"items": rows, "counts": {k: counts.get(k, 0) for k in ("agree", "partial", "review", "confirmed")},
+    return {"items": rows, "sleeps": sleeps(cid, result), "counts": {k: counts.get(k, 0) for k in ("agree", "partial", "review", "confirmed")},
             "reviewed": sum(1 for r in rows if r["reviewer"]), "summary": case_ai(cid).get("summary"),
             "new_events": new_event_types(cid), "learned_since": newer, "learning": learning.state(), "model": model_card()}
 

@@ -316,6 +316,51 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class TestSleeps(ProxyFlow):
+    """A sleep has the AI's button and card as every power cycle: described, asked about and exported, and not judged."""
+
+    def test_the_ai_describes_a_sleep(self):
+        self.assertTrue(self.call("POST", "/api/ai/test", {"job": "t1"})[1]["ok"])
+        before = decision.case_view(self.cid, self.r)
+        ids = [x["id"] for x in self.r["items"] if x["type"] == "sleep"]
+        self.assertTrue(ids)
+        self.assertEqual([(x["id"], x["reviewer"]) for x in before["sleeps"]], [(i, None) for i in ids])
+        st, data = self.call("POST", "/api/ai/ask", {"task": "review", "case": self.cid, "cycle": ids[0]})
+        self.assertEqual(st, 200, data)
+        row, rv = data["row"], data["row"]["reviewer"]
+        self.assertEqual((row["id"], row["type"], rv["verdict"], rv["cause"], rv["problems"]), (ids[0], "sleep", "sleep", None, []))
+        self.assertTrue(rv["technical"] and rv["simple"] and rv["found"] == rv["cited"] > 0)
+        self.assertTrue(all(e["idx"] is not None for rs in rv["reasons"] for e in rs["events"]))
+        asked = self.fake.calls[-1]["messages"][-1]["content"]
+        self.assertIn(f"You describe sleep {ids[0]}", asked)
+        self.assertNotIn('"cause"', asked)
+        after = decision.case_view(self.cid, self.r)
+        self.assertEqual(after["sleeps"][0]["reviewer"]["technical"], rv["technical"])       # kept with the case
+        self.assertEqual((after["items"], after["counts"], after["reviewed"]), (before["items"], before["counts"], 0))      # no shutdown changed
+        self.assertEqual(sum(1 for x in decision.dataset()[0] if x["reviewer"]), 0)          # and the model learns nothing from it
+        st, data = self.call("POST", "/api/ai/confirm", {"case": self.cid, "cycle": ids[0], "cause": "drive"})
+        self.assertEqual(st, 400, data)
+        st, data = self.call("POST", "/api/ai/chat", {"case": self.cid, "cycle": ids[0], "turns": [{"role": "user", "content": "What woke it?"}]})
+        self.assertTrue(st == 200 and data["ok"], data)
+
+        r = {**self.r, "ai": self.Quiet._ai_for_report(self.cid, self.r)}                    # and in what is downloaded
+        cols = report._ai_cols(report._ai_of(r, ids[0]))
+        self.assertEqual((cols["What the AI says"], cols["AI decision"], cols["AI reviewer says"]), (rv["technical"], "", ""))
+        self.assertNotIn("Rules:", report._ai_block(report._ai_of(r, ids[0])))
+        self.assertIn("(Test stand-in", report._ai_block(report._ai_of(r, ids[0])))
+        for i, n in ((ids[0], 1), (ids[1], 0)):                                              # one the AI has not read has no such block
+            page = report.to_html(report.select(r, [i]), 0, {"details": True, "cycles": False}).decode("utf-8")
+            self.assertEqual((page.count("<h4>AI review</h4>"), page.count("It went to sleep and woke")), (n, n), i)
+
+    def test_a_citation_that_was_not_sent(self):
+        self.call("POST", "/api/ai/test", {"job": "t1"})
+        sid = next(x["id"] for x in self.r["items"] if x["type"] == "sleep")
+        self.fake.set_modes("badcite")
+        rv = self.call("POST", "/api/ai/ask", {"task": "review", "case": self.cid, "cycle": sid})[1]["row"]["reviewer"]
+        self.assertIn("not in this power cycle's lists", " ".join(rv["problems"]))
+        self.assertNotIn(sid, self.Quiet._ai_for_report(self.cid, self.r)["items"])
+
+
 class TestOverviewSummary(ProxyFlow):
     """The Overview's AI summary: written once in the background, kept with the case, written again only when asked."""
 
