@@ -807,7 +807,7 @@ function openDetail(id) {
       ${isSleep ? "" : '<div class="sec" id="aiSec"><div class="aib"><div class="aib-h"><span class="chip ai">AI</span><span class="muted small">Loading…</span></div></div></div>'}
       ${driveSec}
       ${swSec}
-      ${rest.length ? `<div class="sec"><h4>Other events before it</h4><div class="muted small" style="margin:-4px 0 8px">Events that go with the failures, and warnings LENS has no rule for. If you know one, name it in the AI card.</div>
+      ${rest.length ? `<div class="sec"><h4>Other events before it</h4><div class="muted small" style="margin:-4px 0 8px">What goes with the failures, warnings LENS has no rule for, and the drive's from earlier. If you know one, name it in the AI card.</div>
         <div class="win"><div class="wev" id="restBox">${rest.map((x) => restRow(x)).join("")}</div></div></div>` : ""}
       ${confSec(it)}
       ${it.flags.length ? `<div class="sec"><h4>Flags</h4>${it.flags.map((f) => `<div class="flagbox ${f.severity}">${f.severity === "warn" ? ICON.warn : ICON.info}<span>${esc(f.text)}</span></div>`).join("")}</div>` : ""}

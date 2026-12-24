@@ -9,14 +9,13 @@ hard shutdown, sleep / hibernate / Modern Standby), shows what the **SSD** was d
   [For a team](#lens-for-a-team) one PC runs LENS and the others open its address in Edge or Chrome. LENS makes two kinds of calls:
   to Samsung Jira for the [sign-in](#sign-in-your-secds-account-checked-by-samsung-jira), and, once you connect it, to the
   [CodeMate proxy](#ai-codemate-through-the-proxy) on the same PC, with names and serial numbers masked.
-- **It names the issue and what it means for the claim,** not "a warning before a hard shutdown":
-  [issues by name](#issues-by-name-and-the-line-for-the-claim).
+- **It names the issue,** not "a warning before a hard shutdown": [issues by name](#issues-by-name).
 - **Every verdict has its reason:** the events behind it, the events that should be there and are not, and a score that
   says [why it is what it is](#confidence-every-score-has-its-reason). What the log can't show is **Undetermined**, not guessed.
 
 | Tab | What it answers |
 |---|---|
-| **Overview** | the whole case in bullets: what it means for the claim, the failures, what was logged right before them, the drive, log quality; then the AI's own summary |
+| **Overview** | the whole case in bullets: the failures, what was logged right before them, the drive, log quality; then the AI's own summary |
 | **Timeline** | what happened when; **Compare pass / fail** sets [a failed power cycle beside one that passed](#compare-a-failed-power-cycle-beside-one-that-passed) |
 | **Power cycles** | every one, with its confidence and why; a click opens everything around it |
 | **Drive** | every drive as a card: click one to see only its events, again for all; each event tied to its power cycle |
@@ -384,13 +383,13 @@ It has not learned from real claims yet.
    **previous power cycle to this one** and from **this one to the next**, so a cause that started hours earlier is still
    there. The verdict never reads past the list, so a crash before T33 is not blamed on T34.
 
-## Issues by name, and the line for the claim
+## Issues by name
 
 Windows calls most of what matters a warning, or only information. `RADAR_PRE_LEAK_64`, its report that an app's memory keeps growing, is an
 *Information* event among thousands. So LENS does not judge an event by its level. It goes by its **signature**: its provider, its ID and
 the fields that name the issue (`lens/issues.py`). For example:
 
-> **For the claim: Points away from the drive.** demo-editor.exe: memory leak reported 35 min before, memory nearly full 9 min before
+> demo-editor.exe: memory leak reported 35 min before, memory nearly full 9 min before
 > (33.6 GB of 34.3 GB in use, 27.9 GB of it by demo-editor.exe) and stopped responding 30 s before it went off. The drive logged nothing in
 > the last 60 s. Take it up with the makers of demo-editor.exe.
 
@@ -425,8 +424,7 @@ What keeps that honest:
 - **What a crash leaves behind.** When a PC crashes again and again, what it logs because of the last crash comes before the next one too. That is no sign.
 - **Gaps.** A session counts only where that log covers it, and a normal stop with records missing never counts as one without the event.
 
-What it finds decides nothing for the claim by itself: the line stays **Still open**, the AI is asked what the event means, and an engineer names
-it. From then on LENS knows it in every case. An event that goes with the failures of one PC is also named on another PC that has too few failures
+No verdict goes by what it finds: the cause stays open, the AI is asked what the event means, and an engineer names it. From then on LENS knows it in every case. An event that goes with the failures of one PC is also named on another PC that has too few failures
 to show it.
 
 What it cannot do:
@@ -437,27 +435,19 @@ What it cannot do:
 - **It finds what goes with the failures, not what caused them.** That is not in the log.
 - **What was never logged is not there to find.**
 
-**The line for the claim** is one of three, on the Overview, in every failed power cycle and in every report:
-
-| | When |
-|---|---|
-| **Keep the drive in the claim** | the log has something against it: its own errors, a crash whose Microsoft page names storage, a read that failed or took too long |
-| **Points away from the drive** | the drive logged nothing, and something was logged that takes a PC down or freezes it without the drive. It says whom to take it up with |
-| **Still open** | neither. It says what would settle it: the drive's SMART and error logs, the crash dump |
-
-Under it stands what the log cannot show. LENS says what was logged, never that it was the cause: once a system drive stops answering,
-nothing more is saved to the log.
+**What was logged before it, in a sentence,** stands in every failed power cycle and in every report, with whom to take it up with. Under it
+stands what the log cannot show, and where that is found: the drive's SMART and error logs, or the crash dump. LENS says what was logged, never
+that it was the cause: once a system drive stops answering, nothing more is saved to the log.
 
 **The team's own names.** Under an issue, **Name this issue** takes what your engineers call it ("RADAR pre-leak"), its ticket, and whose
 problem it was. From then on that name is shown wherever the same issue was logged, in old and new cases, for everybody, with the number of
-other PCs that had it, and the line for the claim goes by it. The same leak in another app is shown as the same kind, not as the same issue.
+other PCs that had it, and LENS's sentence and verdict go by it. The same leak in another app is shown as the same kind, not as the same issue.
 An event LENS has no rule for can be named too, and is an issue from then on.
 
-**Every question to the AI is about the decision too.** The summary and the chat get each issue by name, how it is counted, LENS's line for
-the claim and the team's names. The review of a power cycle is a second opinion: it gets the issues and the events, but not LENS's own
-line, and has to say which issue it was and what that means for the claim. What it says for the claim is shown only if that issue is one of
-this power cycle's, its reasons cite events that are there, that issue's among them, and it is no guess ("probably"). When it comes
-to another cause than LENS, LENS says so and asks the engineer.
+**The AI gets them too.** The summary and the chat get each issue by name, how it is counted, LENS's sentence and the team's names. The review
+of a power cycle is a second opinion: it gets the issues and the events, but not LENS's own sentence, and has to say which issue it was. LENS
+checks that this issue is one of the power cycle's and that its reasons cite events that are there, that issue's among them. When it comes to
+another cause than LENS, LENS says so and asks the engineer.
 
 ## Confidence: every score has its reason
 
@@ -611,8 +601,8 @@ Windows):
   their whole logs.
 - Microsoft's own examples of event 153's and 51's raw bytes, and each crash code's documented parameters.
 - Every number in the Overview's bullets and in a comparison is counted again from the events.
-- Issues and the line for the claim: every pair of signs with every kind of crash, and hundreds of random failures; the rules' verdict and the
-  line for the claim never say different things.
+- Issues: every pair of signs with every kind of crash, and hundreds of random failures; the rules' verdict and LENS's sentence never say
+  different things.
 - Events LENS has no rule for: 400 simulated PCs, each with about 170 kinds of event that mean nothing. LENS wrongly called one a sign on 3 of them.
   An event put before the hard shutdowns on purpose was found on all 320 that had enough failures to compare. The tests repeat this on 40 PCs.
 - LENS for a team: [six people at the same moment](#measured), sign-ins, the list, uploads, the line, two answers at once, trainings while
@@ -648,7 +638,7 @@ lens/
                        correlation, software trigger, the check against Windows' uptime counter
   codes.py             crash codes, their parameters and disk events' raw bytes, as Microsoft documents them
   confidence.py        why each score is what it is: the reasons, in words
-  issues.py            what went wrong, by name; how it lines up with the failures; the line for the claim
+  issues.py            what went wrong, by name; how it lines up with the failures; what was logged, in a sentence
   patterns.py          any event that goes with the failures, whatever its level: what LENS has no rule for
   known.py             what the team knows of an issue: its name, its ticket, whose problem, on how many PCs
   brief.py             the case in bullets (Overview, reports), counted from the analysis, without an AI

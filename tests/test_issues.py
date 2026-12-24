@@ -223,7 +223,7 @@ class Counting(Case):
 
 
 class Claims(unittest.TestCase):
-    """What the log means for the claim: keep the drive in, look elsewhere, or still open."""
+    """What LENS says was logged, and where that points: to the drive, elsewhere, or nowhere yet."""
 
     def check(self, t, to, *words, issue=None):
         c = t["claim"]
@@ -236,7 +236,7 @@ class Claims(unittest.TestCase):
 
     def test_the_drive_stays_in(self):
         reset = ev("2026-01-01T09:59:40Z", "stornvme", 129, level=3, param1=r"\Device\RaidPort0")
-        self.check(failure([reset]), "drive", "It logged reset to device ×1 in the last 60 s.", issue="drive|reset to device")
+        self.check(failure([reset]), "drive", "The drive logged reset to device ×1 in the last 60 s.", issue="drive|reset to device")
         self.check(failure([reset, hung("2026-01-01T09:59:50Z", "game.exe")]), "drive", "Logged as well: app stopped responding: game.exe, 10 s before it went off.")
         self.check(failure([low_memory("2026-01-01T09:50:00Z", ("game.exe", 28)), reset]), "drive", "Logged as well: low on memory: game.exe")
         self.check(failure(BugcheckCode=0x7A, BugcheckParameter2="0xffffffffc000009c"), "drive", "Crash 0x7A", issue="bugcheck|0x7a")
@@ -257,14 +257,13 @@ class Claims(unittest.TestCase):
         bad = [ev(f"2026-01-01T09:59:{s}Z", "disk", 153, level=3, param1=r"\Device\Harddisk1\DR1") for s in (20, 30)]
         t = failure([inv("2026-01-01T08:00:04Z", 1, WD), *bad])
         self.check(t, "away", "Another drive (WDC PC SN730 SDBQNTY-512G) had the trouble: I/O retried ×2 in the last 60 s. The Samsung drive logged nothing.")
-        self.assertEqual(t["claim"]["lead"], "Points away from the Samsung drive")
 
     def test_still_open(self):
         self.check(failure([wer("2026-01-01T09:20:00Z", "RADAR_PRE_LEAK_64", "game.exe", "2.1")]), "open", "Memory leak reported: game.exe, 40 min before it went off.",
                    "event 2004 would say so", issue="leak|game.exe")
         self.check(failure(), "open", "No warning or error was logged right before it, by the drive or by Windows.", "A power cut and a system drive that stops answering look the same")
         self.check(failure([hung("2026-01-01T09:59:30Z", "game.exe")]), "open", "App stopped responding: game.exe", "an app also stops when its drive does not answer")
-        self.check(failure(BugcheckCode=0x9F), "open", "Crash 0x9F DRIVER_POWER_STATE_FAILURE", "A storage driver, such as stornvme.sys, keeps the drive in the claim.")
+        self.check(failure(BugcheckCode=0x9F), "open", "Crash 0x9F DRIVER_POWER_STATE_FAILURE", "A storage driver, such as stornvme.sys, points to the drive.")
         self.check(failure(BugcheckCode=0x124, BugcheckParameter1="0x4"), "open", "Crash 0x124", "An NVMe drive is a PCI Express device too")
         self.check(failure([crashed("2026-01-01T09:59:30Z", "game.exe")]), "open", "App crashed: game.exe")
 
@@ -286,7 +285,7 @@ class Claims(unittest.TestCase):
 
 
 class OneVoice(unittest.TestCase):
-    """The cause and the line for the claim come from one decision: whatever was logged, they do not contradict each other."""
+    """The cause and LENS's sentence come from one decision: whatever was logged, they do not contradict each other."""
     WHEA = "Microsoft-Windows-WHEA-Logger"
     SIGNS = {
         "reset": lambda: [ev("2026-01-01T09:59:30Z", "stornvme", 129, level=3, DeviceName=r"\Device\RaidPort0")],
@@ -330,7 +329,7 @@ class OneVoice(unittest.TestCase):
 
 class NoGuess(unittest.TestCase):
     def test_hundreds_of_random_failures(self):
-        """A simulated PC goes through 300 shutdowns, crashes and power losses. Every failure gets its line for the claim, none of them
+        """A simulated PC goes through 300 shutdowns, crashes and power losses. Every failure gets its sentence, none of them
         guesses, and none points away from the drive when the drive had logged something."""
         r = engine.analyze(winsim.PC(31, lang="ko", tz_h=9).live(300).numbered(), catalog.load_config())
         seen = 0
@@ -340,7 +339,7 @@ class NoGuess(unittest.TestCase):
             if not c:
                 continue
             seen += 1
-            said = " ".join([c["lead"], c["text"], c["open"]] + [x["name"] + " " + x["facts"] + " " + x["counted"] for x in t["issues"] + t["others"]])
+            said = " ".join([c["text"], c["open"]] + [x["name"] + " " + x["facts"] + " " + x["counted"] for x in t["issues"] + t["others"]])
             self.assertEqual(GUESS.findall(said), [], said)
             if c["to"] == "away":
                 self.assertEqual(t["drive"]["before"]["drive_state"], "healthy")
@@ -378,7 +377,7 @@ class Team(Case):
         x = self.item("c")["issues"][0]            # another app's leak is not the same issue: the same kind
         self.assertNotIn("team", x)
         self.assertEqual((x["like"]["name"], x["like"]["issue"]), ("RADAR pre-leak", "Memory leak reported: game.exe"))
-        self.assertIn("known as RADAR pre-leak (SSD-123) [T2]", points(brief.case(known.load("a")), "claim")[0])
+        self.assertIn("The team knows it as RADAR pre-leak (SSD-123).", " ".join(points(brief.case(known.load("a")), "before")))
 
     def test_a_named_leak_whose_memory_ran_out(self):
         """The card goes by the leak then, and must not ask for what the log has: event 2004."""
@@ -411,21 +410,19 @@ class Team(Case):
         self.assertEqual((log["to"], log["cause"]), ("away", "software"))
         self.assertEqual(self.said("a", "software")["claim"], log)                                   # they agree: LENS's own words
         c = self.said("a", "drive")["claim"]
-        self.assertEqual((c["to"], c["lead"], c["text"], c["issue"]), ("drive", issues.KEEP, "Ana says it was the drive.", ""))
-        self.assertEqual(c["open"], "From the log alone: points away from the drive. " + log["text"])
-        self.assertIn("**Keep the drive in the claim** [T2]", points(brief.case(known.load("a")), "claim")[0])
+        self.assertEqual((c["to"], c["text"], c["issue"]), ("drive", "Ana says it was the drive.", ""))
+        self.assertEqual(c["open"], "From the log alone: " + log["text"])
         self.assertEqual(decision.rule_cause(self.item("a")), "software")                            # the rules' own verdict is not changed by it
         c = self.said("a", "software", issue="leak|game.exe")["claim"]                               # not the one LENS goes by
         self.assertEqual((c["to"], c["text"], c["issue"]), ("away", "Ana says it was software: memory leak reported: game.exe.", "leak|game.exe"))
         known.name("leak|game.exe", "Memory leak reported: game.exe", "RADAR pre-leak", "SSD-1", "software", "Ana", user="ana")
-        self.assertIn("known as RADAR pre-leak (SSD-1) [T2]", points(brief.case(known.load("a")), "claim")[0])
+        self.assertIn("**RADAR pre-leak (SSD-1)** [T2]: the team's name for memory leak reported: game.exe.", points(brief.case(known.load("a")), "before"))
         c = self.said("a", "unknown", by="Ben")["claim"]
         self.assertEqual((c["to"], c["text"]), ("open", "Ben could not tell what it was."))
         self.case(hard_cycle([]), "q")                                                               # nothing logged: open, until someone knows
         self.assertEqual((self.item("q")["claim"]["to"], self.item("q")["claim"]["cause"]), ("open", "unknown"))
         c = self.said("q", "power")["claim"]
         self.assertEqual((c["to"], c["text"]), ("away", "Ana says it was the power."))
-        self.assertEqual(points(brief.case(known.load("q")), "claim"), ["**Points away from the Samsung drive:** the power [T2]."])
 
     def test_another_drive_is_told_from_the_drive_of_the_claim(self):
         evs = [inv("2026-01-01T08:00:03Z", 0, SAMSUNG), inv("2026-01-01T08:00:04Z", 1, WD),
@@ -516,15 +513,15 @@ class Team(Case):
         with zipfile.ZipFile(io.BytesIO(report.to_xlsx(r))) as z:
             sheets = html.unescape(" ".join(z.read(n).decode() for n in z.namelist() if n.endswith(".xml")))
         page = report.to_html(r).decode()
-        part = page[page.index("<h4>For the claim</h4>"):][:1500]
+        part = page[page.index("<h4>Logged before it</h4>"):][:1500]
         return t, row, sheets, html.unescape(re.sub(r"<[^>]+>", " ", part))
 
     def test_the_reports_say_it_too(self):
         self.leaky("a", "PC-1", "game.exe", low_memory("2026-01-01T09:55:00Z", ("game.exe", 28)))
         t, row, sheets, page = self.exported("a")
         c = t["claim"]
-        self.assertEqual((row["For the claim"], row["Why, for the claim"]), (issues.AWAY, f"{c['text']} {c['open']}"))
-        for said in (c["lead"], c["text"], c["open"]):
+        self.assertEqual(row["Logged before it"], f"{c['text']} {c['open']}")
+        for said in (c["text"], c["open"]):
             self.assertIn(said, sheets)
             self.assertIn(said, page)
         self.assertEqual([x.split(",")[0] for x in row["Issues logged before it"].split("; ")],
@@ -534,10 +531,39 @@ class Team(Case):
         self.said("a", "drive", by="Ben")                        # the team's name, and the engineer's word beside the log's own
         t, row, sheets, page = self.exported("a")
         self.assertIn("RADAR pre-leak (SSD-123) - Memory leak reported: game.exe", row["Issues logged before it"])
-        self.assertEqual(row["For the claim"], issues.KEEP)
-        for text in (row["Why, for the claim"], sheets, page):
+        for text in (row["Logged before it"], sheets, page):
             self.assertIn("Ben says it was the drive.", text)
-            self.assertIn("From the log alone: points away from the drive.", text)
+            self.assertIn("From the log alone: game.exe: memory leak reported", text)
+
+    def test_no_verdict_for_the_claim_anywhere(self):
+        """The user took it out on 2026-12-24: the page, every kind of report and what the AI is asked say what was logged, and no more."""
+        self.leaky("a", "PC-1", "game.exe", low_memory("2026-01-01T09:55:00Z", ("game.exe", 28)))
+        old = store.load_result("a")                                       # as saved until then
+        for t in old["items"]:
+            if t.get("claim"):
+                t["claim"]["lead"] = "Still open"
+        with mock.patch.object(store, "load_result", return_value=old):
+            r = known.load("a")
+        t = next(t for t in r["items"] if t["type"] == "hard")
+        decision.save_review("a", t["id"], {"cause": "software", "technical": "t", "for_claim": "Points away from the drive."})
+        self.assertEqual(decision.case_ai("a")["reviews"][t["id"]], {"cause": "software", "technical": "t"})
+        decision.save_summary("a", {"technical": "- **What happened:** x\n- **For the claim:** keep it in\n- **The drive:** y", "simple": "- z"})
+        r["ai"] = {**server.Handler._ai_for_report("a", r)}
+        self.assertEqual(r["ai"]["summary"]["technical"], "- **What happened:** x\n- **The drive:** y")      # nor in a summary from before
+        with zipfile.ZipFile(io.BytesIO(report.to_xlsx(r))) as z:
+            sheets = " ".join(z.read(n).decode() for n in z.namelist() if n.endswith(".xml"))
+        made = json.loads(report.to_json(r))
+        self.assertEqual(next(x for x in made["items"] if x["id"] == t["id"])["logged_before"], {"text": t["claim"]["text"], "open": t["claim"]["open"]})
+        self.assertIn("claim", t)                                          # the export is a copy: the case itself is not changed
+        for name, text in {"case": json.dumps(r), "bullets": "\n".join(brief.lines(brief.case(r))), "html": report.to_html(r).decode(), "csv": report.to_csv(r).decode("utf-8-sig"),
+                           "xlsx": sheets, "json": json.dumps(made), "review": ai_tasks.review(r, t["id"])["prompt"], "summary": ai_tasks.summary(r)["prompt"],
+                           "chat": ai_tasks.CHAT_STYLE + str(ai_tasks.chat_context(r, t["id"]))}.items():
+            self.assertNotRegex(text.lower(), r"for the claim|points away from|drive in the claim|still open", name)
+
+    def test_a_restart_nobody_asked_for_is_on_the_overview(self):
+        evs, src, _ = demo_logs()
+        r = engine.analyze(evs, catalog.load_config(), src)
+        self.assertIn("**System process crashed: lsass.exe** [T16]: logged before a restart nobody asked for.", points(brief.case(r), "before"))
 
 
 class Routes(Case):
@@ -591,7 +617,6 @@ class WithTheAI(unittest.TestCase):
     def answer(self, **more):
         e = {x["name"].split(":")[0]: x["event"] for x in self.q["issues"].values()}["Low on memory"]
         return json.dumps({"verdict": "hard", "cause": "software", "issue": "I1", "confidence": 0.8, "reasons": [{"text": "Memory was full.", "events": [e]}],
-                           "decision": "Points away from the drive: demo-editor.exe used up the memory; its makers take it up.",
                            "technical_summary": "t", "simple_summary": "s", **more})
 
     def check(self, **more):
@@ -603,30 +628,25 @@ class WithTheAI(unittest.TestCase):
                       "before 1 of 6 hard shutdowns and none of the 8 normal stops | event E10", p)
         self.assertIn("RADAR_PRE_LEAK_64", p)
         self.assertIn("it was: Memory leak reported: x.exe", p)
-        self.assertNotIn("Points away from the drive", p)           # LENS's own line is not told: a second opinion, not an echo
+        self.assertNotIn(next(t for t in self.r["items"] if t["id"] == "T17")["claim"]["text"], p)      # LENS's own sentence is not told: a second opinion, not an echo
 
     def test_what_it_decides_is_checked(self):
         c = self.check()
         self.assertEqual((c["issue"]["key"], c["problems"]), ("memory|demo-editor.exe", []))
-        self.assertTrue(c["for_claim"].startswith("Points away from the drive: demo-editor.exe"))
         for more, why in (({"issue": "I9"}, "The issue it names is not one of this power cycle's"),
                           ({"issue": "I2"}, "none of its reasons cites that issue's event"),
-                          ({"decision": "The drive is probably fine."}, "is a guess"),
                           ({"reasons": [{"text": "x", "events": ["E99"]}]}, "not in this power cycle's lists")):
             c = self.check(**more)
-            self.assertEqual(c["for_claim"], "", more)
             self.assertTrue(any(why in x for x in c["problems"]), (more, c["problems"]))
-        self.assertEqual(self.check(issue="none", decision="")["for_claim"], "")
 
     def test_the_summary_and_the_chat_have_them_too(self):
         s = ai_tasks.summary(self.r)["prompt"]
         self.assertIn("ISSUES BY NAME", s)
-        self.assertIn("for the claim: Points away from the drive. demo-editor.exe: memory leak reported", s)
-        self.assertIn("**For the claim:** which failures keep the drive in the claim", s)
+        self.assertIn("what was logged: demo-editor.exe: memory leak reported", s)
         c = str(ai_tasks.chat_context(self.r, "T17"))
         self.assertIn("ISSUES BY NAME", c)
-        self.assertIn("for the claim: Points away from the drive", c)
-        self.assertIn("give the decision first", ai_tasks.CHAT_STYLE)
+        self.assertIn("what was logged: demo-editor.exe: memory leak reported", c)
+        self.assertIn("say first what the log points to", ai_tasks.CHAT_STYLE)
 
     def test_names_of_people_and_pcs_stay_masked(self):
         r = json.loads(json.dumps(self.r))

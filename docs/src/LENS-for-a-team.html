@@ -36,7 +36,6 @@ ol.steps > li::before { content: counter(s); position: absolute; left: 0; top: .
 figure { margin: 0 0 4mm; break-inside: avoid; } figure img { width: 100%; display: block; border: .25mm solid var(--line); border-radius: 2mm; } figure svg { width: 100%; height: auto; display: block; color: var(--ink); } figcaption { font-size: 8.3pt; color: var(--muted); margin-top: 1.4mm; }
 .band { display: flex; gap: 6mm; align-items: center; margin-bottom: 6mm; } .band svg { width: 15mm; height: 15mm; flex: none; } .band p { margin: 1.5mm 0 0; color: var(--ink2); font-size: 11pt; text-wrap: balance; }
 .mail { background: var(--soft); border-left: 1mm solid var(--accent); padding: 3mm 4mm 3mm 5mm; margin: 1mm 0 3mm; break-inside: avoid; } .mail p, .mail ol { margin-bottom: 2mm; } .mail > :last-child { margin-bottom: 0; } .mail i { color: var(--accent); font-style: normal; font-weight: 600; } .mail code { white-space: normal; background: none; padding: 0; color: var(--ink); }
-.tag { display: inline-block; border-radius: 999px; padding: .2mm 2.4mm; font-size: 8.4pt; font-weight: 700; white-space: nowrap; } .t-in { background: var(--teal-soft); color: var(--teal); } .t-away { background: #eef0f6; color: var(--ink2); } .t-open { background: var(--warn-soft); color: var(--warn); }
 </style>
 </head>
 <body>
@@ -54,7 +53,7 @@ figure { margin: 0 0 4mm; break-inside: avoid; } figure img { width: 100%; displ
     <tr><td class="k">How is it reached from outside the test PC?</td><td>By the test PC's IP address, in the same way, from everywhere the company's network reaches that PC. Not from the internet.</td><td class="r small">page 5</td></tr>
     <tr><td class="k">Six people at the same time?</td><td>Everybody has a session of their own. Analyses run two at a time and the others wait in a fair line. Six large logs started at the same moment: the last result was there after 9.3 seconds.</td><td class="r small">page 6</td></tr>
     <tr><td class="k">What about the model?</td><td>There is one, for everybody, on the PC that runs LENS. Everybody's answers train it, in the background, all the time. A version that is at least as good takes over for all six at the same moment.</td><td class="r small">page 7</td></tr>
-    <tr><td class="k">Does it name the issue?</td><td>Yes: &ldquo;Memory leak reported: demo-editor.exe, known as RADAR pre&#8209;leak&rdquo;, with what that means for the claim and whom to take it up with. Not &ldquo;a warning&rdquo;.</td><td class="r small">page 8</td></tr>
+    <tr><td class="k">Does it name the issue?</td><td>Yes: &ldquo;Memory leak reported: demo-editor.exe, known as RADAR pre&#8209;leak&rdquo;, with when it was logged and whom to take it up with. Not &ldquo;a warning&rdquo;.</td><td class="r small">page 8</td></tr>
     <tr><td class="k">Is it a Flask application?</td><td>No. LENS keeps its own small server, made ready for a team. Flask would not solve sessions, waiting or the model, and would bring more to install.</td><td class="r small">page 2</td></tr>
   </table>
 
@@ -231,22 +230,22 @@ Let the other PCs in? Windows asks for your permission (its firewall, TCP port 8
 <section>
   <h2>The issue by its name, and the decision</h2>
   <p class="lead">Your example, the RADAR pre-leak, is one event among thousands. Its level says nothing about what it means. LENS now reads what the event says: which app, when, and what came after it.</p>
-  <figure><img src="img/t_named.png" alt="The card of a power cycle: points away from the drive; demo-editor.exe had a memory leak, the memory was nearly full, and it stopped responding; the team knows it as RADAR pre-leak"><figcaption>One power cycle of the demo logs. Three events that Windows never connects are one story: the leak, the full memory, the app that hung.</figcaption></figure>
+  <figure><img src="img/t_named.png" alt="The card of a power cycle: the log points to software; demo-editor.exe had a memory leak, the memory was nearly full, and it stopped responding; the team knows it as RADAR pre-leak"><figcaption>One power cycle of the demo logs. Three events that Windows never connects are one story: the leak, the full memory, the app that hung.</figcaption></figure>
   <div class="two wide" style="grid-template-columns: 1fr 88mm; gap: 6mm">
     <div><h3>Your team's own names</h3><p>Press <b>Name this issue</b> once: what your engineers call it, the ticket, whose problem it was. From then on LENS shows that name wherever the same issue was logged, in every case, for everybody, and counts the other PCs that had it.</p><p>LENS also finds any other event that goes with the failures. Name it in the same way.</p></div>
     <figure style="margin-top:3mm"><img src="img/t_naming.png" alt="Naming an issue: which one, the team's name, the ticket, whose problem it is"></figure>
   </div>
-  <h3>What it says for the claim: one of three</h3>
-  <table>
-    <tr><td style="width:49mm"><span class="tag t-in">Keep the drive in the claim</span></td><td>The log has something against the drive: its own errors, a crash whose Microsoft page names storage, a read that failed or took too long.</td></tr>
-    <tr><td><span class="tag t-away">Points away from the drive</span></td><td>The drive logged nothing, and something else was logged that stops or freezes a PC without it: a system process that crashed, full memory, an empty battery. LENS says whom to take it up with.</td></tr>
-    <tr><td><span class="tag t-open">Still open</span></td><td>Neither. LENS says what settles it: the drive's SMART and error logs, or the crash dump.</td></tr>
-  </table>
+  <h3>What the card says</h3>
+  <ul>
+    <li><b>What the log points to:</b> the drive, software, a person or the power. When the log cannot tell, the card says that.</li>
+    <li><b>What was logged before it,</b> in one or two sentences, how often that came before the other failures and before normal stops, and whom to take it up with.</li>
+    <li><b>What this log cannot show,</b> and where to find it: the drive's SMART and error logs, or the crash dump.</li>
+  </ul>
   <h3>What the AI adds to the decision</h3>
   <ul>
-    <li><b>A second opinion.</b> It reads the events of a power cycle without being told LENS's own line, and must say which issue it was, by which events, and what that means for the claim. LENS checks each event it cites. A guess (&ldquo;probably&rdquo;) is not shown.</li>
+    <li><b>A second opinion.</b> It reads the events of a power cycle without being told what LENS says of it, and must say which issue it was, and by which events. LENS checks each event it cites.</li>
     <li><b>When it differs from the rules or the model,</b> LENS shows each one's answer and asks you. Your answer is the last word, and trains the model.</li>
-    <li><b>The case summary and the chat</b> get the same named issues and start with what matters for the claim.</li>
+    <li><b>The case summary and the chat</b> get the same named issues.</li>
   </ul>
   <div class="note"><p><b>What no log can say.</b> It never says that something was <i>the cause</i>, only what was logged before. And a system drive that stops answering cannot save its last events. So the drive's own SMART and error logs stay the proof for the drive.</p></div>
 </section>
@@ -295,7 +294,7 @@ Let the other PCs in? Windows asks for your permission (its firewall, TCP port 8
     <tr><td class="k">&ldquo;Port 8765 cannot be opened&rdquo;</td><td>Another program has it, or the LENS for one person still runs: close that, or give LENS another <code>port</code>.</td></tr>
     <tr><td class="k">The AI says &ldquo;Not connected&rdquo;</td><td>An admin: AI panel &rarr; Connection &rarr; Start, then Test connection. CodeMate has to be signed in for the Windows user that runs LENS. All verdicts work without it.</td></tr>
     <tr><td class="k">LENS does not start in the background</td><td>Its last words are in <code>cases\_log\background.log</code>. Or stop it (menu 3) and start <code>host\start-lens.cmd</code> to see them in a window.</td></tr>
-    <tr><td class="k">An old case has no &ldquo;For the claim&rdquo;</td><td>It was analysed before this version. Open it and press <b>Analyse it again</b>. If its logs were on another PC, analyse them as a new case.</td></tr>
+    <tr><td class="k">An old case does not name its issues</td><td>It was analysed before this version. Open it and press <b>Analyse it again</b>. If its logs were on another PC, analyse them as a new case.</td></tr>
   </table>
   <div class="note"><h3>What to send when you need help</h3><p>What number 5 of the menu says, and the last lines of <code>cases\_log\lens.log</code>. Lines with an exclamation mark are errors. The log has names and addresses, but no password and no log contents.</p></div>
 </section>
@@ -307,11 +306,11 @@ Let the other PCs in? Windows asks for your permission (its firewall, TCP port 8
       <li>Six people at once, over real HTTPS connections, with large made-up logs (page 6).</li>
       <li>Sign-in, team list, uploads, the line, two answers at once, trainings while answers come in, and everything LENS has to refuse.</li>
       <li>The page in Chrome with several people signed in, light and dark, wide and narrow.</li>
-      <li>The issues and the line for the claim: every pair of signs with every kind of crash, and hundreds of random failures.</li></ul></div>
+      <li>The issues: every pair of signs with every kind of crash, and hundreds of random failures.</li></ul></div>
     <div><h3>Not tested yet</h3><ul>
       <li><b>Windows:</b> the double-click scripts, the firewall's rule, the start in the background, trusting the certificate, and how long .evtx files take. They follow Microsoft's documentation. Your first start is their first.</li>
       <li><b>The real Jira and the real CodeMate</b> with several people. Stand-ins took their place.</li>
-      <li><b>Real claim logs.</b> Run 20 to 30 closed claims whose answer you know, before you rely on the line for the claim.</li></ul></div>
+      <li><b>Real claim logs.</b> Run 20 to 30 closed claims whose answer you know, before you rely on what LENS says.</li></ul></div>
   </div>
   <h3>For you to decide</h3>
   <table>

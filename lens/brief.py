@@ -1,4 +1,4 @@
-"""The case in a few bullets: what it means for the claim, what failed, what was logged right before it, the drive.
+"""The case in a few bullets: what failed, what was logged right before it, the drive.
 
 Worked out from the analysis alone - no AI, no guess: every bullet is counted from the case's own power cycles and names
 them ([T5]), so it can be checked with a click, and the same case always reads the same. The Overview shows it, the
@@ -104,33 +104,6 @@ def _failures(hard: List[dict], sleeps: List[dict], cycles: List[dict]) -> List[
     return out
 
 
-def _claim(cycles: List[dict], hv: str) -> List[str]:
-    """What the failures mean for a claim against the drive (lens/issues.py: decide): which keep it in, which point away from it and
-    at what, which this log leaves open."""
-    out, judged = [], [x for x in cycles if x.get("claim")]
-
-    def those(to: str) -> List[dict]:
-        return [x for x in judged if x["claim"]["to"] == to]
-
-    if those("drive"):
-        out.append(f"**Keep the drive in the claim** {ids_text(those('drive'))}: the logs hold something against it.")
-    at: dict = {}
-    for x in those("away"):
-        first = next((i for i in x.get("issues") or [] if i["key"] == x["claim"].get("issue")), None)
-        what = "another drive had the trouble" if (x.get("drive") or {}).get("highlight") == "no" and _trouble(x) else \
-            issues.low(first["name"]) + (f", known as {issues.called(first)}" if issues.called(first) else "") if first else \
-            issues.IT_WAS.get(x["claim"].get("said"), "see its panel")
-        at.setdefault(what, []).append(x)
-    if at:
-        rest = len(at) - ROWS
-        out.append(f"**Points away from the {hv} drive:** " + "; ".join(f"{what} {ids_text(xs)}" for what, xs in list(at.items())[:ROWS])
-                   + (f"; and {rest:,} more" if rest > 0 else "") + ".")
-    if those("open"):
-        out.append(f"**Still open** {ids_text(those('open'))}: the logs do not settle {'it' if len(those('open')) == 1 else 'them'}. "
-                   "Each one's panel says what does.")
-    return out
-
-
 def _before_ok(cycles: List[dict]) -> tuple:
     """(orderly stops with drive warnings or errors right before them, orderly stops a log covers)"""
     ok = [x for x in cycles if x["type"] in ("shutdown", "restart")
@@ -219,6 +192,28 @@ def _logged_before(cycles: List[dict], hard: List[dict], hv: str, compared: dict
                        "the normal stops." if compared["enough"] else
                        "**Too few to compare:** these logs hold too few hard shutdowns or normal stops to tell which other events go with the failures.")
     return out
+
+
+def _by_itself(cycles: List[dict]) -> List[str]:
+    """The shutdowns and restarts nobody asked for (lens/issues.py: to_decide), and what was logged before them."""
+    by: dict = {}
+    for x in cycles:
+        if x["type"] in ("shutdown", "restart") and x.get("claim"):
+            i = next((i for i in x.get("issues") or [] if i["key"] == x["claim"]["issue"]), None)
+            name = i["name"] if i else (x.get("software") or {}).get("label") or "Not known"
+            by.setdefault((name, x["type"]), (i, []))[1].append(x)
+    return [f"**{name}** {ids_text(xs)}: logged before {'a' if len(xs) == 1 else n_of(len(xs), kind)}{f' {kind}' if len(xs) == 1 else ''} nobody asked for."
+            + (issues.known_as(i) if i else "") for (name, kind), (i, xs) in list(by.items())[:ROWS]]
+
+
+def _team_names(cycles: List[dict], said: str) -> List[str]:
+    """The issues that the team has a name for and no bullet has told yet, each with its power cycles."""
+    by: dict = {}
+    for x in cycles:
+        for i in x.get("issues") or []:
+            if issues.called(i) and issues.called(i) not in said:
+                by.setdefault(i["key"], (i, []))[1].append(x)
+    return [f"**{issues.called(i)}** {ids_text(xs)}: the team's name for {issues.low(i['name'])}." for i, xs in list(by.values())[:ROWS]]
 
 
 def _issue(it: dict, kind: str) -> Optional[dict]:
@@ -368,9 +363,9 @@ def case(result: dict) -> dict:
             rows.append({"key": key, "title": title, "points": pts})
 
     if items:
-        row("claim", "For the claim", _claim(cycles, hv))
         row("failures", "Failures", _failures(hard, sleeps, cycles))
-        row("before", "Logged before", _logged_before(cycles, hard, hv, result.get("compared")) if hard else None)
+        before = (_logged_before(cycles, hard, hv, result.get("compared")) if hard else []) + _by_itself(cycles)
+        row("before", "Logged before", before + _team_names(cycles, " ".join(before)))
         row("drive", "The drive", _drive(result, items, hv))
     row("quality", "Log quality", _quality(result, cycles))
     return {"headline": _headline(result, cycles, hard), "rows": rows, "for": result.get("generated")}

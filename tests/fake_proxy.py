@@ -83,16 +83,12 @@ def review(prompt, modes):
         events.append("E999")
     named = re.findall(r"(?m)^(I\d+) \| ([^|]+?) \|.*\| event (E\d+)$", prompt)
     issue = next(((i, name) for i, name, e in named if e in events), ("none", ""))
-    decision = {"drive": "The drive stays in the claim.", "software": "Points away from the drive", "user": "Nobody to take it up with.",
-                "power": "The log leaves it open.", "unknown": "The log leaves it open."}[cause]
-    if cause == "software":
-        decision += f": {issue[1]}." if issue[1] else "."
     simple = {"drive": "The PC went off right after its drive had trouble.", "software": "An app or update failed just before the PC went off.",
               "user": "Someone shut the PC down from Windows.", "power": "The PC lost power, or its button was held down: nothing failed first.",
               "unknown": "The logs do not show why it happened."}[cause]
     seen = ", ".join(f"{label_of(x)} [{t}]" for t, x in cites[:2])
     return json.dumps({
-        "verdict": verdict, "cause": cause, "issue": issue[0], "decision": decision, "confidence": 0.8 if cause != "unknown" else 0.4,
+        "verdict": verdict, "cause": cause, "issue": issue[0], "confidence": 0.8 if cause != "unknown" else 0.4,
         "reasons": [{"text": why, "events": events}] + ([{"text": "The boot that followed shows how it ended.", "events": [sig[-1][0]]}] if sig else []),
         "technical_summary": f"{why}{f' The evidence: {seen}.' if seen else ''} (Test stand-in, not CodeMate.)",
         "simple_summary": f"{simple} (Test stand-in, not CodeMate.)"})

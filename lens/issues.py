@@ -10,7 +10,7 @@ fields that name the issue - never by its level, nor by its text, which is in th
            Every other warning or error of those minutes is listed too, so that an engineer can name it: from then on LENS
            finds it in every case (lens/known.py). And any event at all, information too and from hours before, is an issue once
            it goes with the failures (lens/patterns.py)
-  decide   what the log means for the claim, in a sentence, and what it cannot show
+  decide   what was logged before it, in a sentence, what this log cannot show, and the rules' verdict that goes with it
 
 The log never says what stopped a PC that simply went off: an issue is what was logged before it, and is worded so.
 """
@@ -520,7 +520,6 @@ def low(name: str) -> str:
 FROZEN = "Once a system drive stops answering, nothing more is saved to this log: its own logs (SMART, error log) show it."
 FROZEN_OR_CUT = ("A power cut and a system drive that stops answering look the same in this log. The drive's own logs (SMART, error log) show "
                  "whether it failed.")
-KEEP, AWAY, OPEN = "Keep the drive in the claim", "Points away from the drive", "Still open"
 IT_WAS = {"drive": "the drive", "software": "software", "user": "a person", "power": "the power"}
 
 
@@ -577,8 +576,8 @@ def known_as(x: Optional[dict]) -> str:
 
 
 def decide(it: dict, vendor: str = "Samsung") -> Optional[dict]:
-    """What the log means for a claim against the drive: {"to": drive | away | open, "lead", "text", "open", "issue": the key of the
-    issue it goes by, or "", "cause": the rules' verdict in one word (decision.rule_cause), from the same decision}. None for a stop
+    """What was logged before it, in a sentence: {"text", "open": what this log cannot show, "issue": the key of the issue it goes by, or
+    "", "to": drive | away | open, "cause": the rules' verdict in one word (decision.rule_cause), from the same decision}. None for a stop
     that somebody asked for, and for a sleep: there is nothing to decide.
       drive   the log has something against the drive: its own errors, a crash whose page names storage, reads that took too long
       away    the drive logged nothing, and something else was logged that takes a PC down or freezes it without the drive
@@ -600,13 +599,13 @@ def decide(it: dict, vendor: str = "Samsung") -> Optional[dict]:
         counts = sorted(((k, v) for k, v in (w.get("counts") or {}).items() if k not in platform), key=lambda kv: -kv[1])
         return ", ".join(f"{low(k)} ×{v}" for k, v in counts[:3])
 
-    def say(to: str, text: str, open_: str, x: Optional[dict] = None, lead: str = "", cause: str = "") -> dict:
+    def say(to: str, text: str, open_: str, x: Optional[dict] = None, cause: str = "") -> dict:
         if to != "drive" and not trouble and a.get("drive_state") not in QUIET and d.get("highlight") != "no":
             text += f" After the next start the drive logged {errors(a)}."      # after it, so not what stopped the PC
         disk = next((y for y in [y for y in xs if y.get("pattern")] + earlier(it) if y["kind"] in ("drive", "slowio", "inpage") and y.get("drive") != "other"), None)
         if to != "drive" and disk and disk["name"].lower() not in text.lower():
             text += f" Earlier in that session: {named(disk)}, {when(disk)}."
-        return {"to": to, "lead": lead or {"drive": KEEP, "away": AWAY}.get(to, OPEN), "text": text, "open": open_.strip(),
+        return {"to": to, "text": text, "open": open_.strip(),
                 "issue": x["key"] if x else "", "cause": cause or ("drive" if to == "drive" else team(x) or (x or {}).get("cause") or "unknown")}
 
     def team(x: Optional[dict]) -> str:
@@ -643,14 +642,13 @@ def decide(it: dict, vendor: str = "Samsung") -> Optional[dict]:
     if trouble and d.get("highlight") == "no":
         name = next((g["name"] for g in groups if g.get("name")), "")
         return say("away", f"Another drive{f' ({name})' if name else ''} had the trouble: {errors(b)} {last}. The {vendor} drive logged nothing.",
-                   "What was wrong with that drive is in its own logs (SMART, error log).", next((x for x in near if x["kind"] == "drive"), None),
-                   f"Points away from the {vendor} drive", "drive")
+                   "What was wrong with that drive is in its own logs (SMART, error log).", next((x for x in near if x["kind"] == "drive"), None), "drive")
     if trouble:
         errs = [x for x in near if x["kind"] == "drive" and (x["ago_s"] or 0) <= (sw.get("window_s") or 900)]
         mine = next((x for x in errs if x.get("team")), None)
         also = f" Then {low(crash['name'])}: {crash['facts']}." if crash and crash["cause"] == "drive" else \
             f" Logged as well: {low(top['name'])}, {when(top)}.{known_as(top)}" if top else ""
-        return say("drive", f"It logged {errors(b)} {last}.{known_as(mine)}{also}",
+        return say("drive", f"{'A' if d.get('highlight') == 'unknown' else 'The'} drive logged {errors(b)} {last}.{known_as(mine)}{also}",
                    ("The log does not say which drive: the Partition log does. " if d.get("highlight") == "unknown" else "") + KINDS["drive"].open,
                    mine or (errs or [None])[0])
     if crash and (team(crash) or crash["cause"]) == "drive":
@@ -684,11 +682,11 @@ def decide(it: dict, vendor: str = "Samsung") -> Optional[dict]:
         return say("open", f"{crash['name']}{': ' + crash['facts'] if crash['facts'] else ''}, and {quiet}."
                    + (f" A hardware error that names no {vendor} device was logged: {hw}." if hw else "") + known_as(crash),
                    "An NVMe drive is a PCI Express device too: the crash dump names the device." if pcie else
-                   "The crash dump decides it: it names the driver. A storage driver, such as stornvme.sys, keeps the drive in the claim.", crash)
+                   "The crash dump decides it: it names the driver. A storage driver, such as stornvme.sys, points to the drive.", crash)
     if hw:
         return say("open", f"A hardware error that names no {vendor} device was logged: {hw} {last}.", KINDS["hardware"].open)
     if sw.get("initiator"):
-        return say("open", f"It hung on the way down: {sw['initiator'].get('process') or 'Windows'} had asked for it, and {quiet}.",
+        return say("open", f"The PC hung on the way down: {sw['initiator'].get('process') or 'Windows'} had asked for it, and {quiet}.",
                    "What held it up is not in the log. " + FROZEN)
     if top:
         return say("open", f"{story(top, xs)}. {Quiet}.{known_as(top)}", left_open(top, xs) + " " + FROZEN, top)
@@ -721,7 +719,7 @@ def decide(it: dict, vendor: str = "Samsung") -> Optional[dict]:
 
 
 def settle(it: dict, said: dict) -> dict:
-    """The decision for the claim once an engineer has answered: their word counts. Where it differs from what the log alone gives,
+    """The same once an engineer has answered: their word counts. Where it differs from what the log alone gives,
     that stays beside it. "cause" is always the rules' own: how often they are right is counted against the answers."""
     c, cause, key = it["claim"], said.get("cause"), (said.get("issue") or {}).get("key") or ""
     other = cause == c["cause"] == "drive" and c["to"] == "away"           # another drive, and they agree
@@ -734,5 +732,5 @@ def settle(it: dict, said: dict) -> dict:
     who = said.get("by") or "An engineer"
     text = f"{who} could not tell what it was." if cause not in IT_WAS else \
         f"{who} says it was {IT_WAS[cause]}{': ' + low(x['name']) + (', known as ' + called(x) if called(x) else '') if x else ''}."
-    return {**c, "to": to, "lead": {"drive": KEEP, "away": AWAY}.get(to, OPEN), "text": text, "issue": x["key"] if x else "", "said": cause,
-            "open": f"From the log alone: {low(c['lead'])}. {c['text']}"}
+    return {**c, "to": to, "text": text, "issue": x["key"] if x else "", "said": cause,
+            "open": f"From the log alone: {c['text']}"}

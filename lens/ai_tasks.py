@@ -108,8 +108,6 @@ def _task(text: str) -> str:
 # every answer about a case: what the log shows, or that it does not show it
 PLAIN = ("Write what the log shows as facts. Where it does not show something, write that the log does not show it. "
          "Never write likely, possibly, probably, maybe, perhaps, might or may have.")
-HEDGE = re.compile(r"\b(?:un)?likely\b|\b(?:possib|probab|presumab)ly\b|\b(?:maybe|perhaps|might|suspected|seems?|appears? to)\b|\b(?:may|could) (?:be|have)\b", re.I)
-SAID = 400             # characters of a sentence the AI writes for the claim
 
 
 # ------------------------------------------------------------------ review: the LLM reviewer
@@ -152,7 +150,7 @@ def review(result: dict, cycle_id: str, mask: bool = True, past: List[dict] = No
                 "only: judge this power cycle by its own events"] + past_lines
     data = m("\n".join(out))
     prompt = data + _task(f"""
-You are the second opinion on power cycle {it['id']} for a team that decides on warranty claims against the SSD. From the events above only, decide:
+You are the second opinion on power cycle {it['id']} for engineers who find out why PCs with an SSD went off. From the events above only, decide:
 - verdict: what kind of power cycle it was - "shutdown" (an orderly power-off), "restart", "hard" (a hard shutdown:
   power lost, a hang, a crash or a forced reset, with no clean stop), "sleep" (sleep, hibernate or modern standby, then
   a wake) or "unknown";
@@ -161,11 +159,9 @@ You are the second opinion on power cycle {it['id']} for a team that decides on 
   hot) or "unknown" (no event shows a cause: a power cut, a hang and a system drive that stops answering all leave none);
 - issue: the issue by name above that explains it, by its tag ("I1"), or "none" when none of them does. What comes as often
   before normal stops explains nothing;
-- decision: one sentence, 30 words at most, for the engineer who decides on the claim: does the drive stay in the claim, or
-  what else was it and who takes it up;
 - confidence: from 0 to 1.
 Reply with JSON only, in exactly this shape:
-{{"verdict": "hard", "cause": "unknown", "issue": "none", "confidence": 0.5, "reasons": [{{"text": "one short sentence", "events": ["E1"]}}], "decision": "one sentence", "technical_summary": "two or three sentences for an engineer", "simple_summary": "one or two plain sentences for someone who is not an engineer"}}
+{{"verdict": "hard", "cause": "unknown", "issue": "none", "confidence": 0.5, "reasons": [{{"text": "one short sentence", "events": ["E1"]}}], "technical_summary": "two or three sentences for an engineer", "simple_summary": "one or two plain sentences for someone who is not an engineer"}}
 {PLAIN}
 Give at most 5 reasons. Every reason cites at least one event by its tag, and only tags listed above (E1, E2 ...: never
 a past case's P1 or an issue's I1).""")
@@ -327,11 +323,6 @@ def check_review(answer: str, q: dict) -> dict:
         problems.append("The issue it names is not one of this power cycle's")
     elif what and what["event"] and what["event"] not in {e["tag"] for r in reasons for e in r["events"]}:
         problems.append("It names an issue, but none of its reasons cites that issue's event")
-    # what it says for the claim is shown only when every citation holds, and it says what was logged, without a guess
-    claim = " ".join(str(obj.get("decision") or "").split())
-    if HEDGE.search(claim):
-        problems.append("What it says for the claim is a guess: LENS's own line stands")
-    sound = bool(claim and reasons and found == cited and not problems and len(claim) <= SAID)
     agree_v = v == lens["verdict"]
     agree_c = None if "unknown" in (c, lens["cause"]) else c == lens["cause"]
     if not agree_v:
@@ -343,8 +334,7 @@ def check_review(answer: str, q: dict) -> dict:
             "reasons": reasons, "cited": cited, "found": found, "lens": lens,
             "agree": {"verdict": agree_v, "cause": agree_c}, "decision": "agree" if not problems else "review",
             "problems": problems, "technical": str(obj.get("technical_summary") or ""),
-            "simple": str(obj.get("simple_summary") or ""), "issue": {"key": what["key"], "name": what["name"]} if what else None,
-            "for_claim": claim if sound else ""}
+            "simple": str(obj.get("simple_summary") or ""), "issue": {"key": what["key"], "name": what["name"]} if what else None}
 
 
 # ------------------------------------------------------------------ explain: the event learner
@@ -418,7 +408,7 @@ def check_explain(answer: str, q: dict) -> dict:
 # ------------------------------------------------------------------ summary: the AI summary
 # what a summary is made of: short bullets, the same ones every time, so it reads at a glance
 SUMMARY_FORM = PLAIN + """ Name no cause the log does not state. Name power cycles by their ID in brackets, e.g. [T5]. One sentence per bullet, 25 words at most. Reply with JSON only, in exactly this shape:
-{"technical": ["**What happened:** the pattern behind the failures", "**Logged before:** what the logs hold right before the failures and not before the normal stops", "**The drive:** what it logged, and when", "**For the claim:** which failures keep the drive in the claim, which point away from it and at what by name, and who takes that up"], "simple": ["two or three plain bullets for a manager or a customer, without jargon: what went wrong, and what it means for the claim"]}"""
+{"technical": ["**What happened:** the pattern behind the failures", "**Logged before:** what the logs hold right before the failures and not before the normal stops", "**The drive:** what it logged, and when"], "simple": ["two or three plain bullets for a manager or a customer, without jargon: what went wrong, and what the log shows of it"]}"""
 CHECK_NEXT = ', "**Check next:** the one or two checks that would settle it"'   # for chosen power cycles; the Overview's has none
 
 
@@ -486,7 +476,7 @@ def summary(result: dict, mask: bool = True, decisions: Dict[str, dict] = None, 
             out.append(" | ".join([x["id"], _t(x.get("time")), f"{TYPE_WORDS.get(x.get('type'), x.get('type'))} - {x.get('subtype')}",
                                    f"drive before it: {d.get('cause_label', '?')}{hl}", f"trigger: {s.get('label', '?')}",
                                    f"confidence {percent(x)}: {why_confidence(x)}" if why_confidence(x) else f"confidence {percent(x)}"]
-                                  + ([f"for the claim: {x['claim']['lead']}. {x['claim']['text']}"] if x.get("claim") else [])
+                                  + ([f"what was logged: {x['claim']['text']}"] if x.get("claim") else [])
                                   + ([_dec_text(dec[x["id"]])] if x.get("id") in dec else [])))
     body = m("\n".join(out))
     what = (f"Summarize these {len(pick)} power cycles twice, as bullets: what happened to them, what they have in common and "
@@ -537,8 +527,8 @@ CHAT_STYLE = """How to answer:
 - About an error, an event ID, a bug check, a driver, the SSD, memory, firmware, power or Windows in general: explain it
   from what you know - what it is, its usual causes, how to confirm it, what to do about it - then add what this case's
   logs show about it, if anything (the event types that match the question are listed with the data when there are any).
-- Asked whose problem it is, whether the claim holds, or what to do: give the decision first - the drive stays in the claim, it
-  points away from the drive and at what by name, or the log leaves it open. Then what speaks for it and what against it, with
+- Asked whose problem it is or what to do: say first what the log points to - the drive, something else by its name, or that it
+  does not show it. Then what speaks for it and what against it, with
   tags; then what is missing, and where it is found (the drive's SMART log, the crash dump, the app's maker).
 - Put the general part under a line "**General knowledge**", so it is never mistaken for this PC's evidence.
 - When it helps, end with "**What to check next**" and a few numbered steps.
@@ -595,7 +585,7 @@ def chat_context(result: Optional[dict], cycle_id: str = None, mask: bool = True
         d = dec.get(x.get("id"))
         rows.append(" | ".join([x["id"], _t(x.get("time")), f"{TYPE_WORDS.get(x.get('type'), x.get('type'))} - {x.get('subtype')}",
                                 f"rules: {lens_cause(x) if x.get('type') != 'sleep' else 'n/a'}"]
-                               + ([f"for the claim: {x['claim']['lead']}. {x['claim']['text']}"] if x.get("claim") else [])
+                               + ([f"what was logged: {x['claim']['text']}"] if x.get("claim") else [])
                                + ([_dec_text(d)] if d else [])))
     head = f"\nPOWER CYCLES ({len(items)}" + (f"; {len(rows)} listed - the hard, undetermined and reviewed ones first"
                                             if len(rows) < len(items) else "") + ")"

@@ -54,7 +54,7 @@ def summary_state(cid: str, again: bool = False) -> dict:
     """The case's AI summary for the Overview. Written once, in the background, as soon as the case is analysed - or
     when it is first opened, if the AI was not connected then - and kept with the case: opening it again asks nothing.
     Written again only for a new analysis of the case, or when asked (again). older: what the team answered or named since then
-    changed what the case means for the claim."""
+    changed what LENS says of its power cycles."""
     r = known.load(cid)
     if not r:
         raise ValueError("Case not found")
@@ -639,7 +639,7 @@ class Handler(BaseHTTPRequestHandler):
         its place in the case (so the panel can point at it), and the past cases it was shown."""
         c = checked or {}
         return {"time": decision._now(), "model": out.get("model"), "backend": out.get("backend"), "seconds": out.get("seconds"),
-                **{k: c.get(k) for k in ("json", "strict", "verdict", "cause", "issue", "for_claim", "confidence", "cited", "found", "problems",
+                **{k: c.get(k) for k in ("json", "strict", "verdict", "cause", "issue", "confidence", "cited", "found", "problems",
                                          "technical", "simple")},
                 "reasons": [{"text": rs["text"], "events": [{**e, "idx": q["idx"].get(e["tag"])} for e in rs["events"]]}
                             for rs in c.get("reasons") or []],
@@ -896,7 +896,7 @@ class Handler(BaseHTTPRequestHandler):
             items[x["id"]] = {"decision": x["decision"], "rules": x["rules"]["cause"],
                               "model": [m["cause"], m["p"]] if m else None,
                               "reviewer": (rv.get("cause") if decision.reviewer_valid(rv) else "unchecked") if rv else None,
-                              "said": {"technical": rv.get("technical") or "", "simple": rv.get("simple") or "", "claim": rv.get("for_claim") or ""}
+                              "said": {"technical": rv.get("technical") or "", "simple": rv.get("simple") or ""}
                               if decision.reviewer_valid(rv) else None,
                               "confirmed": {k: c.get(k) for k in ("cause", "by", "when", "note", "issue")} if c else None}
         return {"items": items, "summary": v["summary"], "model_v": (v["model"]["current"] or {}).get("v"),

@@ -22,8 +22,8 @@ Pipeline
                 software side (1074 initiator, updates, installers, app crashes
                 and hangs, memory, service failures). The app / update lists run
                 from the power cycle before to the one after.
-  issues      - each of those by name, counted over the case, and what the log
-                means for the claim (lens/issues.py)
+  issues      - each of those by name, counted over the case, and a sentence on
+                what was logged (lens/issues.py)
 """
 from __future__ import annotations
 
@@ -2383,6 +2383,7 @@ def upgrade(result: dict) -> dict:
             del d[k]
     for x in result.get("items", []):
         x["subtype"] = RENAMED.get(x.get("subtype"), x.get("subtype"))
+        (x.get("claim") or {}).pop("lead", None)             # a verdict for the claim, no longer shown
         for f in x.get("flags", []):
             f["text"] = RENAMED.get(f.get("text"), f.get("text"))
         sw = x.get("software") or {}

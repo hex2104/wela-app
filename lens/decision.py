@@ -15,6 +15,7 @@ reviewer reads. The event types the AI identifies, and when they count, are lens
 from __future__ import annotations
 
 import os
+import re
 import threading
 import time
 from collections import Counter
@@ -56,7 +57,7 @@ def models_dir() -> str:
 # ------------------------------------------------------------------ the three voices and the decision
 def rule_cause(it: dict) -> Optional[str]:
     """The rules' verdict as a cause, in the words the model and the reviewer use. None for a sleep. For a stop nobody asked for it
-    comes from the decision for the claim (lens/issues.py), so that the two never say different things. "unknown" where the log has no
+    comes from the same decision as LENS's sentence (lens/issues.py), so that the two never say different things. "unknown" where the log has no
     sign of a cause: a power cut and a system drive that stops answering look the same in it."""
     t, d, s = it.get("type"), it.get("drive") or {}, it.get("software") or {}
     if t == "sleep":
@@ -110,11 +111,18 @@ def decide(rules: Optional[str], model: Optional[Tuple[str, float]], reviewer: O
 
 
 # ------------------------------------------------------------------ what the AI said about a case
+OLD_BULLET = re.compile(r"^\s*[-*]\s+\*\*for the claim\b.*$\n?", re.I | re.M)
+
+
 def case_ai(cid: str) -> dict:
     d = _read(os.path.join(store._dir(cid), "ai.json"), {}, sure=True)
     d = d if isinstance(d, dict) else {}
     d.setdefault("reviews", {})
     d.setdefault("summary", None)
+    for k in ("technical", "simple") if d["summary"] else ():      # what was written for the claim until 24 Dec 2026 is no longer shown
+        d["summary"][k] = OLD_BULLET.sub("", d["summary"].get(k) or "").strip()
+    for rv in d["reviews"].values():
+        (rv or {}).pop("for_claim", None)
     return d
 
 

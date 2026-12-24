@@ -698,7 +698,7 @@ a.cite-c{font:600 12px var(--mono);color:var(--accent);cursor:pointer;text-decor
 .aib{border:1px solid var(--line-2);border-radius:12px;background:var(--panel-2);padding:12px 14px;display:flex;flex-direction:column;gap:10px}
 .aib.done{box-shadow:inset 3px 0 0 var(--ok)}
 .aib-h{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.aib-h>b{font-size:13.5px}.aib-h b.warn{color:var(--warn)}
-.clm{display:flex;flex-direction:column;gap:6px;font-size:13.5px;line-height:1.5}.clm p{margin:0;overflow-wrap:anywhere}.clm-h{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.clm{display:flex;flex-direction:column;gap:6px;font-size:13.5px;line-height:1.5}.clm p{margin:0;overflow-wrap:anywhere}
 .clm+.aib-s{padding-top:10px;border-top:1px solid var(--line-2)}.aib-in .tkt{flex:0 1 150px}
 .aib-s .md{font-size:13.5px}.aib-go{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.aib-go .btn svg{width:14px;height:14px}
 .aib-wait{display:flex;gap:10px;align-items:center}.aib-note{font-size:13px;color:var(--ink-2);font-style:italic;margin-top:-4px}

@@ -166,8 +166,7 @@ def rows(result: dict, offset_min: int = 0):
             "Requested by": " - ".join(x for x in (init.get("process"), init.get("reason"), init.get("reason_code")) if x),
             "Account": _account(init),
             "Software reasons": "; ".join(sw.get("reasons", [])),
-            "For the claim": (it.get("claim") or {}).get("lead", ""),
-            "Why, for the claim": _claim(it),
+            "Logged before it": _logged(it),
             "Issues logged before it": "; ".join(_issue(x) for x in it.get("issues") or []),
             "Off / gap": it.get("gap") or it.get("duration") or "",
             "Boot type": it.get("boot_type") or "",
@@ -181,8 +180,8 @@ def rows(result: dict, offset_min: int = 0):
     return out
 
 
-def _claim(it: dict) -> str:
-    """What the log means for the claim, and what it leaves open (lens/issues.py)."""
+def _logged(it: dict) -> str:
+    """What was logged before it, in a sentence, and what this log cannot show (lens/issues.py)."""
     c = it.get("claim") or {}
     return " ".join(x for x in (c.get("text"), c.get("open")) if x)
 
@@ -212,7 +211,7 @@ def _ai_cols(a) -> dict:
             "AI probability": round(d["probability"], 3) if d.get("probability") is not None else "",
             "Rules say": _cause(a.get("rules")), "Model says": f"{_cause(m[0])} ({round(m[1] * 100)}%)" if m else "",
             "AI reviewer says": "answer could not be checked" if rv == "unchecked" else _cause(rv) if rv else "not asked",
-            "What the AI says": " ".join(x for x in ((a.get("said") or {}).get("technical"), (a.get("said") or {}).get("claim")) if x),
+            "What the AI says": (a.get("said") or {}).get("technical") or "",
             "Engineer": f"{_cause(c['cause'])} - {c.get('by') or 'engineer'}" + (f" ({c['issue']['name']})" if c.get("issue") else "")
                         + (f": {c['note']}" if c.get("note") else "") if c else ""}
 
@@ -332,6 +331,11 @@ def software_rows(result: dict, offset_min: int = 0):
 
 
 def to_json(result: dict) -> bytes:
+    def item(it: dict) -> dict:
+        c = it.get("claim")
+        return {**{k: v for k, v in it.items() if k not in ("claim", "more")}, **({"logged_before": {"text": c["text"], "open": c["open"]}} if c else {})}
+
+    result = {**result, "items": [item(it) for it in result.get("items") or []]}
     return json.dumps(result, indent=2, ensure_ascii=False).encode("utf-8")
 
 
@@ -680,7 +684,7 @@ def _list_title(w: dict, before: bool, off: str, on: str) -> str:
 
 
 def _detail_html(it: dict, result: dict, offset_min: int, tz: str) -> str:
-    """One power cycle with everything its panel shows: its times, what it means for the claim, the AI's review, the drive (the analysis, how LENS
+    """One power cycle with everything its panel shows: its times, what was logged before it, the AI's review, the drive (the analysis, how LENS
     judged it, every event before power-off and after boot), apps, updates and services (the trigger, who asked for
     it, the analysis, every event before and after), the confidence, flags and the evidence."""
     e, hv = html.escape, _hv(result)
@@ -702,7 +706,7 @@ def _detail_html(it: dict, result: dict, offset_min: int, tz: str) -> str:
     off, on = ("before sleep", "after wake") if sleep else ("before power-off", "after boot")
     a = _ai_of(result, it["id"])
     if it.get("claim"):
-        out.append(f"<h4>For the claim</h4><div><b>{e(it['claim']['lead'])}.</b> {e(it['claim']['text'])}</div>"
+        out.append(f"<h4>Logged before it</h4><div>{e(it['claim']['text'])}</div>"
                    + (f"<div class='small'>{e(it['claim']['open'])}</div>" if it["claim"].get("open") else ""))
         more = [x for x in it.get("issues") or [] if x["key"] != it["claim"].get("issue")]
         if more:

@@ -16,7 +16,7 @@ What keeps the answer honest:
   in view   a session counts for an event only where that event's log covers it, and a normal stop with records missing never counts
             as one without the event
 
-It says that an event goes with the failures, never that it caused them, and it decides nothing for the claim: an engineer does.
+It says that an event goes with the failures, never that it caused them, and no verdict goes by it: an engineer decides.
 """
 from __future__ import annotations
 

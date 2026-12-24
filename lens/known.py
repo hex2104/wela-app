@@ -1,8 +1,8 @@
 """What the team knows of an issue: the name an engineer gave it, and how many other PCs had it.
 
 An engineer names an issue once - "RADAR pre-leak", its ticket, whose problem it was. From then on LENS shows that name wherever the
-same issue was logged (the same key: lens/issues.py), in the cases there are and in those to come, for everybody, and the decision
-for the claim goes by it. A leak in another app is not the same issue: it is shown as the same kind.
+same issue was logged (the same key: lens/issues.py), in the cases there are and in those to come, for everybody, and LENS's
+sentence and verdict go by it. A leak in another app is not the same issue: it is shown as the same kind.
 
 cases/_ai/issues.json: [{"key", "issue" (LENS's words for it), "name", "ticket", "cause", "by", "user", "when", "from", "before"}]
 
@@ -116,7 +116,7 @@ def elsewhere(cid: str, computer: str = "") -> Dict[str, dict]:
 
 # ------------------------------------------------------------------ a case with what the team knows
 def put(result: dict, cid: str = "", pcs: bool = True) -> dict:
-    """The team's names in the case's issues, how many other PCs had each (pcs), and the decision for the claim with them."""
+    """The team's names in the case's issues, how many other PCs had each (pcs), and the sentence that goes by them."""
     if "issues" not in result:            # analysed before LENS named issues: "Analyze again" does
         return result
     named = {e["key"]: e for e in book()}
@@ -167,7 +167,7 @@ def put(result: dict, cid: str = "", pcs: bool = True) -> dict:
 
 
 def claims(result: dict) -> str:
-    """What the case's power cycles mean for the claim, as one mark: another one once an answer or a name has changed any of it."""
+    """What was decided for the case's power cycles, as one mark: another one once an answer or a name has changed any of it."""
     said = [[it["id"], it["claim"]["to"], it["claim"]["issue"], it["claim"].get("said") or "",
              next((issues.called(x) for x in it.get("issues") or [] if x["key"] == it["claim"]["issue"]), "")]
             for it in result.get("items") or [] if it.get("claim")]

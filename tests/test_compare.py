@@ -85,7 +85,7 @@ class TestBrief(Case):
         for t in fail:
             self.assertEqual(int(re.match(r"\*\*(\d+) ×\*\*", t).group(1)), len(ids(t)), t)
         why = points(self.b, "before")
-        self.assertEqual(sorted(i for t in why for i in ids(t)), sorted(hard))               # and what came before it, once
+        self.assertEqual(sorted(i for t in why for i in ids(t)), sorted(hard + ["T16"]))     # and what came before it, once; T16: a restart nobody asked for
         self.assertIn("**Samsung drive warnings or errors** [T5, T8]", why[0])
         self.assertIn("None of the 8 normal stops had any.", why[0])
         seen = Counter()
@@ -120,7 +120,7 @@ class TestBrief(Case):
         self.assertTrue(any("16 warnings and errors can't be tied to a drive. The Partition log" in t for t in points(b, "drive")))
 
     def test_its_rows(self):
-        self.assertEqual([r["title"] for r in self.b["rows"]], ["For the claim", "Failures", "Logged before", "The drive", "Log quality"])   # what was found, no to-do list
+        self.assertEqual([r["title"] for r in self.b["rows"]], ["Failures", "Logged before", "The drive", "Log quality"])   # what was found, no to-do list
         self.assertNotIn("check next", " ".join(brief.lines(self.b)).lower())
         self.assertIn("37 records missing from the logs.", points(self.b, "quality"))
         self.assertTrue(any(t.startswith("[T10, T11] can't be judged") for t in points(self.b, "quality")))

@@ -1,5 +1,5 @@
 /* LENS - the AI decision layer in a case.
-   A power cycle's panel: one AI card at the top - what the log points to, what that means for the claim and by which issue, the
+   A power cycle's panel: one AI card at the top - what the log points to, what was logged before it, by the issue's name, the
    AI's summary of this power cycle, "Is this the cause?" for the engineer (who can give the issue the name the team uses, for
    everybody), a question about it, and (folded) how LENS decided.
    The AI panel (the sparkle button): Summary - the whole case, or the power cycles you choose, each with its decision -
@@ -51,14 +51,13 @@ function decRefs(rv) {
   (rv?.reasons || []).forEach((rs) => rs.events.forEach((e) => (refs[e.tag] = { ok: e.ok, line: e.line, idx: e.idx })));
   return refs;
 }
-const decText = (rv) => (rv && decValid(rv) ? (AI.audience === "simple" ? rv.simple || rv.technical : rv.technical || rv.simple)
-  + (rv.for_claim ? `\n\n**For the claim:** ${rv.for_claim}` : "") : "");
+const decText = (rv) => (rv && decValid(rv) ? (AI.audience === "simple" ? rv.simple || rv.technical : rv.technical || rv.simple) : "");
 const decSuggested = (x) => (["agree", "partial"].includes(x.decision.status) ? x.decision.cause : null);
 /* the issues before a power cycle (lens/issues.py): by name, then the warnings and errors LENS has no rule for that tell something */
 const decIssues = (x) => [...(x.issues || []), ...(x.others || []).filter((i) => i.tells)];
 const decIssue = (x, key) => (key ? decIssues(x).find((i) => i.key === key) : null);
 const decTeam = (t) => `${t.name}${t.ticket ? ` (${t.ticket})` : ""}`;
-/* the issue a plain "Yes" confirms: the one the claim goes by, unless it speaks for another cause */
+/* the issue a plain "Yes" confirms: the one LENS's sentence goes by, unless it speaks for another cause */
 function decYes(x, cause) { const i = decIssue(x, x.claim?.issue); return i && ["", "unknown", cause].includes(i.cause) ? i.key : ""; }
 function decChip(d) {
   if (d.status === "review") return "";   // they differ: no tag - the card says who said what
@@ -145,15 +144,13 @@ function aiCycleSec(it) {
   decLoad().then(() => fillCycleSec(it.id))
     .catch((e) => { if (box.isConnected) box.innerHTML = `<div class="aib"><div class="muted small">${esc(e.message)}</div></div>`; });
 }
-/* for the claim against the drive: does it stay in, does the log point elsewhere, or is it open? With the issue it goes by, how
-   that one lines up with the failures, what the team calls it, and what this log cannot show */
-const CLAIM_CLS = { drive: "c-drive", away: "other", open: "nodata" };
-function decClaimHtml(x) {
+/* what was logged before it, in a sentence: the issue it goes by, how that one lines up with the failures, what the team calls it, and
+   what this log cannot show */
+function decLoggedHtml(x) {
   const c = x.claim; if (!c) return "";
   const i = decIssue(x, c.issue);
   const about = i ? [i.counted && `Logged ${i.counted}`, i.seen && `also on ${i.seen.pcs} other PC${i.seen.pcs > 1 ? "s" : ""}`, i.like && `the team calls this kind ${decTeam(i.like)}`].filter(Boolean).join(" · ") : "";
-  return `<div class="clm"><div class="clm-h"><b>For the claim</b><span class="chip ${CLAIM_CLS[c.to]}">${esc(c.lead)}</span></div>
-      <p>${esc(c.text)}</p>
+  return `<div class="clm"><p>${esc(c.text)}</p>
       ${i ? `<p class="muted small">${about ? `${esc(about)} · ` : ""}<button class="lnk" data-name="${esc(i.key)}">${i.team ? "Rename" : "Name this issue"}</button></p>` : ""}
       ${c.open ? `<p class="muted small">${esc(c.open)}</p>` : ""}</div>`;
 }
@@ -181,7 +178,7 @@ function fillCycleSec(id) {
   box.innerHTML = `<div class="aib ${cf ? "done" : ""}">
       <div class="aib-h"><span class="chip ai">${ICON.ai}AI</span>${head}</div>
       ${cf?.note ? `<div class="aib-note">“${esc(cf.note)}”</div>` : ""}
-      ${decClaimHtml(x)}
+      ${decLoggedHtml(x)}
       <div class="aib-s">${sum}</div>
       ${DEC.fix?.id === id ? decFormHtml(x) : cf ? "" : decEngHtml(x)}
       ${DEC.ask === id ? decAskHtml(x) : ""}
