@@ -1,6 +1,6 @@
 """python run_lens.py host - LENS for a team: this PC runs it, the others open https://<this PC>:8765 in Edge or Chrome.
 
-What it needs is in lens_host.json beside run_lens.py, made at the first start and never sent anywhere:
+What it needs is in lens_host.json in LENS-data (lens/data.py), made at the first start and never sent anywhere:
 
   port                 8765
   names                other names or addresses people use to reach this PC, for the certificate and for LENS to answer to
@@ -12,7 +12,7 @@ What it needs is in lens_host.json beside run_lens.py, made at the first start a
                        is); asked at the first start. Stopped by an admin in the app, it stays stopped
   backup_to            another folder (a second disk, a share) for the daily copy; empty: only the one in cases/_backup
 
-Everything people make - cases, answers, the model, the team's list - is in the cases folder. What Windows has to know about LENS
+Everything people make - cases, answers, the model, the team's list - is in LENS-data's cases folder. What Windows has to know about LENS
 (its firewall, the start in the background) is lens/pc.py's.
 """
 from __future__ import annotations
@@ -34,7 +34,7 @@ import zipfile
 from datetime import datetime
 from typing import List, Optional, Tuple
 
-from . import __version__, ai, auth, certs, decision, disk, proxy, seal, store, team, work
+from . import __version__, ai, auth, certs, data, decision, disk, proxy, seal, store, team, work
 
 HERE = work.HERE
 CONFIG = os.path.join(HERE, "lens_host.json")
@@ -150,7 +150,8 @@ def certificate(cfg: dict, renew: bool = False) -> dict:
     the first start and again only before it runs out, when this PC has another name, or when asked (renew): each PC that
     trusted the one before has to trust the new one."""
     if cfg["certificate"]:
-        cert, key = (os.path.abspath(os.path.join(HERE, cfg[k])) for k in ("certificate", "key"))
+        cert, key = (next((p for p in (os.path.abspath(os.path.join(d, cfg[k])) for d in (os.path.dirname(CONFIG), HERE)) if os.path.isfile(p)),
+                          os.path.abspath(os.path.join(os.path.dirname(CONFIG), cfg[k]))) for k in ("certificate", "key"))
         for p in (cert, key):
             if not os.path.isfile(p):
                 raise Problem(f"lens_host.json: there is no file {p}")
@@ -212,6 +213,25 @@ def backup(to: str = "", everything: bool = False, keep: int = 0) -> str:
     return name
 
 
+def daily(to: str = "") -> str:
+    """The copy of today, when there is none yet: in cases/_backup, and in `to`. -> its path, or "" when there was nothing to do."""
+    folder, today = os.path.join(store.ROOT, "_backup"), f"LENS-learned-{datetime.now():%Y%m%d}"
+    if not os.path.isdir(os.path.join(store.ROOT, "_ai")) or any(n.startswith(today) for n in (os.listdir(folder) if os.path.isdir(folder) else [])):
+        return ""
+    made = backup(keep=KEEP_DAYS)
+    return backup(to, keep=KEEP_DAYS) if to else made
+
+
+def daily_for_one() -> None:
+    """The same in LENS for one person, for as long as it runs."""
+    while True:
+        try:
+            daily(config()["backup_to"])
+        except Exception as exc:
+            print(f"  Today's copy of the answers and the model could not be made: {exc}", flush=True)
+        time.sleep(3600)
+
+
 class Keeper:
     """What LENS looks after by itself while it serves: a copy every day, uploads nobody analysed, the CodeMate proxy."""
 
@@ -238,14 +258,9 @@ class Keeper:
 
     def copy(self) -> None:
         """Once a day, and at the first start."""
-        folder = os.path.join(store.ROOT, "_backup")
-        today = f"LENS-learned-{datetime.now():%Y%m%d}"
-        if not os.path.isdir(os.path.join(store.ROOT, "_ai")) or any(n.startswith(today) for n in (os.listdir(folder) if os.path.isdir(folder) else [])):
-            return
-        made = backup(keep=KEEP_DAYS)
-        if self.cfg["backup_to"]:
-            made = backup(self.cfg["backup_to"], keep=KEEP_DAYS)
-        self.app.log(f"daily copy: {made}")
+        made = daily(self.cfg["backup_to"])
+        if made:
+            self.app.log(f"daily copy: {made}")
 
     def sweep(self, older_s: float = 86400) -> None:
         """Logs that were uploaded and never analysed (the page was closed) go after a day."""
@@ -495,7 +510,7 @@ def host(admin: str = "", open_browser: bool = True) -> None:
             print(f"  The folder for the colleagues' PCs could not be written: {exc}")
         if httpd.app.fingerprint:
             print(f"  Its certificate's fingerprint: {httpd.app.fingerprint}")
-        print("  Is something missing? python run_lens.py host --check" + (
+        print(data.lines() + "  Is something missing? python run_lens.py host --check" + (
               "\n  Keep this window open; Ctrl+C stops LENS for everybody." if window else "") + "\n", flush=True)
         httpd.app.log(f"LENS {__version__} serves on port {cfg['port']}: {', '.join(links(cfg))}")
         if open_browser:
@@ -534,6 +549,9 @@ def check(cfg: Optional[dict] = None, jira: bool = True) -> List[Tuple[Optional[
     out.append((v >= (3, 9), "Python", f"{v.major}.{v.minor}.{v.micro}" + ("" if v >= (3, 9) else ": LENS needs 3.9 or later")))
     ok, how = pc.folder()
     out.append((ok, "LENS's folder", how))
+    if not data.same(data.now(), HERE):
+        ok, how = pc.folder(data.now())
+        out.append((ok, "Cases, answers, the model", how))
     h = health(cfg["port"])
     one = _plain_lens(cfg["port"]) if not h["lens"] else False
     out.append((h["lens"], "LENS for the team", f"answers on port {cfg['port']}, version {h['version']}" if h["lens"] else

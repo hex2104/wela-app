@@ -18,7 +18,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import (__version__, ai, ai_tasks, auth, brief, catalog, compare, decision, demo, engine, issues, known, learning, messages, ml, pdf, reference,
+from . import (__version__, ai, ai_tasks, auth, brief, catalog, compare, data, decision, demo, engine, issues, known, learning, messages, ml, pdf, reference,
                report, seal, store)
 from .work import Cancelled, Job, run_analysis
 
@@ -331,7 +331,7 @@ class Handler(BaseHTTPRequestHandler):
                                    "jira": auth.host()})
             if parts[1:2] == ["ai"]:
                 if parts[2:] == []:
-                    return self._json({**ai.status(), "model": decision.model_card()})
+                    return self._json({**ai.status(), "model": decision.model_card(), "kept": self._kept()})
                 if len(parts) == 4 and parts[2] == "progress":   # the connection test's checklist, or a batch, so far
                     return self._json({"steps": _ai_steps.get(parts[3], []), "batch": _batches.get(parts[3]),
                                        "place": ai.line.place(parts[3])})      # and how many questions go before it
@@ -886,6 +886,10 @@ class Handler(BaseHTTPRequestHandler):
         known = reference.uses(cfg)
         self._json([{**s, "u": reference.use_of(s["p"], s["e"], cfg, known)} for s in store.event_ids(cid)])
 
+    def _kept(self) -> str:
+        """The folder the answers and the model are in, for whoever looks after them; "" when it is the program's own."""
+        return "" if data.same(data.now(), data.HERE) else data.now()
+
     @staticmethod
     def _ai_for_report(cid, r) -> dict:
         """The decision layer as a report shows it (report.py): each shutdown's voices, decision and engineer's answer."""
@@ -969,7 +973,11 @@ def serve(port: int = 8765, open_browser: bool = True):
     if host.running():
         raise SystemExit(f"\n  LENS serves the team from this folder: open {host.links(host.config())[0]}\n")
     alone = host.lock("one")
-    alone.take()
+    if not alone.take():                     # two would write to the same cases, answers and model
+        there = next((f"http://127.0.0.1:{p}/" for p in range(port, port + 20) if host._plain_lens(p)), "")
+        if there and open_browser:
+            webbrowser.open(there)
+        raise SystemExit(f"\n  LENS runs already{': ' + there if there else ', in another window'}. Close that one first to start it anew (Ctrl+C in its window)\n")
     httpd = None
     for p in range(port, port + 20):
         try:
@@ -982,7 +990,8 @@ def serve(port: int = 8765, open_browser: bool = True):
         raise SystemExit("No free port found")
     url = f"http://127.0.0.1:{port}/"
     seal.warm()   # the sign-in page's key, made now so the first sign-in does not wait
-    print(f"\n  LENS {__version__} running at {url}\n  (local only - press Ctrl+C to stop)\n")
+    print(f"\n  LENS {__version__} running at {url}\n  (local only - press Ctrl+C to stop)\n{data.lines()}")
+    threading.Thread(target=host.daily_for_one, daemon=True, name="lens-daily").start()
     if open_browser:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
     try:

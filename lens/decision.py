@@ -406,7 +406,7 @@ def prepare(reason: str = "") -> dict:
     model = ml.train(examples(silver, gold))
     check, promote = None, True
     if cur:
-        fresh = [e for e in gold if _ts(e.get("when")) > _ts(cur_entry.get("time"))]
+        fresh = [e for e in gold if _ts(e.get("came") or e.get("when")) > _ts(cur_entry.get("time"))]
         older = [e for e in gold if e not in fresh]
         sure = _uncontested([x for x in silver if x["sure"] >= SURE], gold)
         new_a, old_a = _agree(model, sure), _agree(cur, sure)
@@ -526,7 +526,7 @@ def pending() -> int:
 def _since_training() -> List[float]:
     vs = ml.versions(models_dir())["versions"]
     since = _ts(vs[-1]["time"]) if vs else 0.0
-    return [t for t in (_ts(e.get("when")) for e in library()) if t > since]
+    return [t for t in (_ts(e.get("came") or e.get("when")) for e in library()) if t > since]      # came: taken over from an older LENS (lens/data.py)
 
 
 def waits() -> float:

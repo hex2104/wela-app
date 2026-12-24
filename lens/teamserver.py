@@ -325,6 +325,9 @@ class TeamHandler(server.Handler):
             raise auth.Refused(f"Your password is right, but {person['user']} is not on this LENS's team list. Ask {who} to add you.")
         team.came_in(person)
 
+    def _kept(self) -> str:
+        return super()._kept() if (self._person() or {}).get("admin") else ""
+
     # ------------------------------------------------------------ routes
     ADMIN = (["ai", "settings"], ["ai", "test"], ["ai", "learning"], ["ai", "model", "train"], ["ai", "model", "use"],
              ["ai", "proxy", "start"], ["ai", "proxy", "stop"])

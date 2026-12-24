@@ -20,7 +20,7 @@ import time
 from typing import List, Optional, Tuple
 from xml.sax.saxutils import escape
 
-from . import host, team, work
+from . import data, host, team, work
 
 HERE = work.HERE
 NAME = "LENS-team"                    # the rule's and the task's
@@ -125,13 +125,19 @@ def user() -> str:
     return f"{name}|{name}"
 
 
+def _data(always: bool = False) -> List[str]:
+    """Which data LENS works with, for a LENS started from here: where it is not this Windows user's usual place (always: said in any
+    case, to a process that can be another user's)."""
+    return ["--data", data.now()] if always or not data.same(data.now(), data.usual()) else []
+
+
 def task_xml(who: str, now: Optional[float] = None) -> str:
     """The task: at this user's log on, and every minute if LENS does not run (while it does, Windows leaves it alone). No time
     limit (PT0S), on battery too, and at the priority of a program somebody uses (5; a task's own is lower)."""
     exe = re.sub(r"(?i)python(\.exe)$", r"pythonw\1", sys.executable)
     if not os.path.isfile(exe):
         exe = sys.executable
-    args = subprocess.list2cmdline([os.path.join(HERE, "run_lens.py"), "host", "--no-browser"])
+    args = subprocess.list2cmdline([os.path.join(HERE, "run_lens.py"), *_data(), "host", "--no-browser"])
     at = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(now))
     who = escape(who.split("|")[0])
     return f"""<?xml version="1.0" encoding="UTF-16"?>
@@ -213,18 +219,19 @@ def no_background() -> None:
 
 
 # ------------------------------------------------------------------ the folder LENS is in
-def folder() -> Tuple[Optional[bool], str]:
-    """Is it a good place? (as host.check tells things)"""
-    inside = lambda root: root and os.path.normcase(HERE + os.sep).startswith(os.path.normcase(root).rstrip("\\/") + os.sep)      # noqa: E731
+def folder(place: str = "") -> Tuple[Optional[bool], str]:
+    """Is it a good place for LENS, or for its data (place)? (as host.check tells things)"""
+    here, move = place or HERE, "Another place: python run_lens.py --data <folder>" if place else "Move LENS out of it"
+    inside = lambda root: root and os.path.normcase(here + os.sep).startswith(os.path.normcase(root).rstrip("\\/") + os.sep)      # noqa: E731
     if any(inside(os.environ.get(k)) for k in ("OneDrive", "OneDriveCommercial", "OneDriveConsumer")):
-        return False, f"{HERE} is in OneDrive: the cases would go to the cloud, and files are held open while they do. Move LENS out of it"
+        return False, f"{here} is in OneDrive: it would go to the cloud, and files are held open while they do. {move}"
     if WINDOWS:
         import ctypes
-        if HERE.startswith("\\\\") or ctypes.windll.kernel32.GetDriveTypeW(os.path.splitdrive(HERE)[0] + "\\") == 4:
-            return False, f"{HERE} is on a network drive: LENS needs this PC's own disk"
-        if len(HERE) > 100:
-            return None, f"{HERE} is a long path, and Windows has a limit of 260 characters: a short one is safer"
-    return True, HERE
+        if here.startswith("\\\\") or ctypes.windll.kernel32.GetDriveTypeW(os.path.splitdrive(here)[0] + "\\") == 4:
+            return False, f"{here} is on a network drive: LENS needs this PC's own disk"
+        if len(here) > 100:
+            return None, f"{here} is a long path, and Windows has a limit of 260 characters: a short one is safer"
+    return True, here
 
 
 # ------------------------------------------------------------------ the menu
@@ -240,7 +247,7 @@ def _as_admin(*args: str) -> bool:
     """This program once more, in a window with an administrator's rights: Windows asks the person. False: No."""
     import ctypes
     return ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, subprocess.list2cmdline(
-        [os.path.join(HERE, "run_lens.py"), "setup", *[a for a in args if a]]), HERE, 1) > 32
+        [os.path.join(HERE, "run_lens.py"), *_data(True), "setup", *[a for a in args if a]]), HERE, 1) > 32
 
 
 def for_it(port: int, who: str) -> str:

@@ -2,7 +2,7 @@
 
 Everything the engine "knows" about Windows events lives here, so rules can be
 reviewed and tuned by the team without touching the engine logic. Any key can
-be overridden by a `lens_config.json` file next to run_lens.py (same shape; a `wela_config.json` from before
+be overridden by a `lens_config.json` file in LENS-data (same shape; a `wela_config.json` from before
 the rename to LENS is still read).
 """
 from __future__ import annotations
@@ -365,13 +365,15 @@ DEFAULTS = {
 }
 
 
+FOLDER = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))      # where lens_config.json is looked for (lens/data.py)
+
+
 def load_config(path: str | None = None, learned: bool = True) -> dict:
     """The catalogue, with lens_config.json's changes and - unless learned=False - the event types the AI learned."""
     cfg = copy.deepcopy(DEFAULTS)
     if path is None:
-        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         names = ("lens_config.json", "wela_config.json")   # the second: its name before the rename to LENS
-        path = next((os.path.join(here, n) for n in names if os.path.isfile(os.path.join(here, n))), None)
+        path = next((os.path.join(FOLDER, n) for n in names if os.path.isfile(os.path.join(FOLDER, n))), None)
     if path and os.path.isfile(path):
         with open(path, "r", encoding="utf-8") as fh:
             user = json.load(fh)

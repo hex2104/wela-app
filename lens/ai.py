@@ -24,7 +24,7 @@ Through the CLI, every run is locked down:
 The connection test (check) proves the lock: it asks the model to open a file holding a random code, and passes only if
 the code does not come back.
 
-Settings: lens_ai.json next to run_lens.py (the AI panel's Settings write it; it never holds a key or a password).
+Settings: lens_ai.json in LENS-data, lens/data.py (the AI panel's Settings write it; it never holds a key or a password).
 Log: cases/_ai/log.jsonl - every question sent and every answer received, to review what left the PC.
 """
 from __future__ import annotations

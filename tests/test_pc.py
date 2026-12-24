@@ -319,7 +319,7 @@ class TestTheBackground(OnWindows):
 
 
 class TestTheFiles(OnWindows):
-    FILES = ("host/start-lens.cmd", "host/setup.cmd", "host/for-the-team/trust-certificate.cmd")
+    FILES = ("host/start-lens.cmd", "host/setup.cmd", "host/for-the-team/trust-certificate.cmd", "update-lens.cmd")
 
     def text(self, name):
         with open(os.path.join(ROOT, name), "rb") as fh:
@@ -333,7 +333,8 @@ class TestTheFiles(OnWindows):
             self.assertTrue(raw.startswith(b"@echo off\r\n"), n)
 
     def test_they_name_what_there_is(self):
-        start, setup, trust = (self.text(n).decode() for n in self.FILES)
+        start, setup, trust, update = (self.text(n).decode() for n in self.FILES)
+        self.assertIn("(\r\n  %PY% run_lens.py update %*\r\n", update)
         self.assertTrue('set "DO=host"' in start and "run_lens.py %DO%" in start and 'start-lens.cmd" setup %*' in setup)
         self.assertIn("LENS-certificate.cer", trust)
         self.assertIn("'CN=LENS on *'", trust)

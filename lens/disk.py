@@ -41,7 +41,7 @@ def read_json(path: str, default=None, sure: bool = False):
         break
     if sure:
         raise ValueError(f"{os.path.basename(path)} cannot be read ({why}). Nothing was changed; a copy of every day is in the "
-                         "cases folder, under _backup")
+                         "cases folder of LENS-data, under _backup")
     return default
 
 

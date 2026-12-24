@@ -32,7 +32,7 @@ from .disk import read_json, replace as _replace, write_json
 from .engine import _fields, channel_kind
 from .models import Event, no_gc, parse_time
 
-ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "cases")
+ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "cases")      # a LENS that starts: LENS-data (lens/data.py)
 BLOCK = 256        # events per compressed block
 KEEP = 24          # decoded blocks kept per open case (6,144 events)
 OPEN = 8           # cases kept open

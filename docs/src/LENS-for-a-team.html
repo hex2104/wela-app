@@ -60,7 +60,7 @@ figure { margin: 0 0 4mm; break-inside: avoid; } figure img { width: 100%; displ
   <div class="note"><h3>If you only want to try it today</h3><p>Do steps 1 to 3 on page 3. LENS then runs on your PC while its window is open, and a colleague can open it from theirs.</p></div>
   <div class="note warn"><h3>Two things to know first</h3>
     <ul><li><b>The Windows scripts have not run on a Windows PC yet.</b> LENS was built and tested on a Mac. What was tested, and what was not, is on page 11.</li>
-    <li><b>Everybody on the team list sees every case,</b> the ones you have today included. To begin empty, move the <code>cases</code> folder away first.</li></ul></div>
+    <li><b>Everybody on the team list sees every case,</b> the ones you have today included. To begin empty, move <code>LENS-data</code> out of your user folder first.</li></ul></div>
   <p class="small">24 December 2026 · LENS 0.1.0 · names, addresses and claim numbers in this guide are examples</p>
 </section>
 
@@ -86,7 +86,7 @@ figure { margin: 0 0 4mm; break-inside: avoid; } figure img { width: 100%; displ
   </figure>
   <div class="two">
     <div><h3>What LENS talks to</h3><ul><li><b>Samsung Jira</b>, to check a password. LENS never stores it.</li><li><b>CodeMate</b>, through your proxy. The proxy is used as it is: nothing in it and none of its settings was changed.</li><li>Nothing else.</li></ul></div>
-    <div><h3>What is kept, and where</h3><ul><li>Cases, answers, the model and the team list: in the folder <code>cases</code> beside LENS.</li><li>A copy of the answers, the model and the list every day, the last 14 of them.</li><li>Who did what and when: <code>cases\_log\lens.log</code>. Never a password.</li><li>What was asked of the AI, by whom, and its answer: <code>cases\_ai\log.jsonl</code>.</li></ul></div>
+    <div><h3>What is kept, and where</h3><ul><li>Cases, answers, the model and the team list: in <code>LENS-data</code>, in the user folder.</li><li>A copy of the answers, the model and the list every day, the last 14 of them.</li><li>Who did what and when: <code>cases\_log\lens.log</code>. Never a password.</li><li>What was asked of the AI, by whom, and its answer: <code>cases\_ai\log.jsonl</code>.</li></ul></div>
   </div>
   <div class="note"><h3>Why not Flask</h3>
     <p>Flask is a way to write a web application's routes. It has no answer to the hard part here: sessions checked with Jira, a fair line, analyses that cannot disturb each other, one model trained in the background. All of that would still be to write. Its own server is not for production, so it would also need Waitress, which does no HTTPS, and so a third program in front. LENS needs Python and nothing else.</p>
@@ -158,7 +158,7 @@ Let the other PCs in? Windows asks for your permission (its firewall, TCP port 8
   <h3>The move</h3>
   <ol class="steps">
     <li><p>On your PC: <code>host\setup.cmd</code>, number 3. LENS stops.</p></li>
-    <li><p>Copy the whole LENS folder to the test PC, with <code>cases</code>, <code>lens_ai.json</code> and <code>lens_host.json</code>. Again to its own disk, with a short path.</p></li>
+    <li><p>Copy the LENS folder to the test PC, to its own disk, with a short path. Copy <code>LENS-data</code> from your user folder into the user folder there.</p></li>
     <li><p>On the test PC, logged on as the user LENS shall run under: <code>host\setup.cmd</code>, number 1 (let the others in), then number 2 (run in the background).</p></li>
     <li><p>In the same menu, number 5, until no line says <code>[no]</code>.</p></li>
     <li><p>Hand out <code>host\for-the-team</code> again. The new PC has a new address, and LENS made a new certificate for it.</p></li>
@@ -255,7 +255,7 @@ Let the other PCs in? Windows asks for your permission (its firewall, TCP port 8
   <div class="two">
     <div><h3><code>host\setup.cmd</code>, the menu</h3>
       <table><tr><td class="k" style="width:7mm">1</td><td>Let the other PCs in (Windows' firewall)</td></tr><tr><td class="k">2</td><td>Run LENS in the background</td></tr><tr><td class="k">3</td><td>Stop LENS</td></tr><tr><td class="k">4</td><td>Take back 1 and 2</td></tr><tr><td class="k">5</td><td>Check everything</td></tr></table></div>
-    <div><h3>An update of LENS</h3><ol><li>Menu 3: stop.</li><li>Replace the program's files. <b>Leave</b> <code>cases</code>, <code>lens_ai.json</code> and <code>lens_host.json</code> as they are.</li><li>Menu 2: start.</li></ol></div>
+    <div><h3>An update of LENS</h3><ol><li>Menu 3: stop.</li><li>Got LENS with Git? Double-click <code>update-lens.cmd</code>. From a ZIP? Put the new program in the old one's place, under the same name. The cases and the model are not in it: <code>C:\Users\&lt;you&gt;\LENS-data</code>.</li><li>Menu 2: start.</li></ol></div>
   </div>
   <h3>Commands, in the LENS folder</h3>
   <p class="small">Windows does not know <code>python</code>? Then <code>host\start-lens.cmd</code> in place of <code>python run_lens.py</code>: it finds Python by itself.</p>
@@ -293,10 +293,10 @@ Let the other PCs in? Windows asks for your permission (its firewall, TCP port 8
     <tr><td class="k">LENS is gone after a restart, a sign-out or a night</td><td>Log on again as the user it runs under. Next time lock the PC. On a laptop leave the lid open and the power in.</td></tr>
     <tr><td class="k">&ldquo;Port 8765 cannot be opened&rdquo;</td><td>Another program has it, or the LENS for one person still runs: close that, or give LENS another <code>port</code>.</td></tr>
     <tr><td class="k">The AI says &ldquo;Not connected&rdquo;</td><td>An admin: AI panel &rarr; Connection &rarr; Start, then Test connection. CodeMate has to be signed in for the Windows user that runs LENS. All verdicts work without it.</td></tr>
-    <tr><td class="k">LENS does not start in the background</td><td>Its last words are in <code>cases\_log\background.log</code>. Or stop it (menu 3) and start <code>host\start-lens.cmd</code> to see them in a window.</td></tr>
+    <tr><td class="k">LENS does not start in the background</td><td>Its last words are in <code>LENS-data\cases\_log\background.log</code>. Or stop it (menu 3) and start <code>host\start-lens.cmd</code> to see them in a window.</td></tr>
     <tr><td class="k">An old case does not name its issues</td><td>It was analysed before this version. Open it and press <b>Analyse it again</b>. If its logs were on another PC, analyse them as a new case.</td></tr>
   </table>
-  <div class="note"><h3>What to send when you need help</h3><p>What number 5 of the menu says, and the last lines of <code>cases\_log\lens.log</code>. Lines with an exclamation mark are errors. The log has names and addresses, but no password and no log contents.</p></div>
+  <div class="note"><h3>What to send when you need help</h3><p>What number 5 of the menu says, and the last lines of <code>LENS-data\cases\_log\lens.log</code>. Lines with an exclamation mark are errors. The log has names and addresses, but no password and no log contents.</p></div>
 </section>
 
 <section>

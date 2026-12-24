@@ -137,7 +137,7 @@ def child() -> int:
         job = json.loads(sys.stdin.buffer.read().decode("utf-8"))
         if os.name != "nt":
             os.nice(5)               # the pages come first (on Windows: the way it is started)
-        store.ROOT = job["root"]
+        store.ROOT, catalog.FOLDER = job["root"], job.get("folder") or catalog.FOLDER
         if job["do"] == "train":
             made = decision.prepare(job["reason"])
             say(step="done", model=made["model"].to_json(), **{k: made[k] for k in ("meta", "promote", "at", "against")})
@@ -177,7 +177,7 @@ def _start(job: dict) -> subprocess.Popen:
                 p.said = (p.said + line)[-4000:]
     threading.Thread(target=errors, daemon=True).start()
     try:
-        p.stdin.write(json.dumps({**job, "root": store.ROOT}, ensure_ascii=False).encode("utf-8"))
+        p.stdin.write(json.dumps({**job, "root": store.ROOT, "folder": catalog.FOLDER}, ensure_ascii=False).encode("utf-8"))
         p.stdin.close()
     except OSError:                  # it ended at once: its output says why
         pass

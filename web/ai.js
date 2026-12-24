@@ -346,7 +346,7 @@ function aiLearnHtml() {
   const m = AI.st?.model, lib = AI.lib, lrn = AI.learned;
   return `${typeof decTypesSecHtml === "function" ? decTypesSecHtml() : ""}
     <div class="sec"><h4>The model</h4>${aiModelHtml(m)}
-      <div class="muted small" style="margin-top:8px">A new version is used only if it gets no fewer of the engineers' answers right than the one before.</div></div>
+      <div class="muted small" style="margin-top:8px">A new version is used only if it gets no fewer of the engineers' answers right than the one before.${AI.st?.kept ? `<br>The model, the answers and the cases are in <span class="mono">${esc(AI.st.kept)}</span>. Updating LENS does not touch them.` : ""}</div></div>
     ${AI.named?.length ? `<div class="sec"><h4>Issues the team named · ${AI.named.length}</h4>
       <div class="scrl lib">${AI.named.map((e) => `<div class="lib-r"><span class="lib-t"><b>${esc(e.name)}</b>${e.ticket ? ` <span class="mono">${esc(e.ticket)}</span>` : ""}
         <div class="muted small">${esc([e.issue, e.seen && `before failures of ${e.seen.pcs} PC${e.seen.pcs > 1 ? "s" : ""}`, `${e.by || "an engineer"}, ${aiWhen(e.when)}`].filter(Boolean).join(" · "))}</div></span>${e.cause ? aiCauseChip(e.cause) : ""}<button class="lnk" data-unname="${esc(e.key)}">Remove</button></div>`).join("")}</div></div>` : ""}
@@ -481,13 +481,13 @@ async function aiSave() {
   const f = AI.form, msg = $("#aiSetMsg");
   try {
     AI.st = { ...(await api("/api/ai/settings", { method: "POST", body: JSON.stringify({ backend: f.backend, proxy_folder: (f.proxy_folder || "").trim(),
-      proxy_port: +f.proxy_port || 0, program: (f.program || "").trim(), model: f.model || "", timeout_s: +f.timeout_s, mask: !!f.mask }) })), model: AI.st?.model };
+      proxy_port: +f.proxy_port || 0, program: (f.program || "").trim(), model: f.model || "", timeout_s: +f.timeout_s, mask: !!f.mask }) })), model: AI.st?.model, kept: AI.st?.kept };
     AI.form = null; aiDot(); drawAI(); toast("AI settings saved");
   } catch (e) { msg.textContent = e.message; msg.style.color = "var(--bad)"; }
 }
 async function aiProxy(what) {
   AI.starting = what; drawAI();
-  try { const r = await api(`/api/ai/proxy/${what}`, { method: "POST", body: "{}" }); AI.st = { ...r.status, model: AI.st?.model }; toast(r.message || (what === "start" ? "Proxy started" : "Proxy stopped")); }
+  try { const r = await api(`/api/ai/proxy/${what}`, { method: "POST", body: "{}" }); AI.st = { ...r.status, model: AI.st?.model, kept: AI.st?.kept }; toast(r.message || (what === "start" ? "Proxy started" : "Proxy stopped")); }
   catch (e) { toast(e.message); await aiStatus(); }
   finally { AI.starting = false; }
   aiDot(); if (aiOpen()) drawAI();

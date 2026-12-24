@@ -1,5 +1,6 @@
 """Command line:
     python -m lens                      start the UI (default)
+    python -m lens --data FOLDER ...    with its cases, answers, model and settings in this folder, not in LENS-data (lens/data.py)
     python -m lens serve [--port 8765] [--no-browser]
     python -m lens host                 LENS for a team: the others open https://<this PC>:8765 (lens/host.py)
         --admin NAME                    the first admin's SECDS username; --check: is everything there that the team needs?
@@ -7,6 +8,8 @@
     python -m lens setup                on the Windows PC that hosts LENS: let the other PCs in, run LENS in the background,
                                         stop it, take both back (lens/pc.py; host/setup.cmd)
     python -m lens team [list|add|remove] [NAME] [--admin]     who may sign in to a team's LENS
+    python -m lens update [back] [--only]                       the newest version from GitHub by Git, or the one before; then LENS
+                                        starts (--only: it does not) (lens/update.py; update-lens.cmd)
     python -m lens backup [folder] [--all]                      copy the answers, the model and the team's list (--all: the cases too)
     python -m lens analyze <path> [<path> ...] [--out report.pdf|.html|.xlsx|.csv|.json] [--tz 330] [--names]
     python -m lens demo [folder]        write demo logs
@@ -21,9 +24,10 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 
-from . import catalog, demo, engine, parser, pdf, report
+from . import catalog, data, demo, engine, parser, pdf, report
 from .confidence import percent
 
 
@@ -32,6 +36,7 @@ def main(argv=None):
         from .work import child
         sys.exit(child())
     ap = argparse.ArgumentParser(prog="lens", description="LENS - Log Event Navigation System")
+    ap.add_argument("--data", metavar="FOLDER", help="where the cases, the answers, the model and the settings are (usual: LENS-data in your user folder)")
     sub = ap.add_subparsers(dest="cmd")
     s = sub.add_parser("serve", help="start the local UI")
     s.add_argument("--port", type=int, default=8765)
@@ -48,6 +53,9 @@ def main(argv=None):
     t.add_argument("action", nargs="?", default="list", choices=("list", "add", "remove"))
     t.add_argument("name", nargs="?", default="", help="a SECDS username")
     t.add_argument("--admin", action="store_true", help="an admin: keeps the list, the AI connection and the model")
+    n = sub.add_parser("update", help="get the newest version from GitHub, by Git, and start it")
+    n.add_argument("back", nargs="?", default="", choices=("", "back"), help="go to the version before instead")
+    n.add_argument("--only", action="store_true", help="do not start LENS afterwards")
     b = sub.add_parser("backup", help="copy what cannot be made again to a zip")
     b.add_argument("folder", nargs="?", default="")
     b.add_argument("--all", action="store_true", help="the cases and their logs too")
@@ -69,12 +77,23 @@ def main(argv=None):
     x.add_argument("--folder", help="the proxy's folder, with shim.mjs in it (kept for next time)")
     sub.add_parser("auth-check", help="check a SECDS sign-in against Samsung Jira, as the sign-in page does")
     args = ap.parse_args(argv)
+    if args.data:
+        os.environ[data.OWN] = args.data
+    if args.cmd != "demo":
+        try:
+            for said in data.use():
+                print(f"\n  {said}")
+        except data.Problem as exc:
+            sys.exit(f"\n  {exc}\n")
 
     if args.cmd in (None, "serve"):
         from .server import serve
         return serve(getattr(args, "port", 8765), not getattr(args, "no_browser", False))
     if args.cmd in ("host", "setup", "team", "backup"):
         return _host(args)
+    if args.cmd == "update":
+        from . import update
+        sys.exit(update.run(bool(args.back), args.only))
     if args.cmd == "ai-check":
         return _ai_check(args)
     if args.cmd == "proxy":
@@ -130,13 +149,13 @@ def main(argv=None):
         out = r if args.names else report.redact(r)
         if fmt == "pdf":   # printed by Edge or Chrome, headless
             try:
-                data = pdf.html_to_pdf(report.to_html(out, args.tz))
+                made = pdf.html_to_pdf(report.to_html(out, args.tz))
             except pdf.Unavailable as exc:
                 sys.exit(f"  {exc} Write --out report.html and print it to PDF from a browser.")
         else:
-            data = fn(out, args.tz) if fn else report.to_json(out)
+            made = fn(out, args.tz) if fn else report.to_json(out)
         with open(args.out, "wb") as fh:
-            fh.write(data)
+            fh.write(made)
         print(f"\n  report written to {args.out}")
 
 

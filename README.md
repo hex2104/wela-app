@@ -43,6 +43,38 @@ There is one setting: how long before each power-off and after each start LENS l
 
 In **VS Code**: open this folder, then press **F5** and pick **LENS: start UI**. The Run menu also has a CLI launch and a test launch.
 
+### A new version, with nothing lost
+
+**With Git, by a double-click.** Get LENS once with Git (no account, no login: the repository is public):
+
+```bat
+git clone -b ai-integration https://github.com/hex2104/wela-app.git "%USERPROFILE%\LENS"
+```
+
+From then on a double-click on **`update-lens.cmd`** in that folder gets the newest version, says what is new, and starts LENS. It first makes
+a copy of the answers and the model, does not run while LENS is open, leaves a program file that somebody changed by hand alone and says
+so, and takes a version that does not start on this PC back by itself. `update-lens.cmd back` goes to the version before, and stays there
+until there is a newer one. LENS itself never looks for a new version and never contacts GitHub: only this script does, when you start it.
+
+**Without Git,** by the ZIP. What people make and what LENS learned is not in the program's folder. It is in **`LENS-data` in your user folder**
+(`C:\Users\<you>\LENS-data`): the cases and their logs, the engineers' answers, every version of the model, the team's names for
+issues, the team's list, and the settings. LENS says where when it starts, and in AI panel → Learning. So:
+
+1. Close LENS.
+2. Delete the old program folder, and unpack the new one. (Does the CodeMate proxy sit inside the old folder? Keep that. LENS says so
+   when it starts.)
+3. Start it.
+
+**Once, from a version that has a folder `cases` beside `run_lens.py`:** the data is still in there. Copy that folder, and
+`lens_ai.json`, `lens_host.json` and `lens_config.json` if they are there, into the new program folder before you delete the old one.
+At its start LENS puts them into `LENS-data` and says so. Was the new version started before that? Copy them all the same: LENS adds
+what `LENS-data` does not have, and replaces nothing.
+
+- **Every day** LENS copies the answers, the model and the names into a zip in `LENS-data\cases\_backup`; 14 are kept. To go back to one,
+  close LENS and unpack it into `LENS-data\cases`.
+- **Another place:** `python run_lens.py --data D:\LENS-data`, every time, or once and for all the environment variable `LENS_DATA`.
+- One LENS at a time works with it: a second start opens the one that runs.
+
 ### Command line
 
 ```bash
@@ -122,7 +154,7 @@ There is one model, on the PC that runs LENS. Nobody has a copy of their own, an
 
 ### Settings: `lens_host.json`
 
-Made at the first start; LENS reads it when it starts.
+In [`LENS-data`](#a-new-version-with-nothing-lost), made at the first start; LENS reads it when it starts.
 
 | Setting | At first | |
 |---|---|---|
@@ -137,9 +169,10 @@ Made at the first start; LENS reads it when it starts.
 
 - **Daily copy:** the answers, the model and the list go into a zip in `cases/_backup` every day; 14 are kept. The cases and their logs are
   not in it: `python run_lens.py backup --all`.
-- **An update:** `host\setup.cmd`, number 3 (stop); replace the program's files, but not `cases`, `lens_ai.json` and `lens_host.json`;
-  start again.
-- **Another PC,** such as a test PC: stop LENS, copy the whole folder with `cases` to it, and start `host\start-lens.cmd` there. LENS makes a
+- **An update:** `host\setup.cmd`, number 3 (stop); `update-lens.cmd`, or the new program in the old one's place, under the same name;
+  number 2 (start). The cases, the answers and the model are [not in it](#a-new-version-with-nothing-lost).
+- **Another PC,** such as a test PC: stop LENS, copy the program to it and `LENS-data` into the user folder there, and start
+  `host\start-lens.cmd`. LENS makes a
   certificate for the new PC, so hand out `host\for-the-team` again. On the old PC: `host\setup.cmd`, number 4.
 
 ### Why not Flask
@@ -499,7 +532,7 @@ the last normal one before it; both can be changed. A sleep that never woke is s
 ## Settings
 
 On the page: the drive window only. The rest is in `lens/catalog.py`, with a comment on each; override any of it with a
-`lens_config.json` next to `run_lens.py`:
+`lens_config.json` in [`LENS-data`](#a-new-version-with-nothing-lost):
 
 ```json
 { "settings": { "drive_window_s": 120, "software_window_s": 1800, "compare_window_s": 600 }, "confidence": { "no_6006": 5 } }
@@ -597,6 +630,9 @@ Windows):
 
   Three of the twelve wrong ones were scored 80% or more, all with 2 events in 5 missing. The table shows that the rules follow the
   documented behaviour, and leave open what a damaged log can't show. It does not prove 100% on real logs: see below.
+- A new version in the old one's place (`tests/test_data.py`): the program deleted, unpacked and started again, with the same cases, answers and
+  model; a full disk, a copy that is not whole, a list that cannot be read, a LENS that still runs, and data in both places. The same by Git (`tests/test_update.py`), with a version that does not start, a file changed
+  by hand and the way back. On a Mac, not on Windows.
 - Six event 41s from real PCs, posted publicly by their owners (`REAL_41` in `tests/test_accuracy.py`): the event only, not
   their whole logs.
 - Microsoft's own examples of event 153's and 51's raw bytes, and each crash code's documented parameters.
@@ -639,6 +675,8 @@ lens/
   codes.py             crash codes, their parameters and disk events' raw bytes, as Microsoft documents them
   confidence.py        why each score is what it is: the reasons, in words
   issues.py            what went wrong, by name; how it lines up with the failures; what was logged, in a sentence
+  update.py            update-lens.cmd: the newest version by Git, or the one before
+  data.py              where the cases, the answers, the model and the settings are: LENS-data, outside the program
   patterns.py          any event that goes with the failures, whatever its level: what LENS has no rule for
   known.py             what the team knows of an issue: its name, its ticket, whose problem, on how many PCs
   brief.py             the case in bullets (Overview, reports), counted from the analysis, without an AI
@@ -659,7 +697,7 @@ lens/
   work.py              an analysis from start to end; for a team, each in a process of its own, and the one trainer
   certs.py             ... the certificate LENS makes for itself
   pc.py                ... what LENS may change on the Windows PC that runs it (setup.cmd), and takes back
-  store.py, disk.py    cases saved under ./cases: events in compressed blocks + index, read a block at a time; whole files or none
+  store.py, disk.py    cases saved in LENS-data: events in compressed blocks + index, read a block at a time; whole files or none
   demo.py              synthetic demo logs with expected verdicts
 web/                   UI (vanilla HTML/CSS/JS, works offline): app.js, compare.js, ai.js, decisions.js, team.js, auth.js
 tests/                 unittest suite: rules (test_engine, test_accuracy, test_codes), scores (test_confidence), verdicts against the
