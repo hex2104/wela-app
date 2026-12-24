@@ -96,19 +96,22 @@ def forget(key: str, *, user: str = "", seen: str = None) -> bool:
 
 # ------------------------------------------------------------------ the other PCs
 def elsewhere(cid: str, computer: str = "") -> Dict[str, dict]:
-    """{issue: {"pcs": how many other PCs had it before a hard shutdown, "cases": the newest of them}}. A PC counts once however many
-    cases it has, and only where the issue comes more with its hard shutdowns than with its normal stops. The demo is no PC."""
+    """{issue: {"pcs": how many other PCs had it before a hard shutdown, "cases": the newest of them}}, and "goes" where one of them has
+    enough failures to show that this event, which LENS has no rule for, goes with them (lens/patterns.py). A PC counts once however
+    many cases it has, and only where the issue comes more with its hard shutdowns than with its normal stops. The demo is no PC."""
     me = (computer or "").strip().lower()
-    pcs, cases = defaultdict(set), defaultdict(list)
+    pcs, cases, sure = defaultdict(set), defaultdict(list), set()
     for line, tally in store.tallies():
         pc = (line.get("computer") or "").strip().lower() or line["id"]
         if line.get("demo") or line["id"] == cid or pc == me:
             continue
-        for key, _, _, _, tells in tally:
+        for key, _, _, _, tells, *goes in tally:
+            if any(goes):
+                sure.add(key)
             if tells and pc not in pcs[key]:
                 pcs[key].add(pc)
                 cases[key].append({"id": line["id"], "name": line["name"]})
-    return {k: {"pcs": len(v), "cases": cases[k][:CASES]} for k, v in pcs.items()}
+    return {k: {"pcs": len(v), "cases": cases[k][:CASES], **({"goes": True} if k in sure else {})} for k, v in pcs.items()}
 
 
 # ------------------------------------------------------------------ a case with what the team knows
@@ -132,14 +135,33 @@ def put(result: dict, cid: str = "", pcs: bool = True) -> dict:
 
     for x in result["issues"]:
         tell(x)
+    def sure(x: dict) -> bool:
+        """Too few failures here to say that this event goes with them, but another PC has enough."""
+        return x["tells"] and bool((far.get(x["key"]) or {}).get("goes")) and (x.get("ok") or (0, 0))[1] >= issues.ENOUGH
+
+    rows = {x["key"]: x for x in result["issues"]}
     for it in result.get("items") or []:
-        xs, rest = it.get("issues") or [], it.get("others") or []
-        if not xs and not rest:
+        xs, rest, more = it.get("issues") or [], it.get("others") or [], it.pop("more", None) or []
+        if not xs and not rest and not more:
             continue
-        xs = [tell(x) for x in xs + [x for x in rest if x["key"] in named]]
+        had = {x["key"] for x in xs}
+        found = [x for x in rest + more if x["key"] in named or sure(x)]
+        for x in found:
+            if x["key"] not in named:
+                x.update(pattern=True, elsewhere=True)
+        rest = [x for x in rest if x not in found]
+        xs = [tell(x) for x in xs + found]
         first = xs[:1] if xs and xs[0]["kind"] in ("drive", "bugcheck") else []      # the drive's own errors and a crash stay on top
         it["issues"] = first + sorted(xs[len(first):], key=lambda x: "team" not in x)
-        it["others"] = [tell(x) for x in rest if x["key"] not in named]
+        it["others"] = [tell(x) for x in rest]
+        for x in found:                   # and in the case's own list of its issues
+            r = rows.get(x["key"])
+            if r is None:
+                r = rows[x["key"]] = {**{k: x[k] for k in ("key", "kind", "name", "to", "cause", "hard", "ok", "tells")}, "at": [],
+                                      **{k: x[k] for k in ("team", "like", "seen") if k in x}}
+                result["issues"].append(r)
+            if x["key"] not in had and it["id"] not in r["at"]:
+                r["at"].append(it["id"])
         it["claim"] = issues.decide(it, result.get("highlight_vendor") or "Samsung")
     return result
 

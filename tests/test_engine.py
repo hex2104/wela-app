@@ -985,6 +985,7 @@ class Progress(unittest.TestCase):
             self.assertEqual(call("/api/progress/job-1/cancel", {}), (200, {"ok": False}))
             self.assertEqual(store.list_cases(), [])
             status, r = call("/api/demo", {"job": "job-2"})   # held, then let through: a case like any other
+            self.assertFalse(any("more" in x for x in r["items"]))      # as it is read later, with what the team knows (known.load)
             self.assertEqual((status, r["counts"]["power_cycles"]), (200, 17))
             self.assertEqual(call("/api/demo", {"job": "../../x"})[0], 200)   # an id that is not one is ignored
             self.assertEqual(len(store.list_cases()), 1)   # the demo run again replaced its earlier case

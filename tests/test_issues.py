@@ -262,7 +262,7 @@ class Claims(unittest.TestCase):
     def test_still_open(self):
         self.check(failure([wer("2026-01-01T09:20:00Z", "RADAR_PRE_LEAK_64", "game.exe", "2.1")]), "open", "Memory leak reported: game.exe, 40 min before it went off.",
                    "event 2004 would say so", issue="leak|game.exe")
-        self.check(failure(), "open", "Nothing was logged before it, by the drive or by Windows.", "A power cut and a system drive that stops answering look the same")
+        self.check(failure(), "open", "No warning or error was logged right before it, by the drive or by Windows.", "A power cut and a system drive that stops answering look the same")
         self.check(failure([hung("2026-01-01T09:59:30Z", "game.exe")]), "open", "App stopped responding: game.exe", "an app also stops when its drive does not answer")
         self.check(failure(BugcheckCode=0x9F), "open", "Crash 0x9F DRIVER_POWER_STATE_FAILURE", "A storage driver, such as stornvme.sys, keeps the drive in the claim.")
         self.check(failure(BugcheckCode=0x124, BugcheckParameter1="0x4"), "open", "Crash 0x124", "An NVMe drive is a PCI Express device too")
@@ -322,7 +322,7 @@ class OneVoice(unittest.TestCase):
         self.assertEqual(len(seen), 7)
 
     def test_no_sign_no_cause(self):
-        for kw, word in ({"SleepInProgress": 4}, "did not wake up"), ({"LongPowerButtonPressDetected": "true"}, "power button"), ({}, "Nothing was logged"):
+        for kw, word in ({"SleepInProgress": 4}, "did not wake up"), ({"LongPowerButtonPressDetected": "true"}, "power button"), ({}, "No warning or error was logged"):
             t = failure(**kw)
             self.assertEqual((t["claim"]["to"], decision.rule_cause(t)), ("open", "unknown"), t["subtype"])
             self.assertIn(word, t["claim"]["text"] + t["subtype"])

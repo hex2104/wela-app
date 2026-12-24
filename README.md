@@ -404,10 +404,38 @@ the fields that name the issue (`lens/issues.py`). For example:
 | Display driver timed out, other kernel problems | Display 4101, 1001 `LiveKernelEvent` with its code by name |
 | Slow disk, seen by an app | ESENT 507 to 510 and 533, with the seconds. Left out when the PC slept meanwhile |
 | Drive and hardware errors, empty battery, overheating, an update still installing | as [below](#how-power-cycles-are-identified) |
-| Any other warning or error | listed as **Also logged before it**; a pattern across the failures is said |
+| Any other event, whatever its level | an issue once it [goes with the failures](#an-event-nobody-has-told-lens-about); a warning or error is listed as **Other events before it** in any case |
 
 **Each is counted over the case:** "Logged before 3 of 6 hard shutdowns and none of the 8 normal stops". Only stops that its log covers are
 counted. What comes before both explains nothing: it goes last, and no decision rests on it.
+
+### An event nobody has told LENS about
+
+The table above is what LENS has a rule for. The next problem will be another one, so LENS also looks at **every kind of event, of every
+level, Information too**, from ten minutes after the PC was started until it went off (`lens/patterns.py`), and asks one question of each:
+does it come before this PC's hard shutdowns, and not before its normal stops?
+
+> OemDockService 300, 40 min before it went off, was logged before all 4 hard shutdowns and none of the 12 normal stops.
+
+What keeps that honest:
+
+- **Chance.** Fisher's exact test, corrected for every kind of event that was looked at.
+- **Longer sessions.** A PC that ran for a week logs more kinds of event than one that ran for a day. So every session is compared over the same
+  time. What LENS then says ("none of the 12 normal stops") counts the whole of every session.
+- **What a crash leaves behind.** When a PC crashes again and again, what it logs because of the last crash comes before the next one too. That is no sign.
+- **Gaps.** A session counts only where that log covers it, and a normal stop with records missing never counts as one without the event.
+
+What it finds decides nothing for the claim by itself: the line stays **Still open**, the AI is asked what the event means, and an engineer names
+it. From then on LENS knows it in every case. An event that goes with the failures of one PC is also named on another PC that has too few failures
+to show it.
+
+What it cannot do:
+
+- **It needs failures to compare**: at least two, and at least three normal stops. How many are enough depends on how much the log holds, and the
+  Overview says so when they are too few. With a single failure, an Information event is not shown, unless the team has named it or another PC has shown
+  it. What the drive, the hardware or a driver logged earlier in that session is shown even then.
+- **It finds what goes with the failures, not what caused them.** That is not in the log.
+- **What was never logged is not there to find.**
 
 **The line for the claim** is one of three, on the Overview, in every failed power cycle and in every report:
 
@@ -499,6 +527,8 @@ background; a line under the case name says so while it runs.
 | of it reading / analysing / saving | 2.4 / 1.4 / 1.5 s |
 | opening the case again, or any tab | under 0.4 s |
 
+Looking at every kind of event came later and adds about half a second to the analysis of a log of that size.
+
 **Not measured: Windows itself.** The step that changed (`wevtutil`) only exists there. Data quality shows, for every case, how
 many seconds the analysis took and how many of them were reading.
 
@@ -583,6 +613,8 @@ Windows):
 - Every number in the Overview's bullets and in a comparison is counted again from the events.
 - Issues and the line for the claim: every pair of signs with every kind of crash, and hundreds of random failures; the rules' verdict and the
   line for the claim never say different things.
+- Events LENS has no rule for: 400 simulated PCs, each with about 170 kinds of event that mean nothing. LENS wrongly called one a sign on 3 of them.
+  An event put before the hard shutdowns on purpose was found on all 320 that had enough failures to compare. The tests repeat this on 40 PCs.
 - LENS for a team: [six people at the same moment](#measured), sign-ins, the list, uploads, the line, two answers at once, trainings while
   answers come in, and every refusal, over real HTTPS connections on one PC (`tests/test_team.py`).
 
@@ -617,6 +649,7 @@ lens/
   codes.py             crash codes, their parameters and disk events' raw bytes, as Microsoft documents them
   confidence.py        why each score is what it is: the reasons, in words
   issues.py            what went wrong, by name; how it lines up with the failures; the line for the claim
+  patterns.py          any event that goes with the failures, whatever its level: what LENS has no rule for
   known.py             what the team knows of an issue: its name, its ticket, whose problem, on how many PCs
   brief.py             the case in bullets (Overview, reports), counted from the analysis, without an AI
   compare.py           a failed power cycle beside one that passed
@@ -643,7 +676,7 @@ tests/                 unittest suite: rules (test_engine, test_accuracy, test_c
                        truth (test_truth, with winsim.py), bullets and comparison (test_compare), reading and messages
                        (test_reading, with fake_wevtutil.py), security (test_security), the AI (test_ai, test_decisions,
                        test_learning, with fake_proxy.py and fake_opencode.py), the sign-in (test_auth, with fake_jira.py), issues by
-                       name (test_issues) and LENS for a team (test_team, test_pc)
+                       name (test_issues), events nobody told LENS about (test_patterns) and LENS for a team (test_team, test_pc)
 docs/src/              LENS-for-a-team.html: the guide for whoever runs LENS for a team (HTML; print command at the top). The team
                        walkthrough and the technical reference are from an earlier version: this README is the current description
 ```

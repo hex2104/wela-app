@@ -488,7 +488,7 @@ function drawBrief() {
 }
 /* an engineer answered, or named an issue: the bullets say so too */
 function briefAgain() { S.brief = null; if (OVS.st?.state === "done") OVS.st = null; if ($("#brf")) drawBrief(); }
-const oldCase = (c) => c.items.length > 0 && !c.issues;   // from before issues had names, and scores their reasons
+const oldCase = (c) => c.items.length > 0 && !c.compared;   // from before every event was compared, issues had names, and scores their reasons
 /* the same logs through today's rules, into the same case (its AI reviews and engineers' answers stay) */
 async function again(a, said) {
   const id = S.c.id, was = a.textContent;
@@ -520,7 +520,7 @@ function tabOverview() {
   $("#tabBody").innerHTML = `
     <div class="tiles">${tiles.map(([k, v, l]) => `
       <div class="card tile" data-f="${k}" style="--c:${TYPES[k].color}"><div class="v">${v.toLocaleString()}</div><div class="l">${l}</div></div>`).join("")}</div>
-    ${oldCase(c) ? `<div class="flagbox info oldc">${ICON.info}<span>An earlier LENS analysed this case. <a data-again="1">Analyse it again</a> for today's rules: every issue by its name, and the reason behind every score.</span></div>` : ""}
+    ${oldCase(c) ? `<div class="flagbox info oldc">${ICON.info}<span>An earlier LENS analysed this case. <a data-again="1">Analyse it again</a> for today's rules: issues by name, any event that goes with the failures, and the reason behind every score.</span></div>` : ""}
     <div class="card brf" id="brf" aria-label="Case summary"><div class="muted small">Reading the verdicts…</div></div>
     <div class="grid g2" id="ovMore">
       <div class="card"><div class="card-h"><h3>Hard shutdowns by kind</h3><span class="muted small">${n.hard} total</span></div>
@@ -745,10 +745,13 @@ function openDetail(id) {
   const it = S.c.items.find((x) => x.id === id); if (!it) return;
   S.selected = id; $$("#cyc tr").forEach((r) => r.classList.toggle("sel", r.dataset.id === id));
   const isSleep = it.type === "sleep";
+  /* in the order it happened: the PC was started, it went off (or slept), and it was started again */
+  const early = "before the log begins", started = ["Started", it.start_time ? fmt(it.start_time) : early];
   const kv = isSleep
-    ? [["Asleep from", fmt(it.time)], ["Woke at", fmt(it.end)], ["Duration", it.duration], ["Wake source", it.wake_source || "—"], ["Kind", it.subtype]]
-    : [it.type === "hard" && it.off_basis && ["Time known from", it.off_basis === "heartbeat" ? "event 6008, the last time Windows noted it was running" : "the last event logged before it went off"],
-       ["Next start", fmt(it.boot_time)], ["Off for", it.gap], ["Boot type", it.boot_type || "not logged"]].filter(Boolean);
+    ? [started, ["Asleep from", fmt(it.time)], ["Woke at", fmt(it.end)], ["Duration", it.duration], ["Wake source", it.wake_source || "—"], ["Kind", it.subtype]]
+    : [started, ["Went off", offOn(it)[0] == null ? early : fmt(it.time)],
+       it.type === "hard" && it.off_basis && ["Time known from", it.off_basis === "heartbeat" ? "event 6008, the last time Windows noted it was running" : "the last event logged before it went off"],
+       ["Off for", it.gap === "?" ? "not in the log" : it.gap], ["Next start", fmt(it.boot_time)], ["Boot type", it.boot_type || "not logged"]].filter(Boolean);
   const failed = ["hard", "unknown"].includes(it.type) && offOn(it)[0] != null;
   const [offL, onL] = isSleep ? ["Before sleep", "After wake"] : ["Before power-off", "After boot"];
   /* before / after lists: scroll boxes that open at the end nearest the power cycle - "before" at the bottom, "after" at the top */
@@ -784,10 +787,11 @@ function openDetail(id) {
         ${points(swSaid)}
         ${swWin(sw.before, true)}${swWin(sw.after, false)}`
         : '<div class="note">Re-run the analysis to see the app, update and service events for this case.</div>'}</div>`;
-  /* what else was logged as a warning or an error right before it, and not as often before normal stops: LENS has no rule for these */
-  const rest = (it.others || []).filter((x) => x.tells);
+  /* what LENS has no rule for: first any event that goes with the failures (lens/patterns.py), then the warnings and errors that do
+     not come as often before normal stops */
+  const rest = [...(it.issues || []).filter((x) => x.pattern && x.idx != null), ...(it.others || []).filter((x) => x.tells)];
   const restRow = (x, r) => evRow({ idx: x.idx, eid: x.eid, provider: x.provider, label: x.name, time: r?.time || it.time, offset_s: -x.ago_s, state: LEVEL_STATE[r?.level] || "" },
-    `${r?.text ? `<div class="wf">${esc(r.text)}</div>` : ""}<div class="muted small">${esc(x.counted || "")}</div>`, r ? stateChip(LEVEL_STATE[r.level]) : "");
+    `${r?.text ? `<div class="wf">${esc(r.text)}</div>` : ""}<div class="muted small">${esc(x.counted || "")}</div>`, r ? stateChip(LEVEL_STATE[r.level] || "info") : "");
   const anchor = (it.evidence_found[it.evidence_found.length - 1] || it.evidence_found[0])?.idx;
   openDrawer(`
     <div class="dr-h"><div style="flex:1;min-width:0">
@@ -803,7 +807,7 @@ function openDetail(id) {
       ${isSleep ? "" : '<div class="sec" id="aiSec"><div class="aib"><div class="aib-h"><span class="chip ai">AI</span><span class="muted small">Loading…</span></div></div></div>'}
       ${driveSec}
       ${swSec}
-      ${rest.length ? `<div class="sec"><h4>Other warnings before it</h4><div class="muted small" style="margin:-4px 0 8px">LENS has no rule for these. If you know one, name it in the AI card.</div>
+      ${rest.length ? `<div class="sec"><h4>Other events before it</h4><div class="muted small" style="margin:-4px 0 8px">Events that go with the failures, and warnings LENS has no rule for. If you know one, name it in the AI card.</div>
         <div class="win"><div class="wev" id="restBox">${rest.map((x) => restRow(x)).join("")}</div></div></div>` : ""}
       ${confSec(it)}
       ${it.flags.length ? `<div class="sec"><h4>Flags</h4>${it.flags.map((f) => `<div class="flagbox ${f.severity}">${f.severity === "warn" ? ICON.warn : ICON.info}<span>${esc(f.text)}</span></div>`).join("")}</div>` : ""}

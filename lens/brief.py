@@ -138,7 +138,7 @@ def _before_ok(cycles: List[dict]) -> tuple:
     return sum(1 for x in ok if _trouble(x)), len(ok)
 
 
-def _logged_before(cycles: List[dict], hard: List[dict], hv: str) -> List[str]:
+def _logged_before(cycles: List[dict], hard: List[dict], hv: str, compared: dict = None) -> List[str]:
     """What the log holds right before each hard shutdown: the drive's events, a crash code, then software, then nothing.
     What was logged and how often, never whose fault it was: that is for the engineer."""
     out, left = [], list(hard)
@@ -202,15 +202,28 @@ def _logged_before(cycles: List[dict], hard: List[dict], hv: str) -> List[str]:
         i = next(i for i in x["issues"] if i.get("pattern") or i.get("team"))
         odd.setdefault(i["key"], (i, []))[1].append(x)
     for i, xs in odd.values():
-        out.append(f"**{i['name']}** {ids_text(xs)}: logged {issues.counted(i)}.{issues.known_as(i)}")
+        n = (i.get("seen") or {}).get("pcs") or 0
+        out.append(f"**{i['name']}** {ids_text(xs)}: logged {issues.counted(i)}"
+                   + (f", and with the hard shutdowns of {n_of(n, 'other PC')}" if i.get("elsewhere") else "") + f".{issues.known_as(i)}")
+    early: dict = {}
+    for x in take(issues.earlier):
+        i = issues.earlier(x)[0]
+        early.setdefault(i["key"], (i, []))[1].append(x)
+    for i, xs in early.values():
+        out.append(f"**Earlier in the session: {issues.named(i)}** {ids_text(xs)}: "
+                   + ", and ".join(([issues.when(i)] if len(xs) == 1 else []) + (["in no session with a normal stop"] if i["ok"][1] or len(xs) > 1 else [])) + ".")
     if left:
-        out.append(f"**No drive or software problem logged** {ids_text(left)}. A PC or a drive that stops at once logs nothing.")
+        out.append(f"**No drive or software problem logged right before** {ids_text(left)}. A PC or a drive that stops at once logs nothing.")
+        if compared and compared["kinds"] and not compared["found"]:        # what LENS has no rule for (lens/patterns.py)
+            out.append(f"**Nothing else goes with the failures:** LENS compared {compared['kinds']:,} kinds of event before the hard shutdowns and "
+                       "the normal stops." if compared["enough"] else
+                       "**Too few to compare:** these logs hold too few hard shutdowns or normal stops to tell which other events go with the failures.")
     return out
 
 
 def _issue(it: dict, kind: str) -> Optional[dict]:
     """The issue of this kind before a power cycle (lens/issues.py)."""
-    return next((i for i in it.get("issues") or [] if i["kind"] == kind and i["tells"]), None)
+    return next((i for i in it.get("issues") or [] if i["kind"] == kind and i["tells"] and not i.get("pattern")), None)
 
 
 # a trigger -> the kind of issue that names whom it is about
@@ -222,7 +235,7 @@ def _whom(xs: List[dict], trig: str) -> str:
     """Which apps, services or updates these were: ": demo-editor.exe ×2, explorer.exe", and what else is known of them."""
     kind, who, first = NAMED.get(trig), Counter(), None
     for x in xs:
-        got = [i for i in x.get("issues") or [] if i["kind"] == kind]
+        got = [i for i in x.get("issues") or [] if i["kind"] == kind and not i.get("pattern")]
         first = first or (got[0] if got else None)
         who.update(list(dict.fromkeys(i["name"].split(": ", 1)[1] for i in got if ": " in i["name"])))
     top = who.most_common(3)
@@ -357,7 +370,7 @@ def case(result: dict) -> dict:
     if items:
         row("claim", "For the claim", _claim(cycles, hv))
         row("failures", "Failures", _failures(hard, sleeps, cycles))
-        row("before", "Logged before", _logged_before(cycles, hard, hv) if hard else None)
+        row("before", "Logged before", _logged_before(cycles, hard, hv, result.get("compared")) if hard else None)
         row("drive", "The drive", _drive(result, items, hv))
     row("quality", "Log quality", _quality(result, cycles))
     return {"headline": _headline(result, cycles, hard), "rows": rows, "for": result.get("generated")}

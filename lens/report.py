@@ -688,10 +688,14 @@ def _detail_html(it: dict, result: dict, offset_min: int, tz: str) -> str:
     sleep = it["type"] == "sleep"
     f = lambda t: _fmt(t, offset_min)   # noqa: E731
     seen, how = engine.last_sign(it)
-    kv = ([("Asleep from", f(it.get("time"))), ("Woke at", f(it.get("end"))), ("Duration", it.get("duration")),
-           ("Wake source", it.get("wake_source"))] if sleep else
-          [("Last sign of life", f(seen) + (f" ({how})" if how else "")), ("Clean stop logged", f(it.get("stop_time")) or "none"),
-           ("Next boot", f(it.get("boot_time")) + ("" if it.get("boot_logged", True) else " (the start itself is not logged)")), ("Off for", it.get("gap")), ("Boot type", it.get("boot_type") or "not logged")])
+    early = "before the log begins"
+    kv = [("Started", f(it.get("start_time")) or early)] + (
+        [("Asleep from", f(it.get("time"))), ("Woke at", f(it.get("end"))), ("Duration", it.get("duration")), ("Wake source", it.get("wake_source"))]
+        if sleep else
+        [("Went off", f(seen) + (f" ({how})" if how else "") if seen else early), ("Clean stop logged", f(it.get("stop_time")) or "none"),
+         ("Off for", "not in the log" if it.get("gap") == "?" else it.get("gap")),
+         ("Next start", f(it.get("boot_time")) + ("" if it.get("boot_logged", True) else " (the start itself is not logged)")),
+         ("Boot type", it.get("boot_type") or "not logged")])
     out = [f"<div class='cy'><h3><span class='cid'>{it['id']}</span>{_chip(it['type'], TYPE_LABEL.get(it['type'], it['type']))}"
            f"{e(it.get('subtype') or '')}<span class='small'>{f(it.get('time'))} {tz} &middot; {'no verdict' if it['type'] == 'unknown' else percent(it) + ' confidence'}</span></h3>",
            "<div class='kv'>" + "".join(f"<span><i>{k}</i> {e(str(v))}</span>" for k, v in kv if v) + "</div>"]

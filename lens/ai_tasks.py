@@ -251,10 +251,9 @@ def cycle_block(it: dict, rows: Dict[int, dict] = None):
     drive_list(d.get("before"), True)
     drive_list(d.get("after"), False)
     app_list(sw.get("before"), True)
-    rest = sorted((x for x in (it.get("issues") or []) + (it.get("others") or []) if x["kind"] in issues.UNNAMED and x.get("ago_s") is not None),
-                  key=lambda x: -x["ago_s"])
+    rest = sorted((x for x in issues.loose(it) if x.get("ago_s") is not None), key=lambda x: -x["ago_s"])
     if rest:
-        out.append(f"\nOTHER WARNINGS AND ERRORS - last {round((sw.get('window_s') or 900) / 60)} min before {off}; LENS has no rule for these")
+        out.append(f"\nOTHER EVENTS before {off} - those that go with the failures, and warnings and errors LENS has no rule for (counted under ISSUES BY NAME)")
         for x in rest:
             r = (rows or {}).get(x["idx"]) or {}
             line({"idx": x["idx"]}, [f"{-x['ago_s']:+.1f} s", _level(r) if r else "", f"{_prov(x['provider'])} {x['eid']}", x["name"],

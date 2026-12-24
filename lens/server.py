@@ -166,7 +166,7 @@ def _beside(cid: str, r: dict, cycle: str = None, ok: str = None) -> list:
 
 def _others(cid: str, it: dict) -> dict:
     """What Windows wrote of the warnings and errors before a power cycle that LENS has no rule for: {event idx: its row}."""
-    want = [x["idx"] for x in ((it or {}).get("issues") or []) + ((it or {}).get("others") or []) if x["kind"] in issues.UNNAMED and x.get("idx") is not None]
+    want = [x["idx"] for x in issues.loose(it or {}) if x.get("idx") is not None]
     return {r["idx"]: r for r in store.event_rows_at(cid, want)} if want else {}
 
 
@@ -423,7 +423,7 @@ class Handler(BaseHTTPRequestHandler):
                 messages.start(r["id"])
                 _auto_summary(r["id"])   # the AI writes the Overview's summary while the page opens the case
                 learning.wake(r["id"])   # and LENS learns from the case (lens/learning.py)
-                return self._json(r)
+                return self._json(known.load(r["id"]) or r)      # with what the team and the other PCs know
             if len(parts) == 4 and parts[:2] == ["api", "cases"] and parts[3] == "export":
                 # the export dialog: a format, the power cycles chosen (ids, null = all) and the parts to include
                 ids, inc = body.get("ids"), body.get("include")
@@ -448,7 +448,7 @@ class Handler(BaseHTTPRequestHandler):
                 messages.start(r["id"])
                 _auto_summary(r["id"])   # a new analysis: a new summary
                 learning.wake(r["id"])
-                return self._json(r)
+                return self._json(known.load(r["id"]) or r)
             if len(parts) == 4 and parts[:2] == ["api", "progress"] and parts[3] == "cancel":
                 job = _jobs.get(parts[2])
                 if job:   # it stops at its next check: in moments, or once Windows has exported the .evtx being read

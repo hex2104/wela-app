@@ -132,6 +132,8 @@ WER_KINDS = {"bluescreen": ("bluescreen", "Crash report: blue screen"),
              "moappcrash": ("crash", "Crash report"), "clr20r3": ("crash", "Crash report (.NET)"),
              "apphangb1": ("hang", "Hang report"), "apphangxprocb1": ("hang", "Hang report"),
              "moapphang": ("hang", "Hang report")}
+# what Windows' inventory event says of a drive's adapter and its firmware slots: nothing a claim asks for, so no drive's card has it
+NOT_ASKED = {"adapterserialnumber", "firmwareslotcount", "firmwaresupportsupgrade"}
 SW_ERROR = {"crash", "critical", "bluescreen", "fail", "inpage"}
 SW_WARN = {"hang", "kernel", "driver", "memory", "leak", "slowio", "reboot", "battery", "heat"}
 SW_FOUND = ("confirmed", "likely", "possible")
@@ -335,6 +337,19 @@ def _reason(code: Optional[int]) -> Tuple[Optional[str], str, bool]:
 def no_reason(code: Optional[int]) -> bool:
     """A 1074 reason code that gives no reason: major Other with minor Other or None (planned or not)."""
     return code is not None and (code >> 16) & 0xFF == 0x0 and code & 0xFFFF in (0x0, 0xFF)
+
+
+def _asked(field: str) -> bool:
+    """Whether a field of the inventory event belongs on the drive's card."""
+    return re.sub(r"[^a-z]", "", field.lower()) not in NOT_ASKED
+
+
+def _starts(items: List[dict], sessions: List[dict]) -> None:
+    """start_time: when the PC had been started that then went off, or slept. None: before the log begins."""
+    at = {s["id"]: None if s.get("partial_start") else s["start"] for s in sessions}
+    for x in items:
+        k = x.get("session") if x.get("type") == "sleep" else (x.get("boot_index") or 0) - 1
+        x["start_time"] = at.get(k)
 
 
 def _rx(pattern: str, flags: int = 0):
@@ -2158,7 +2173,7 @@ class Analyzer:
         for e in self.storage:
             if e.storage["label"] != "Disk inventory":
                 continue
-            d = {k: v for k, v in e.data.items() if any(x in k.lower() for x in keys) and v}
+            d = {k: v for k, v in e.data.items() if any(x in k.lower() for x in keys) and v and _asked(k)}
             sig = (d.get("Model"), d.get("SerialNumber"))
             if d and sig not in seen:
                 seen.add(sig)
@@ -2206,6 +2221,7 @@ class Analyzer:
         for x in items:
             x["needs_review"] = x["confidence"] < thr or any(f["severity"] == "warn" for f in x["flags"])
         items.sort(key=lambda x: x["time_ts"] or 0)
+        _starts(items, self.sessions)
 
         counts = Counter(t["type"] for t in self.transitions)
         sleep_kinds = Counter(sl["kind"] for sl in self.sleeps)
@@ -2256,6 +2272,7 @@ class Analyzer:
             "items": items,
             "issues": self.finder.table(),       # by name, each with how often it came before a hard shutdown and before a normal stop
             "issue_tally": self.finder.tally(),
+            "compared": self.finder.any.summary(),       # how many kinds of event, over how many sessions (lens/patterns.py)
             "sessions": self.sessions,
             # every storage and app / update / service event, normal activity too, in time order: no cap
             "storage_events": [{"idx": e.idx, "time": iso(e.time), "provider": e.provider, "eid": e.eid,
@@ -2359,7 +2376,11 @@ def drive_points(it: dict, vendor: str = "Samsung", window_s: float = 60) -> Lis
 
 
 def upgrade(result: dict) -> dict:
-    """A case analysed before the renames shows today's words (the page does the same when it opens one)."""
+    """A case analysed before the renames shows today's words (the page does the same when it opens one), and what is read from it now."""
+    _starts(result.get("items") or [], result.get("sessions") or [])
+    for d in result.get("disks") or []:
+        for k in [k for k in d if not _asked(k)]:
+            del d[k]
     for x in result.get("items", []):
         x["subtype"] = RENAMED.get(x.get("subtype"), x.get("subtype"))
         for f in x.get("flags", []):

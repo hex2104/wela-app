@@ -333,6 +333,8 @@ def judge(r: dict, n: dict, stands: bool) -> Tuple[str, str]:
         return "noted", "Harmless, says the AI, twice"
     if r.get("group") == "other":
         return "noted", "Not about the drive, an app, an update or a service: nothing in LENS's verdicts uses it"
+    if not n["pcs"]:
+        return "noted", "Windows logs it as information: a name and a meaning. Each case counts for itself how it goes with the failures"
     if not n["before"] and not n["at_normal"]:
         return "trial", "Not logged right before any power cycle yet"
     if stands and r.get("group") == "drive" and not r.get("names_drive"):
@@ -418,16 +420,21 @@ def _keep(**changes) -> None:
         write_json(os.path.join(_dir(), "learning.json"), {**_state(), **changes})
 
 
-def _open_types(cid: str) -> List[tuple]:
-    """This case's unknown warnings and errors the AI still has to answer for, the most telling first:
-    [(the row of store.event_ids, its key, answers so far)]."""
+def _goes(result: dict) -> set:
+    """The event types LENS has no rule for that go with this case's failures (lens/patterns.py), information too."""
+    return {x["key"].split("|", 1)[1] for it in result.get("items") or [] for x in it.get("issues") or [] if x.get("pattern") and x["kind"] == "event"}
+
+
+def _open_types(cid: str, goes: set = frozenset()) -> List[tuple]:
+    """This case's unknown warnings and errors, and the other events that go with its failures (goes), that the AI still has to answer
+    for, the most telling first: [(the row of store.event_ids, its key, answers so far)]."""
     base = catalog.load_config(learned=False)
     known, pooled, tries = reference.uses(base), pool(), _state().get("tries") or {}
     got = {key_of(r["provider"], r["eid"]): r for r in rows()}
     out, seen = [], set()
     for s in store.event_ids(cid):
         k = key_of(s["p"], s["e"])
-        if s["er"] + s["wa"] == 0 or k in seen or tries.get(k, 0) >= TRIES or reference.use_of(s["p"], s["e"], base, known):
+        if s["er"] + s["wa"] == 0 and k not in goes or k in seen or tries.get(k, 0) >= TRIES or reference.use_of(s["p"], s["e"], base, known):
             continue
         r = got.get(k) or {}
         votes = len(r.get("votes") or []) or (1 if r.get("title") else 0)
@@ -435,9 +442,9 @@ def _open_types(cid: str) -> List[tuple]:
             continue
         seen.add(k)
         e = max(count(pooled, k, w)["e"] for w in ("near", "far"))
-        out.append((votes == 0, -e, -(s["er"] + s["wa"]), k, s, votes))      # one half answered is finished first
-    out.sort(key=lambda x: x[:4])
-    return [(s, k, votes) for _, _, _, k, s, votes in out]
+        out.append((votes == 0, k not in goes, -e, -(s["er"] + s["wa"]), k, s, votes))      # one half answered is finished first
+    out.sort(key=lambda x: x[:5])
+    return [(s, k, votes) for *_, k, s, votes in out]
 
 
 def question(cid: str, result: dict, row: dict, mask: bool) -> dict:
@@ -566,9 +573,9 @@ def learn_from(cid: str, root: str = None) -> int:
     decision.retrain_if_due()
     if store._is_demo(result.get("input_paths")):
         return 0
-    done, asked, total = 0, set(), None
+    done, asked, total, goes = 0, set(), None, _goes(result)
     while _my_turn(root):
-        todo = [x for x in _open_types(cid) if x[1] in asked or len(asked) < AUTO_TYPES]
+        todo = [x for x in _open_types(cid, goes) if x[1] in asked or len(asked) < AUTO_TYPES]
         if not todo:
             break
         total = total or min(AUTO_TYPES, len({k for _, k, _ in todo}))
