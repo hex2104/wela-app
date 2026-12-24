@@ -26,7 +26,6 @@ The demo case is made up: nothing is learned from it.
 from __future__ import annotations
 
 import hashlib
-import json
 import math
 import os
 import threading
@@ -38,6 +37,7 @@ from functools import lru_cache
 from typing import Dict, List, Optional, Tuple
 
 from . import ai, catalog, compare, messages, reference, store
+from .disk import read_json, write_json
 
 EVIDENCE_V = 1
 FALSE_SHARE = 0.05      # of the types that count, the share that may be there by chance
@@ -63,22 +63,6 @@ def now() -> str:
     return datetime.now().astimezone().isoformat(timespec="microseconds")
 
 
-def read_json(path: str, default):
-    try:
-        with open(path, "r", encoding="utf-8") as fh:
-            return json.load(fh)
-    except (OSError, ValueError):
-        return default
-
-
-def write_json(path: str, obj) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.{threading.get_ident()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(obj, fh, ensure_ascii=False)
-    os.replace(tmp, path)
-
-
 def _dir() -> str:
     return os.path.join(store.ROOT, "_ai")
 
@@ -89,7 +73,7 @@ def _evidence_dir() -> str:
 
 def rows() -> List[dict]:
     """The event types the AI has explained, oldest first."""
-    got = read_json(catalog.learned_path(), [])
+    got = read_json(catalog.learned_path(), [], sure=True)
     return [r for r in got if isinstance(r, dict) and r.get("provider") and str(r.get("eid", "")).isdigit()] if isinstance(got, list) else []
 
 
@@ -325,7 +309,7 @@ def add_answer(event: dict, checked: dict, model: str = "", words: str = "") -> 
         r["votes"] = ((r.get("votes") or []) + [vote])[-ANSWERS:]
         r["names_drive"] = bool(r.get("names_drive")) or names_a_drive(words or event["provider"])
         r.update(merge(r["votes"]), answered=now())
-        write_json(catalog.learned_path(), got)
+        write_json(catalog.learned_path(), got, sure=True)
     settle()
     return next(x for x in rows() if key_of(x["provider"], x["eid"]) == key)
 
@@ -397,7 +381,7 @@ def settle() -> List[dict]:
             if (r["status"], r["backed"]) != was:
                 r["since"] = now()
                 changed.append(r)
-        write_json(catalog.learned_path(), got)
+        write_json(catalog.learned_path(), got, sure=True)
         return changed
 
 
@@ -418,7 +402,7 @@ def decide(provider: str, eid: int, status: str, by: str = "") -> dict:
             hit["status"] = "trial"
         else:
             hit.update(status=status, backed="engineer", reviewed_by=str(by or "")[:120], reviewed=now(), since=now())
-        write_json(catalog.learned_path(), got)
+        write_json(catalog.learned_path(), got, sure=True)
     settle()
     return _find(rows(), key_of(provider, eid))
 
@@ -596,7 +580,7 @@ def learn_from(cid: str, root: str = None) -> int:
             _busy.update(case=cid, event=f"{row['p']} {row['e']}", done=max(0, len(asked) - (key in asked)), total=max(total, len(asked)), job=job)
         try:
             q = question(cid, result, row, ai.settings()["mask"])
-            out = ai.ask(q["prompt"], task="explain", job=job, meta={"case": cid, "event": _busy.get("event"), "auto": True})
+            out = ai.ask(q["prompt"], task="explain", job=job, meta={"case": cid, "event": _busy.get("event"), "auto": True}, wait=0)
         except (ai.Cancelled, ai.Busy):
             _idle(1.0)
             continue

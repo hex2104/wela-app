@@ -41,6 +41,7 @@ from html.parser import HTMLParser
 from typing import Dict, List, Optional
 
 from . import store
+from .disk import read_json, write_json
 
 JIRA = "https://ssirjirasw.samsungds.net"   # Samsung Jira: says whether a SECDS username and password are good
 MYSELF = "/rest/api/2/myself"                 # who is signed in (with Basic: the way 1 above)
@@ -49,6 +50,7 @@ TSV = "/rest/tsv/latest/authenticate"         # way 3, Jira 10.2 and later
 SESSION_S = 12 * 3600                        # a sign-in lasts 12 hours (or until Sign out)
 TIMEOUT_S = 20
 MAX_FAILS, FAIL_WINDOW_S, WAIT_S = 5, 300, 60
+PC_FAILS = 20                                # ... and from one PC, whatever the usernames, in the same time
 COOKIE = "lens_session"
 ENABLED = True                               # the tests turn it off for the routes they are not about
 UA = "LENS/1.0 (Jira sign-in)"               # an honest name for LENS's requests
@@ -231,6 +233,19 @@ def _failed(key: str) -> None:
         _fails.setdefault(key, []).append(_now())
 
 
+def from_pc(address: str, failed: bool = False) -> None:
+    """For a LENS that serves a team: one PC trying many usernames has to wait as well. Raises Refused; failed: count one."""
+    key, now = "pc " + address, _now()
+    with _lock:
+        recent = _fails[key] = [t for t in _fails.get(key, []) if now - t < FAIL_WINDOW_S]
+        if failed:
+            recent.append(now)
+        elif len(recent) >= PC_FAILS:
+            raise Refused("Too many wrong sign-ins from this PC. Wait five minutes, then try again.")
+        for k in [k for k, v in _fails.items() if not v and k != key]:
+            del _fails[k]
+
+
 def _verdict(key: str, h) -> None:
     """Raises when Jira's headers give its answer about the password: wrong, or not checked because Jira wants a
     CAPTCHA first. Otherwise this way said nothing about the password (turned off, or not there), and LENS goes on."""
@@ -378,21 +393,25 @@ def _digest(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+_kept: dict = {}      # the file -> (its time and size, the sessions): every request asks who sent it
+
+
 def _read() -> dict:
+    p = _file()
     try:
-        with open(_file(), encoding="utf-8") as fh:
-            d = json.load(fh)
-        return d if isinstance(d, dict) else {}
-    except (OSError, ValueError):
+        st = os.stat(p)
+    except OSError:
         return {}
+    now, hit = (st.st_mtime_ns, st.st_size), _kept.get(p)
+    if not hit or hit[0] != now:
+        d = read_json(p, {})
+        hit = _kept[p] = (now, d if isinstance(d, dict) else {})
+    return dict(hit[1])
 
 
 def _write(d: dict) -> None:
-    os.makedirs(os.path.dirname(_file()), exist_ok=True)
-    tmp = _file() + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(d, fh)
-    os.replace(tmp, _file())
+    write_json(_file(), d)
+    _kept.pop(_file(), None)
 
 
 def start(person: dict) -> str:
@@ -418,6 +437,16 @@ def who(token: Optional[str]) -> Optional[dict]:
     return {k: rec.get(k) for k in ("user", "name", "email", "expires")}
 
 
+def end_all(users) -> None:
+    """Every session of these people (usernames) ends: they were taken off the team's list."""
+    gone = {str(u).casefold() for u in users}
+    with _lock:
+        d = _read()
+        keep = {k: v for k, v in d.items() if str(v.get("user") or "").casefold() not in gone}
+        if len(keep) < len(d):
+            _write(keep)
+
+
 def end(token: Optional[str]) -> None:
     if not token:
         return
@@ -435,11 +464,12 @@ def token_of(cookie_header: Optional[str]) -> Optional[str]:
     return None
 
 
-def cookie(token: str, keep: bool) -> str:
-    """The session cookie: HttpOnly (no page script reads it), SameSite=Strict (no other site sends it). keep: it lasts
-    the 12 hours even when the browser is closed; otherwise it goes with the browser."""
-    return f"{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict" + (f"; Max-Age={SESSION_S}" if keep else "")
+def cookie(token: str, keep: bool, secure: bool = False) -> str:
+    """The session cookie: HttpOnly (no page script reads it), SameSite=Strict (no other site sends it), Secure over https
+    (never sent in the clear). keep: it lasts the 12 hours even when the browser is closed; otherwise it goes with it."""
+    return (f"{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict" + ("; Secure" if secure else "")
+            + (f"; Max-Age={SESSION_S}" if keep else ""))
 
 
-def gone_cookie() -> str:
-    return f"{COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"
+def gone_cookie(secure: bool = False) -> str:
+    return f"{COOKIE}=; Path=/; HttpOnly; SameSite=Strict" + ("; Secure" if secure else "") + "; Max-Age=0"

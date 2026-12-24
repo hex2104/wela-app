@@ -1,0 +1,2 @@
+# Windows reads these as they are, with its own line ends
+*.cmd -text

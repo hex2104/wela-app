@@ -41,7 +41,7 @@ class Case(unittest.TestCase):
 
 class TestVoices(Case):
     def test_rule_causes(self):
-        want = {"T2": "user", "T3": "software", "T5": "drive", "T7": "drive", "T9": "power", "T11": "unknown",
+        want = {"T2": "user", "T3": "software", "T5": "drive", "T7": "unknown", "T9": "unknown", "T11": "unknown",
                 "T13": "software", "T15": "software", "T16": "software"}
         self.assertEqual({k: decision.rule_cause(self.item(k)) for k in want}, want)
         self.assertIsNone(decision.rule_cause(self.item("S1")))
@@ -72,7 +72,7 @@ class TestModel(Case):
         view = decision.case_view(self.cid, self.r)
         self.assertEqual(view["model"]["current"]["v"], 1)
         rows = {x["id"]: x for x in view["items"]}
-        self.assertEqual(len(rows), 16)                                  # the shutdowns, not the sleeps
+        self.assertEqual(len(rows), 17)                                  # the shutdowns, not the sleeps
         self.assertEqual(rows["T5"]["model"]["cause"], "drive")
         self.assertEqual(rows["T5"]["decision"]["status"], "partial")    # no AI reviewer yet
         self.assertGreaterEqual(view["model"]["current"]["agree_rules"], 0.9)
@@ -271,7 +271,7 @@ class TestFlow(ProxyFlow):
         self.assertIsNone(data["summary"])                               # one power cycle: its review is the summary
         st, data = self.call("POST", "/api/ai/summarize", {"case": self.cid, "job": "b2",
                                                            "cycles": [x["id"] for x in self.r["items"]]})
-        self.assertEqual(data["view"]["reviewed"], 16)
+        self.assertEqual(data["view"]["reviewed"], 17)
         st, data = self.call("POST", "/api/ai/summarize", {"case": self.cid, "job": "b3"})   # the whole case: kept
         self.assertEqual(data["view"]["summary"], data["summary"])
         self.assertEqual(decision.case_ai(self.cid)["summary"]["technical"], data["summary"]["technical"])
@@ -309,7 +309,7 @@ class TestFlow(ProxyFlow):
 
         st, data = self.call("POST", f"/api/cases/{self.cid}/reanalyze", {})
         self.assertEqual(data["id"], self.cid)                            # same case: its reviews stay
-        self.assertEqual(decision.case_view(self.cid, engine.upgrade(store.load_result(self.cid)))["reviewed"], 16)
+        self.assertEqual(decision.case_view(self.cid, engine.upgrade(store.load_result(self.cid)))["reviewed"], 17)
 
 
 if __name__ == "__main__":
@@ -365,6 +365,15 @@ class TestOverviewSummary(ProxyFlow):
         data = data if data.get("state") != "writing" else self.wait()
         self.assertTrue(data["state"] == "off" or (data["state"] == "done" and data.get("error")), data)
         self.assertTrue(data["summary"]["technical"])                    # the last summary stays, with why no new one
+
+    def test_what_the_team_said_since_then_is_not_in_it(self):
+        self.call("POST", "/api/ai/test", {"job": "t1"})
+        self.call("GET", f"/api/cases/{self.cid}/ai/summary")
+        self.assertFalse(self.wait()["older"])
+        self.assertEqual(self.call("POST", "/api/ai/confirm", {"case": self.cid, "cycle": "T17", "cause": "drive"})[0], 200)
+        self.assertTrue(server.summary_state(self.cid)["older"])         # kept, with a line that says so: only a click asks again
+        self.call("POST", "/api/ai/summary/again", {"case": self.cid})
+        self.assertFalse(self.wait()["older"])
 
     def test_a_failed_rewrite_is_said(self):
         self.call("POST", "/api/ai/test", {"job": "t1"})

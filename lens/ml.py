@@ -29,12 +29,13 @@ from typing import Dict, List, Optional, Tuple
 
 from . import codes
 from .catalog import DEFAULTS
+from .disk import read_json, write_json
 
 CAUSES = ("drive", "software", "user", "power", "unknown")
-FEATURES_V = 3          # bump when features() changes: cached features are then made again
+FEATURES_V = 4          # bump when features() or the rules' verdicts change: cached examples are made again, and the model learns anew
 SOFTWARE_S = 900        # the minutes before power-off the rules read for software (catalog: software_window_s)
 NEAR_S = 10             # a drive problem this close to power-off
-HOW = (("long-press", "longpress"), ("during sleep", "asleep"), ("crash", "crash"), ("fast startup", "faststartup"),
+HOW = (("long-press", "longpress"), ("did not wake", "asleep"), ("did not resume", "asleep"), ("crash", "crash"), ("fast startup", "faststartup"),
        ("no stop events", "silent"), ("hung", "hung"), ("power loss", "powerloss"))
 FLAG_WORDS = (("missing record", "gap"), ("log starts", "logstart"), ("clock", "clock"), ("cleared", "cleared"),
               ("storport log does not cover", "nostorport"), ("inferred from", "inferred"))
@@ -43,7 +44,7 @@ WHY_KEYS = {"log_gap": "gap", "log_gap_hard": "gap", "gap_hides_it": "gap", "log
             "kind_gap": "inferred", "kind_gap_clear": "inferred", "nothing_logged": "nothing", "slept_then_nothing": "nothing", "no_41": "no41"}
 NAMES = {"sig": "Power signal", "how": "How it ended", "bug": "Crash code", "flag": "Log note", "gap": "Off for",
          "boot": "Boot type", "drv": "Drive before", "aft": "Drive after", "ev": "Event", "lbl": "Drive event",
-         "init": "Asked by", "sw": "Software", "swk": "App / update event"}
+         "init": "Asked by", "sw": "Software", "swk": "App / update event", "iss": "Issue before", "team": "The team says"}
 
 
 def _short(provider: str) -> str:
@@ -61,7 +62,8 @@ def features(it: dict) -> Dict[str, float]:
             f[f"how:{name}"] = 1.0
     if it.get("bugcheck"):
         says = codes.crash_says(it["bugcheck"], it.get("bugcheck_params") or [])
-        f["bug:drive" if says and says[0] else "bug:other"] = 1.0
+        f["bug:drive" if says and says[0] else "bug:on purpose" if it["bugcheck"] == codes.BY_HAND else
+          "bug:not the drive" if it["bugcheck"] in codes.OTHER_PARTS else "bug:other"] = 1.0
     for fl in it.get("flags") or []:
         t = str(fl.get("text") or "").lower()
         for word, name in FLAG_WORDS:
@@ -112,6 +114,11 @@ def features(it: dict) -> Dict[str, float]:
         f[f"swk:{e.get('group')}:{e.get('kind')}"] = 1.0
         if e.get("state") not in (None, "info"):
             f[f"ev:{_short(e.get('provider'))}:{e.get('eid')}"] = 1.0
+    for x in it.get("issues") or []:         # by name (lens/issues.py): what lasts since earlier in the session, and what the team knows
+        if x.get("kind") in ("memory", "leak") and x.get("tells"):
+            f[f"iss:{x['kind']}"] = 1.0
+        if (x.get("team") or {}).get("cause"):
+            f[f"team:{x['team']['cause']}"] = 1.0
     return f
 
 
@@ -248,26 +255,18 @@ def right(model: Optional[Model], examples) -> int:
 
 
 # ------------------------------------------------------------------ versions on disk
+KEEP = 40                 # versions kept to go back to
 _lock = threading.Lock()
 _cache: Dict[str, tuple] = {}
 
 
 def _index(folder: str) -> dict:
-    try:
-        with open(os.path.join(folder, "index.json"), "r", encoding="utf-8") as fh:
-            d = json.load(fh)
-        if isinstance(d, dict) and isinstance(d.get("versions"), list):
-            return d
-    except (OSError, ValueError):
-        pass
-    return {"current": None, "versions": []}
+    d = read_json(os.path.join(folder, "index.json"), None, sure=True)
+    return d if isinstance(d, dict) and isinstance(d.get("versions"), list) else {"current": None, "versions": []}
 
 
 def _write(path: str, obj) -> None:
-    tmp = f"{path}.{threading.get_ident()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(obj, fh, ensure_ascii=False)
-    os.replace(tmp, path)
+    write_json(path, obj, sure=True)
 
 
 def versions(folder: str) -> dict:
@@ -297,13 +296,14 @@ def current(folder: str) -> Optional[Model]:
     return model
 
 
-def save(folder: str, model: Model, meta: dict, promote: bool) -> dict:
-    """Keep a new version; promote: put it in use. Returns its entry in the index."""
+def save(folder: str, model: Model, meta: dict, promote: bool, at: str = None) -> dict:
+    """Keep a new version; promote: put it in use. at: the moment what it learned from was read. Returns its entry in the index.
+    The last KEEP versions stay, and the one in use."""
     with _lock:
         os.makedirs(folder, exist_ok=True)
         ix = _index(folder)
         v = 1 + max([e["v"] for e in ix["versions"]] or [0])
-        entry = {"v": v, "time": datetime.now().astimezone().isoformat(timespec="microseconds"),
+        entry = {"v": v, "time": at or datetime.now().astimezone().isoformat(timespec="microseconds"),
                  "status": "in use" if promote else "kept aside", **meta}
         model.meta = entry
         _write(os.path.join(folder, f"v{v}.json"), model.to_json())
@@ -313,7 +313,14 @@ def save(folder: str, model: Model, meta: dict, promote: bool) -> dict:
                     e["status"] = "replaced"
             ix["current"] = v
         ix["versions"].append(entry)
+        old = [e["v"] for e in ix["versions"][:-KEEP] if e["v"] != ix["current"]]
+        ix["versions"] = [e for e in ix["versions"] if e["v"] not in old]
         _write(os.path.join(folder, "index.json"), ix)
+        for x in old:
+            try:
+                os.remove(os.path.join(folder, f"v{x}.json"))
+            except OSError:
+                pass
         return entry
 
 

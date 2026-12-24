@@ -16,12 +16,14 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 from collections import Counter
 from datetime import datetime
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
-from . import catalog, engine, learning, ml, reference, store
-from .learning import now as _now, read_json as _read, write_json as _write
+from . import catalog, engine, issues, known, learning, ml, reference, store
+from .disk import read_json as _read, write_json as _write
+from .learning import now as _now
 
 CAUSES = ml.CAUSES
 LABELS = {"drive": "The drive", "software": "Software", "user": "A person", "power": "Power", "unknown": "Can't tell"}
@@ -39,6 +41,7 @@ NEW_TYPES_MAX = 40      # event IDs with no rule, shown per case (errors and war
 
 _lock = threading.RLock()
 _train = threading.Lock()
+_keeping = threading.Lock()
 _first = threading.Lock()
 
 
@@ -52,19 +55,22 @@ def models_dir() -> str:
 
 # ------------------------------------------------------------------ the three voices and the decision
 def rule_cause(it: dict) -> Optional[str]:
-    """The rules' verdict as a cause, in the words the model and the reviewer use. None for a sleep. For a hard
-    shutdown the drive comes first (as in the Power cycles tab), then software."""
+    """The rules' verdict as a cause, in the words the model and the reviewer use. None for a sleep. For a stop nobody asked for it
+    comes from the decision for the claim (lens/issues.py), so that the two never say different things. "unknown" where the log has no
+    sign of a cause: a power cut and a system drive that stops answering look the same in it."""
     t, d, s = it.get("type"), it.get("drive") or {}, it.get("software") or {}
     if t == "sleep":
         return None
     if t == "unknown":
         return "unknown"
-    if t == "hard" and d.get("cause") in ("likely", "possible"):
+    if (it.get("claim") or {}).get("cause"):
+        return it["claim"]["cause"]
+    # a stop somebody asked for, or a case analysed before LENS named issues
+    b = d.get("before") or {}
+    if t == "hard" and (d.get("cause") == "likely" or d.get("cause") == "possible" and b.get("drive_state", b.get("state")) not in issues.QUIET):
         return "drive"
     if s.get("strength") in ("confirmed", "likely", "possible"):
-        return "user" if s.get("trigger") == "user" else "software"
-    if t == "hard":
-        return "unknown" if engine.crash_text(it) else "power"
+        return {"user": "user", "battery": "power", "heat": "power"}.get(s.get("trigger"), "software")
     return "unknown"
 
 
@@ -105,7 +111,7 @@ def decide(rules: Optional[str], model: Optional[Tuple[str, float]], reviewer: O
 
 # ------------------------------------------------------------------ what the AI said about a case
 def case_ai(cid: str) -> dict:
-    d = _read(os.path.join(store._dir(cid), "ai.json"), {})
+    d = _read(os.path.join(store._dir(cid), "ai.json"), {}, sure=True)
     d = d if isinstance(d, dict) else {}
     d.setdefault("reviews", {})
     d.setdefault("summary", None)
@@ -143,40 +149,64 @@ def describe(it: dict) -> str:
     return "; ".join(parts)
 
 
-def library() -> List[dict]:
-    lib = _read(os.path.join(_ai_dir(), "library.json"), [])
-    return lib if isinstance(lib, list) else []
+library = known.library
 
 
 def confirmed_for(cid: str) -> Dict[str, dict]:
     return {e["cycle"]: e for e in library() if e.get("case") == cid}
 
 
-def confirm(cid: str, result: dict, cycle: str, cause: str, note: str = "", by: str = "", voices: dict = None) -> dict:
+class Answered(Exception):
+    """A colleague answered for this power cycle meanwhile: .entry is their answer. Nothing was changed."""
+
+    def __init__(self, entry: dict):
+        super().__init__(f"{entry.get('by') or 'A colleague'} has answered this one meanwhile: {LABELS.get(entry.get('cause'), entry.get('cause'))}")
+        self.entry = entry
+
+
+def _unseen(old: Optional[dict], seen: Optional[str], user: str) -> None:
+    """seen: when the answer was given that the page shows ("" none). Raises Answered when there is another one, of somebody else."""
+    if seen is not None and old and old.get("when") != seen and old.get("user", "") != user:
+        raise Answered(public(old))
+
+
+def confirm(cid: str, result: dict, cycle: str, cause: str, note: str = "", by: str = "", voices: dict = None, *,
+            user: str = "", seen: str = None, issue: str = "") -> dict:
     """An engineer confirms or corrects a power cycle's cause. Kept with what the model reads of it, so it stays
-    training data (and a past case for the reviewer) even after the case is deleted."""
+    training data (and a past case for the reviewer) even after the case is deleted. The last answer counts; the ones before it
+    stay with it ("before"). user: the username behind `by`; seen: see _unseen; issue: the key of the issue it was (lens/issues.py)."""
     it = next((x for x in result.get("items") or [] if x.get("id") == cycle), None)
     if not it or it.get("type") == "sleep":
         raise ValueError(f"There is no shutdown {cycle} in this case")
     if cause not in CAUSES:
         raise ValueError("The cause is one of: " + ", ".join(CAUSES))
+    what = next((x for x in (it.get("issues") or []) + (it.get("others") or []) if issue and x["key"] == issue), None)
+    if issue and not what:
+        raise ValueError("That issue is not one of this power cycle's")
     v = voices or {}
     entry = {"case": cid, "case_name": result.get("case_name") or cid, "cycle": cycle, "cycle_time": it.get("time"),
              "type": it.get("type"), "subtype": it.get("subtype"), "cause": cause, "decided": v.get("decided"),
              "rules": rule_cause(it), "sure": float(it.get("confidence") or 0), "model": v.get("model"), "reviewer": v.get("reviewer"),
-             "note": str(note or "").strip()[:500], "by": str(by or "").strip()[:120], "when": _now(),
-             "features": ml.features(it), "fv": ml.FEATURES_V, "desc": describe(it), "demo": store._is_demo(result.get("input_paths"))}
+             "note": str(note or "").strip()[:500], "by": str(by or "").strip()[:120], "user": user, "when": _now(),
+             "features": ml.features(it), "fv": ml.FEATURES_V, "desc": describe(it), "demo": store._is_demo(result.get("input_paths")),
+             "issue": {"key": what["key"], "name": what["name"]} if what else None}
     with _lock:
-        lib = [e for e in library() if not (e.get("case") == cid and e.get("cycle") == cycle)] + [entry]
-        _write(os.path.join(_ai_dir(), "library.json"), lib)
+        lib = library()
+        old = next((e for e in lib if e.get("case") == cid and e.get("cycle") == cycle), None)
+        _unseen(old, seen, user)
+        if old and (old.get("cause"), old.get("user", ""), old.get("by")) != (cause, user, entry["by"]):
+            entry["before"] = ((old.get("before") or []) + [{k: old.get(k) for k in ("cause", "by", "user", "when", "note")}])[-10:]
+        lib = [e for e in lib if e is not old] + [entry]
+        _write(os.path.join(_ai_dir(), "library.json"), lib, sure=True)
     return entry
 
 
-def unconfirm(cid: str, cycle: str) -> bool:
+def unconfirm(cid: str, cycle: str, *, user: str = "", seen: str = None) -> bool:
     with _lock:
         lib = library()
+        _unseen(next((e for e in lib if e.get("case") == cid and e.get("cycle") == cycle), None), seen, user)
         keep = [e for e in lib if not (e.get("case") == cid and e.get("cycle") == cycle)]
-        _write(os.path.join(_ai_dir(), "library.json"), keep)
+        _write(os.path.join(_ai_dir(), "library.json"), keep, sure=True)
     return len(keep) < len(lib)
 
 
@@ -186,7 +216,7 @@ def similar(f: Dict[str, float], n: int = 3, exclude: Tuple[str, str] = None) ->
     tells = ml.rarity([e["features"] for e in lib] + [f])
     out = [(a, e) for e in lib for a in [ml.alike(f, e["features"], tells)] if a >= 0.35]
     out.sort(key=lambda x: -x[0])
-    return [{**{k: e.get(k) for k in ("case", "case_name", "cycle", "cause", "note", "by", "desc")}, "similarity": round(s, 2)}
+    return [{**{k: e.get(k) for k in ("case", "case_name", "cycle", "cause", "note", "by", "desc", "issue")}, "similarity": round(s, 2)}
             for s, e in out[:n]]
 
 
@@ -234,9 +264,11 @@ def _weight(confidence) -> float:
     return round(0.3 + 0.7 * float(confidence or 0), 3)
 
 
-def case_examples(cid: str, result: dict = None) -> List[dict]:
+def case_examples(cid: str, team: Dict[str, str] = None) -> List[dict]:
     """The rules' verdicts on a case's power cycles as silver examples [{"cycle", "f", "cause", "w"}], kept in
-    cases/<id>/features.json beside the result they were made from."""
+    cases/<id>/features.json beside the result they were made from. team: whose problem the team says each issue is (known.causes):
+    a name an engineer gave an issue teaches the model wherever that issue was logged."""
+    team = known.causes() if team is None else team
     d = store._dir(cid)
     try:
         size = os.path.getsize(os.path.join(d, "result.json"))
@@ -244,17 +276,19 @@ def case_examples(cid: str, result: dict = None) -> List[dict]:
         return []
     p = os.path.join(d, "features.json")
     hit = _read(p, None)
-    if isinstance(hit, dict) and hit.get("v") == ml.FEATURES_V and hit.get("size") == size:
+    if isinstance(hit, dict) and hit.get("v") == ml.FEATURES_V and hit.get("size") == size \
+            and hit.get("team") == {k: team[k] for k in hit.get("issues") or [] if k in team}:
         return hit.get("items") or []
-    result = result or store.load_result(cid)
+    result = store.load_result(cid)
     if not result:
         return []
-    result = engine.upgrade(result)
+    result = known.put(engine.upgrade(result), cid, pcs=False)
+    keys = sorted({x["key"] for it in result.get("items") or [] for x in (it.get("issues") or []) + (it.get("others") or [])})
     items = [{"cycle": it["id"], "f": ml.features(it), "cause": rule_cause(it), "sure": float(it.get("confidence") or 0),
               "w": _weight(it.get("confidence"))}
              for it in result.get("items") or [] if it.get("type") != "sleep"]
     try:
-        _write(p, {"v": ml.FEATURES_V, "size": size, "items": items})
+        _write(p, {"v": ml.FEATURES_V, "size": size, "issues": keys, "team": {k: team[k] for k in keys if k in team}, "items": items})
     except OSError:
         pass
     return items
@@ -272,10 +306,10 @@ def dataset() -> Tuple[List[dict], List[dict]]:
     """(silver: every power cycle of the saved cases with what the rules and the AI reviewer said of it, gold: the engineers'
     answers). A power cycle an engineer answered for is gold only."""
     cases, gold = _real(store.list_cases(), [e for e in library() if isinstance(e.get("features"), dict) and e.get("cause") in CAUSES])
-    taken, silver = {(e.get("case"), e.get("cycle")) for e in gold}, []
+    taken, silver, team = {(e.get("case"), e.get("cycle")) for e in gold}, [], known.causes()
     for c in cases:
         said = case_ai(c["id"])["reviews"]
-        for x in case_examples(c["id"]):
+        for x in case_examples(c["id"], team):
             if x.get("cause") and (c["id"], x["cycle"]) not in taken:
                 rv = said.get(x["cycle"])
                 silver.append({"f": x["f"], "w": float(x["w"]), "sure": float(x.get("sure") or 0), "rules": x["cause"],
@@ -348,44 +382,72 @@ def _gold(entries: List[dict]) -> List[tuple]:
     return [(e["features"], e["cause"], GOLD_W) for e in entries]
 
 
-def retrain(reason: str = "") -> dict:
-    """Train a new model on everything, check it, then promote it or keep the one in use. It has to pass every check:
+def prepare(reason: str = "") -> dict:
+    """Train a new model on everything and check it, for keep(). It is put in use only when it passes every check:
       * the power cycles engineers answered for since the model in use was made: trained without those answers, at least as
         many right as the one in use (neither saw them; both saw what the rules said of these power cycles);
       * their older answers: none fewer right than before;
       * the verdicts the rules are sure of, where no engineer has corrected them on one like it: about as much agreement."""
+    at = _now()                       # an answer from here on is not in it
+    silver, gold = dataset()
+    if not silver and not gold:
+        raise ValueError("Nothing to learn from yet: analyse a case first")
+    folder = models_dir()
+    ix, cur = ml.versions(folder), ml.current(folder)
+    cur_entry = next((e for e in ix["versions"] if e["v"] == ix.get("current")), None) if cur else None
+    model = ml.train(examples(silver, gold))
+    check, promote = None, True
+    if cur:
+        fresh = [e for e in gold if _ts(e.get("when")) > _ts(cur_entry.get("time"))]
+        older = [e for e in gold if e not in fresh]
+        sure = _uncontested([x for x in silver if x["sure"] >= SURE], gold)
+        new_a, old_a = _agree(model, sure), _agree(cur, sure)
+        new_o, old_o = ml.right(model, _gold(older)), ml.right(cur, _gold(older))
+        promote = new_a >= old_a - 0.02 and new_o >= old_o
+        if fresh:
+            cand = ml.train(examples(silver + _unanswered(fresh), older))
+            new, old = ml.right(cand, _gold(fresh)), ml.right(cur, _gold(fresh))
+            check = {"on": f"the {len(fresh)} power cycle{'s' if len(fresh) > 1 else ''} engineers confirmed since v{cur_entry['v']}",
+                     "n": len(fresh), "new": new, "old": old, "old_v": cur_entry["v"]}
+            if promote and new < old:
+                promote = False
+            elif not promote:
+                check["lost"] = "older answers of engineers" if new_o < old_o else "verdicts the rules are sure of"
+        else:
+            check = {"on": "the verdicts the rules are sure of (nothing newly confirmed)", "n": len(sure), "new": round(new_a, 3),
+                     "old": round(old_a, 3), "old_v": cur_entry["v"], "share": True}
+    meta = {"silver": len(silver), "gold": len(gold), "features": len(model.w), "fv": ml.FEATURES_V, "agree_rules": round(_agree(model, silver), 3),
+            "gold_right": ml.right(model, _gold(gold)), "check": check, "reason": reason, "unseen": unseen(silver, gold)}
+    return {"model": model, "meta": meta, "promote": promote, "at": at, "against": ix.get("current")}
+
+
+def keep(made: dict) -> Optional[dict]:
+    """Put a prepared model among the versions, and in use when it passed its checks. None: another version was put in use since it
+    was checked against the one before."""
+    with _keeping:
+        if made["against"] != ml.versions(models_dir()).get("current"):
+            return None
+        return {"promoted": made["promote"], "entry": ml.save(models_dir(), made["model"], made["meta"], made["promote"], made["at"])}
+
+
+def retrain(reason: str = "") -> dict:
+    """Train a new model now, here."""
     with _train:
-        silver, gold = dataset()
-        if not silver and not gold:
-            raise ValueError("Nothing to learn from yet: analyse a case first")
-        folder = models_dir()
-        ix, cur = ml.versions(folder), ml.current(folder)
-        cur_entry = next((e for e in ix["versions"] if e["v"] == ix.get("current")), None) if cur else None
-        model = ml.train(examples(silver, gold))
-        check, promote = None, True
-        if cur:
-            fresh = [e for e in gold if (e.get("when") or "") > cur_entry.get("time", "")]
-            older = [e for e in gold if e not in fresh]
-            sure = _uncontested([x for x in silver if x["sure"] >= SURE], gold)
-            new_a, old_a = _agree(model, sure), _agree(cur, sure)
-            new_o, old_o = ml.right(model, _gold(older)), ml.right(cur, _gold(older))
-            promote = new_a >= old_a - 0.02 and new_o >= old_o
-            if fresh:
-                cand = ml.train(examples(silver + _unanswered(fresh), older))
-                new, old = ml.right(cand, _gold(fresh)), ml.right(cur, _gold(fresh))
-                check = {"on": f"the {len(fresh)} power cycle{'s' if len(fresh) > 1 else ''} engineers confirmed since v{cur_entry['v']}",
-                         "n": len(fresh), "new": new, "old": old, "old_v": cur_entry["v"]}
-                if promote and new < old:
-                    promote = False
-                elif not promote:
-                    check["lost"] = "older answers of engineers" if new_o < old_o else "verdicts the rules are sure of"
-            else:
-                check = {"on": "the verdicts the rules are sure of (nothing newly confirmed)", "n": len(sure), "new": round(new_a, 3),
-                         "old": round(old_a, 3), "old_v": cur_entry["v"], "share": True}
-        meta = {"silver": len(silver), "gold": len(gold), "features": len(model.w), "agree_rules": round(_agree(model, silver), 3),
-                "gold_right": ml.right(model, _gold(gold)), "check": check, "reason": reason, "unseen": unseen(silver, gold)}
-        entry = ml.save(folder, model, meta, promote)
-        return {"promoted": promote, "entry": entry}
+        while True:
+            out = keep(prepare(reason))
+            if out:
+                return out
+
+
+later: Optional[Callable] = None      # a LENS that serves a team trains in a process of its own: Trainer.wake (lens/work.py)
+
+
+def learn(reason: str) -> Optional[dict]:
+    """Train the model now; for a team, soon and in the background: None then, and everybody goes on with the one in use."""
+    if later:
+        later(reason)
+        return None
+    return retrain(reason)
 
 
 def unseen(silver: List[dict], gold: List[dict]) -> Optional[dict]:
@@ -417,13 +479,25 @@ def retrain_if_due() -> Optional[dict]:
     last = ix["versions"][-1]
     silver, gold = dataset()
     if pending() >= RETRAIN_AFTER or len(silver) + len(gold) >= GROWN * max(1, last.get("silver", 0) + last.get("gold", 0)):
-        return retrain("the saved cases have grown")
+        return learn("the saved cases have grown")
     return None
 
 
+_up_to_date: set = set()              # the models folders looked at since LENS started
+
+
 def ensure_model() -> Optional[ml.Model]:
-    """The model in use; the first one is trained the first time it is needed."""
-    m = ml.current(models_dir())
+    """The model in use; the first one is trained the first time it is needed, and another one once after an update of LENS that
+    reads power cycles in a new way."""
+    m, folder = ml.current(models_dir()), models_dir()
+    if m is not None and folder not in _up_to_date:
+        _up_to_date.add(folder)
+        if ml.versions(folder)["versions"][-1].get("fv") != ml.FEATURES_V:
+            try:
+                learn("LENS was updated")
+            except ValueError:            # no case left to learn from: the one in use stays
+                pass
+            m = ml.current(folder)
     if m is None:
         with _first:   # one first model, however many requests ask for it at once
             m = ml.current(models_dir())
@@ -438,9 +512,38 @@ def ensure_model() -> Optional[ml.Model]:
 
 def pending() -> int:
     """Confirmations made since the last training (promoted or not: a candidate kept aside was checked on them too)."""
+    return len(_since_training())
+
+
+def _since_training() -> List[float]:
     vs = ml.versions(models_dir())["versions"]
-    since = vs[-1]["time"] if vs else ""
-    return sum(1 for e in library() if e.get("when", "") > since)
+    since = _ts(vs[-1]["time"]) if vs else 0.0
+    return [t for t in (_ts(e.get("when")) for e in library()) if t > since]
+
+
+def waits() -> float:
+    """For how many seconds the oldest answer that the model has not learned from has waited; 0 when there is none."""
+    new = _since_training()
+    return max(0.0, time.time() - min(new)) if new and ml.versions(models_dir())["versions"] else 0.0
+
+
+def version() -> Optional[int]:
+    """The model everybody uses now."""
+    return ml.versions(models_dir()).get("current")
+
+
+def mark(cid: str) -> Optional[str]:
+    """Another one once the AI, an engineer or the learning has said something new about this case; None when it was deleted."""
+    if not os.path.isfile(os.path.join(store._dir(cid), "result.json")):
+        return None
+    out = []
+    for p in (os.path.join(store._dir(cid), "result.json"), os.path.join(store._dir(cid), "ai.json"),
+              os.path.join(_ai_dir(), "library.json"), known.path(), catalog.learned_path()):
+        try:
+            out.append(f"{os.stat(p).st_mtime_ns:x}")
+        except OSError:
+            out.append("0")
+    return "-".join(out + [str(version())])
 
 
 def model_card() -> dict:
@@ -469,9 +572,12 @@ def _rows(cid: str, result: dict, only: str = None) -> List[dict]:
         rv = state["reviews"].get(it["id"])
         c = conf.get(it["id"])
         dec = decide(rc, (mv["cause"], mv["p"]) if mv else None, rv, c)
+        if dec["cause"] == rc == "drive" and it.get("claim") and it["claim"]["to"] == "away":
+            dec["label"] = "Another drive"          # not the one the claim is about
         rows.append({"id": it["id"], "time": it.get("time"), "type": it.get("type"), "subtype": it.get("subtype"),
                      "rules": {"cause": rc, "confidence": it.get("confidence"), "needs_review": bool(it.get("needs_review"))},
-                     "model": mv, "reviewer": rv, "decision": dec, "confirmed": public(c) if c else None})
+                     "model": mv, "reviewer": rv, "decision": dec, "confirmed": public(c) if c else None,
+                     "issues": it.get("issues") or [], "others": it.get("others") or [], "claim": it.get("claim")})
     return rows
 
 

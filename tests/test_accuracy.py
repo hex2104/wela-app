@@ -272,7 +272,7 @@ class TestWhat41Says(unittest.TestCase):
                            (ev("2026-01-01T10:00:20Z", KP, 506, Reason=1), {"ConnectedStandbyInProgress": "true"})):
             with self.subTest(enter.eid):
                 t = self.day(enter, PowerButtonTimestamp=filetime("2026-01-01T10:00:19Z"), **k41)
-                self.assertEqual((t["type"], t["subtype"]), ("hard", "Power lost during sleep/hibernate"))
+                self.assertEqual((t["type"], t["subtype"]), ("hard", "Did not wake from sleep/hibernate"))
                 t = self.day(enter, PowerButtonTimestamp=filetime("2026-01-01T11:58:00Z"), **k41)       # pressed when it would not wake
                 self.assertEqual((t["type"], t["subtype"]), ("hard", "Power button long-press - did not wake from sleep"))
 
@@ -331,9 +331,9 @@ class TestWhat41Says(unittest.TestCase):
 class TestWindowsEvidence(unittest.TestCase):
     def test_event_41s_newer_fields(self):
         for fields, sub in (({"LongPowerButtonPressDetected": "true"}, "Power button long-press"),
-                            ({"ConnectedStandbyInProgress": "true"}, "Power lost during sleep/hibernate"),
+                            ({"ConnectedStandbyInProgress": "true"}, "Did not wake from sleep/hibernate"),
                             ({"BugcheckInfoFromEFI": "true"}, "Crash (bugcheck)"),
-                            ({"SleepInProgress": "true"}, "Power lost during sleep/hibernate"),
+                            ({"SleepInProgress": "true"}, "Did not wake from sleep/hibernate"),
                             ({"LongPowerButtonPressDetected": "false", "ConnectedStandbyInProgress": "false"}, "Power loss")):
             with self.subTest(fields):
                 t = cycles(run(BASE() + [ev("2026-01-01T10:00:00Z", SCM, 7036)] + hard_boot(**fields)))[1]

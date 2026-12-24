@@ -14,6 +14,7 @@ import time
 from typing import Dict, List, Optional
 
 from . import parser, store
+from .disk import write_json
 from .models import iso
 
 FILE = "messages.json"
@@ -31,11 +32,15 @@ def known(case_id: str) -> Dict[tuple, str]:
     return store.messages(case_id) if store.note(case_id, FILE).get("state") == "done" else {}
 
 
-def plan(case_id: str, result: dict, had: bool = False) -> None:
-    """Note which of a new case's logs were read without their words: only wevtutil leaves them out. had: they are known."""
+def plan(case_id: str, result: dict, had: bool = False, into: str = None) -> None:
+    """Note which of a new case's logs were read without their words: only wevtutil leaves them out. had: they are known.
+    into: the folder the case is being made in (store.save)."""
     files = [s["path"] for s in result.get("sources") or [] if s.get("reader") == "wevtutil" and s.get("events")]
-    if files or store.note(case_id, FILE):
-        store.note(case_id, FILE, {"state": "none" if not files else "done" if had else "todo", "files": files})
+    note = {"state": "none" if not files else "done" if had else "todo", "files": files}
+    if into:
+        write_json(os.path.join(into, FILE), note)
+    elif files or store.note(case_id, FILE):
+        store.note(case_id, FILE, note)
 
 
 def start(case_id: str) -> dict:
@@ -109,7 +114,7 @@ def _add(case_id: str, note: dict, run: dict, tick) -> dict:
     """Read every log's words, then write them into the case. -> what messages.json says of it"""
     t0 = time.time()
     words, same, errors = {}, {}, []             # the same sentence is logged thousands of times: kept once
-    files = [p for p in note.get("files") or [] if os.path.isfile(p)]
+    files = [p for p in store.logs(case_id, note.get("files") or []) if os.path.isfile(p)]
     run["files"] = len(files)
     for path in files:
         try:
@@ -145,4 +150,4 @@ def one(case_id: str, e: dict) -> Optional[str]:
 
 
 def _files(case_id: str) -> List[str]:
-    return [p for p in store.note(case_id, FILE).get("files") or [] if isinstance(p, str)]
+    return store.logs(case_id, store.note(case_id, FILE).get("files") or [])

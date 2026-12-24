@@ -212,7 +212,11 @@ REFERENCE = [
     ["s", "Display", 4101, "Display driver recovered",
      "The graphics driver stopped responding and Windows restarted it. Repeated ones can freeze the screen."],
     ["s", "Microsoft-Windows-Resource-Exhaustion-Detector", 2004, "Low on memory",
-     "Windows found a low virtual-memory condition; the programs using the most are named."],
+     "Memory and page files together were nearly used up. Names the programs that hold the most, and how much the kernel holds."],
+    ["s", "Srv", 2019, "Kernel memory ran out",
+     "The kernel's nonpaged pool was empty: a driver holds too much of it. The PC can stop answering."],
+    ["s", "Srv", 2020, "Kernel memory ran out",
+     "The kernel's paged pool was empty: a driver holds too much of it. The PC can stop answering."],
     ["s", "Microsoft-Windows-WindowsUpdateClient", 19, "Update installed", "Windows installed an update (named)."],
     ["s", "Microsoft-Windows-WindowsUpdateClient", 20, "Update failed", "An update failed to install; the error code is given."],
     ["s", "Microsoft-Windows-WindowsUpdateClient", 21, "Restart needed for updates",
@@ -254,12 +258,13 @@ REFERENCE = [
      "A program crashed. Names the program, the module that failed and the exception code (0xc0000005 = access "
      "violation)."],
     ["a", "Application Error", 1005, "App closed: its file could not be read",
-     "Windows could not read a program's file (network, disk or storage driver problem) and closed the program. Can "
-     "point at the drive."],
+     "Windows could not read a program's file (network, disk or storage driver problem) and closed the program. Names the "
+     "file and the error; for a file on the PC's own drive LENS counts it as a drive problem."],
     ["a", "Application Hang", 1002, "App hung", "A program stopped responding and was closed."],
     ["a", "Windows Error Reporting", 1001, "Error report",
      "Windows Error Reporting handled a problem. Event Name says what: APPCRASH (crash), AppHangB1 (hang), BlueScreen, "
-     "LiveKernelEvent (a driver or hardware problem that did not crash the PC)..."],
+     "LiveKernelEvent (a driver or hardware problem that did not crash the PC), RADAR_PRE_LEAK_64 (Windows' leak detection: "
+     "the app named keeps taking memory and does not give it back)..."],
     ["a", ".NET Runtime", 1026, ".NET app crashed", "A .NET program ended with an unhandled exception (named)."],
     ["a", "MsiInstaller", 1033, "Software installed", "Windows Installer installed a product (status 0 = success)."],
     ["a", "MsiInstaller", 1034, "Software removed", "Windows Installer removed a product."],
@@ -293,6 +298,14 @@ REFERENCE = [
     ["a", "Microsoft-Windows-User Profiles Service", 1532, "User profile service stopped", _ROUTINE],
     ["a", "SecurityCenter", 15, "Antivirus status updated", _ROUTINE],
     ["a", "VSS", 8224, "Volume Shadow Copy idle stop", "The shadow copy service stopped after being idle. Normal."],
+    ["a", "ESENT", 507, "Slow disk", "A read from a database file took very long; the event gives the seconds and the file. Its text names "
+     "faulty hardware. After a sleep the time can be the sleep's: LENS leaves those out."],
+    ["a", "ESENT", 508, "Slow disk", "A write to a database file took very long; the event gives the seconds and the file. Its text names "
+     "faulty hardware. After a sleep the time can be the sleep's: LENS leaves those out."],
+    ["a", "ESENT", 509, "Slow disk", "Reads from a database file keep taking very long (507 again and again)."],
+    ["a", "ESENT", 510, "Slow disk", "Writes to a database file keep taking very long (508 again and again)."],
+    ["a", "ESENT", 533, "Slow disk", "A read or write of a database file was still not finished after the seconds the event gives. Its text "
+     "names faulty hardware."],
     ["a", "ESENT", 916, "Database engine notice", _ROUTINE],
     ["a", "Microsoft-Windows-Defrag|Defrag", 258, "Drive optimized",
      "Storage Optimizer finished: defragmentation on hard disks, TRIM ('retrim') on SSDs. Routine maintenance."],

@@ -2,7 +2,8 @@
 
   review   the LLM reviewer: one power cycle, from its own lists only - the power signals, the drive's events and the
            apps' around it - each event tagged E1, E2 ... - with the most similar power cycles engineers confirmed
-           before (past cases P1, P2 ...). The AI gives a verdict, a cause and reasons citing those tags. LENS checks
+           before (past cases P1, P2 ...) and the issues LENS found by name (I1, I2 ...: lens/issues.py). The AI gives a
+           verdict, a cause, the issue it was, reasons citing those tags, and what to decide about the drive. LENS checks
            every citation against what it sent; lens/decision.py sets the AI's cause beside the rules' and the model's.
            The AI is not told the rules' verdict: a second opinion, not an echo.
   explain  the event learner: what an event ID in the case means, its category and severity, beside what LENS knows.
@@ -18,7 +19,7 @@ from __future__ import annotations
 import re
 from typing import Dict, List, Optional
 
-from . import ai, brief, catalog, decision, reference
+from . import ai, brief, catalog, decision, issues, reference
 from .confidence import explain as why_confidence
 from .confidence import percent
 from .engine import account_kind, last_sign
@@ -107,6 +108,8 @@ def _task(text: str) -> str:
 # every answer about a case: what the log shows, or that it does not show it
 PLAIN = ("Write what the log shows as facts. Where it does not show something, write that the log does not show it. "
          "Never write likely, possibly, probably, maybe, perhaps, might or may have.")
+HEDGE = re.compile(r"\b(?:un)?likely\b|\b(?:possib|probab|presumab)ly\b|\b(?:maybe|perhaps|might|suspected|seems?|appears? to)\b|\b(?:may|could) (?:be|have)\b", re.I)
+SAID = 400             # characters of a sentence the AI writes for the claim
 
 
 # ------------------------------------------------------------------ review: the LLM reviewer
@@ -115,44 +118,67 @@ def lens_cause(it: dict) -> str:
     return decision.rule_cause(it) or "unknown"
 
 
-def review(result: dict, cycle_id: str, mask: bool = True, past: List[dict] = None) -> dict:
-    """past: confirmed power cycles like this one (decision.similar), shown as examples."""
+def issue_lines(xs: List[dict], by_idx: Dict[int, str] = None) -> tuple:
+    """Issues by name as the AI reads them, tagged I1, I2 ... -> (lines, {tag: {"key", "name", "event": its E tag}})."""
+    out, got = [], {}
+    for i, x in enumerate(xs, 1):
+        t, like, seen, e = x.get("team"), x.get("like"), x.get("seen"), (by_idx or {}).get(x.get("idx"))
+        team = f'the team knows it as "{t["name"]}"' + (f" ({t['ticket']})" if t.get("ticket") else "") + (f", cause: {t['cause']}" if t.get("cause") else "") if t else \
+            f'the team had this kind before: {like["issue"]}, "{like["name"]}"' if like else ""
+        out.append(" | ".join(c for c in (f"I{i}", x["name"], x.get("facts") or "", issues.when(x) if "ago_s" in x else "", issues.counted(x),
+                                          f"also on {seen['pcs']} other PC{'s' if seen['pcs'] > 1 else ''}" if seen else "", team,
+                                          f"power cycles {', '.join(x['at'][:12])}" if x.get("at") else "", f"event {e}" if e else "") if c))
+        got[f"I{i}"] = {"key": x["key"], "name": x["name"], "event": e}
+    return out, got
+
+
+def review(result: dict, cycle_id: str, mask: bool = True, past: List[dict] = None, rows: Dict[int, dict] = None) -> dict:
+    """past: confirmed power cycles like this one (decision.similar), shown as examples. rows: the events LENS has no rule for that
+    came right before it (it["others"]), as the case's lists show them: {event idx: row}, with what Windows wrote."""
     it = next((x for x in result.get("items") or [] if x.get("id") == cycle_id), None)
     if not it:
         raise ValueError(f"There is no power cycle {cycle_id or '(none chosen)'} in this case")
     m = Masker(result, mask)
-    out, tags, by_idx = cycle_block(it)
+    out, tags, by_idx = cycle_block(it, rows)
+    named, known = issue_lines((it.get("issues") or []) + (it.get("others") or []), by_idx)
+    if named:
+        out += ["\nISSUES BY NAME - what came right before it, and how often each came before this PC's hard shutdowns and normal stops"] + named
     past_lines = []
     for i, p in enumerate(past or [], 1):
-        note = f' | engineer\'s note: "{_clip(p.get("note"), 200)}"' if p.get("note") else ""
+        note = (f" | it was: {p['issue'].get('name')}" if p.get("issue") else "") + (f' | engineer\'s note: "{_clip(p.get("note"), 200)}"' if p.get("note") else "")
         past_lines.append(f"P{i} | similarity {p.get('similarity')} | {p.get('desc')} | confirmed cause: {p.get('cause')}{note}")
     if past_lines:
         out += ["\nPAST CASES - similar power cycles from earlier cases, their cause confirmed by an engineer; examples "
                 "only: judge this power cycle by its own events"] + past_lines
     data = m("\n".join(out))
     prompt = data + _task(f"""
-You are the second opinion on power cycle {it['id']}. From the events above only, decide:
+You are the second opinion on power cycle {it['id']} for a team that decides on warranty claims against the SSD. From the events above only, decide:
 - verdict: what kind of power cycle it was - "shutdown" (an orderly power-off), "restart", "hard" (a hard shutdown:
   power lost, a hang, a crash or a forced reset, with no clean stop), "sleep" (sleep, hibernate or modern standby, then
   a wake) or "unknown";
-- cause: what the events point to - "drive" (the storage drive), "software" (an app, update, installer or
-  service), "user" (a person chose to shut down or restart), "power" (power lost or held down, with no sign of a drive
-  or software problem) or "unknown";
+- cause: what the events point to - "drive" (the storage drive), "software" (an app, a driver, an update, an installer or
+  a service), "user" (a person chose to shut down, restart or crash it), "power" (events say so: the battery was empty, the PC too
+  hot) or "unknown" (no event shows a cause: a power cut, a hang and a system drive that stops answering all leave none);
+- issue: the issue by name above that explains it, by its tag ("I1"), or "none" when none of them does. What comes as often
+  before normal stops explains nothing;
+- decision: one sentence, 30 words at most, for the engineer who decides on the claim: does the drive stay in the claim, or
+  what else was it and who takes it up;
 - confidence: from 0 to 1.
 Reply with JSON only, in exactly this shape:
-{{"verdict": "hard", "cause": "unknown", "confidence": 0.5, "reasons": [{{"text": "one short sentence", "events": ["E1"]}}], "technical_summary": "two or three sentences for an engineer", "simple_summary": "one or two plain sentences for someone who is not an engineer"}}
+{{"verdict": "hard", "cause": "unknown", "issue": "none", "confidence": 0.5, "reasons": [{{"text": "one short sentence", "events": ["E1"]}}], "decision": "one sentence", "technical_summary": "two or three sentences for an engineer", "simple_summary": "one or two plain sentences for someone who is not an engineer"}}
 {PLAIN}
 Give at most 5 reasons. Every reason cites at least one event by its tag, and only tags listed above (E1, E2 ...: never
-a past case's P1).""")
-    return {"prompt": prompt, "tags": {t: m(x) for t, x in tags.items()}, "idx": {t: i for i, t in by_idx.items()},
+a past case's P1 or an issue's I1).""")
+    return {"prompt": prompt, "tags": {t: m(x) for t, x in tags.items()}, "idx": {t: i for i, t in by_idx.items()}, "issues": known,
             "masked": m.legend(data), "cycle": it["id"], "past": past or [],
             "lens": {"verdict": it.get("type"), "cause": lens_cause(it), "confidence": it.get("confidence"),
                      "subtype": it.get("subtype"), "needs_review": bool(it.get("needs_review"))}}
 
 
-def cycle_block(it: dict):
+def cycle_block(it: dict, rows: Dict[int, dict] = None):
     """One power cycle as the AI reads it - its times, power signals and its own lists (drive before and after, apps
-    before and after), each event on a line tagged E1, E2 ... -> (lines, {tag: line}, {event idx: tag})."""
+    before and after, other warnings and errors before: rows, see review), each event on a line tagged E1, E2 ...
+    -> (lines, {tag: line}, {event idx: tag})."""
     tags, by_idx, out = {}, {}, []
 
     def line(e: dict, cells: List[str]) -> None:
@@ -225,6 +251,14 @@ def cycle_block(it: dict):
     drive_list(d.get("before"), True)
     drive_list(d.get("after"), False)
     app_list(sw.get("before"), True)
+    rest = sorted((x for x in (it.get("issues") or []) + (it.get("others") or []) if x["kind"] in issues.UNNAMED and x.get("ago_s") is not None),
+                  key=lambda x: -x["ago_s"])
+    if rest:
+        out.append(f"\nOTHER WARNINGS AND ERRORS - last {round((sw.get('window_s') or 900) / 60)} min before {off}; LENS has no rule for these")
+        for x in rest:
+            r = (rows or {}).get(x["idx"]) or {}
+            line({"idx": x["idx"]}, [f"{-x['ago_s']:+.1f} s", _level(r) if r else "", f"{_prov(x['provider'])} {x['eid']}", x["name"],
+                                     _clip(r.get("msg") or r.get("text"))])
     app_list(sw.get("after"), False)
     return out, tags, by_idx
 
@@ -288,6 +322,17 @@ def check_review(answer: str, q: dict) -> dict:
     if found < cited:
         n = cited - found
         problems.append(f"{n} cited event{'s are' if n > 1 else ' is'} not in this power cycle's lists")
+    said = re.search(r"\bI\d+\b", str(obj.get("issue") or "").upper())
+    what = q.get("issues", {}).get(said.group(0)) if said else None
+    if said and not what:
+        problems.append("The issue it names is not one of this power cycle's")
+    elif what and what["event"] and what["event"] not in {e["tag"] for r in reasons for e in r["events"]}:
+        problems.append("It names an issue, but none of its reasons cites that issue's event")
+    # what it says for the claim is shown only when every citation holds, and it says what was logged, without a guess
+    claim = " ".join(str(obj.get("decision") or "").split())
+    if HEDGE.search(claim):
+        problems.append("What it says for the claim is a guess: LENS's own line stands")
+    sound = bool(claim and reasons and found == cited and not problems and len(claim) <= SAID)
     agree_v = v == lens["verdict"]
     agree_c = None if "unknown" in (c, lens["cause"]) else c == lens["cause"]
     if not agree_v:
@@ -299,7 +344,8 @@ def check_review(answer: str, q: dict) -> dict:
             "reasons": reasons, "cited": cited, "found": found, "lens": lens,
             "agree": {"verdict": agree_v, "cause": agree_c}, "decision": "agree" if not problems else "review",
             "problems": problems, "technical": str(obj.get("technical_summary") or ""),
-            "simple": str(obj.get("simple_summary") or "")}
+            "simple": str(obj.get("simple_summary") or ""), "issue": {"key": what["key"], "name": what["name"]} if what else None,
+            "for_claim": claim if sound else ""}
 
 
 # ------------------------------------------------------------------ explain: the event learner
@@ -335,7 +381,7 @@ def explain(result: dict, row: dict, example: dict = None, mask: bool = True, ag
     prompt = body + _task("""
 Explain what this event ID means, and how much it matters when judging why a PC shut down, restarted, crashed or
 slept, and whether its NVMe drive was involved. Reply with JSON only, in exactly this shape:
-{"title": "a name of at most 6 words", "meaning": "one or two sentences", "category": "service", "severity": "info", "drive_related": false, "use": "one sentence: how a log analyser should use this event, or 'ignore'", "confidence": 0.8}
+{"title": "a name of at most 6 words", "meaning": "one or two sentences", "category": "service", "severity": "info", "drive_related": false, "use": "one sentence: what this event tells an engineer who has to decide between the drive, an app, Windows and the power supply, or 'ignore'", "confidence": 0.8}
 category is one of: power, storage, hardware, driver, app, update, service, security, other.
 severity is one of: info, warning, error, critical.
 Go by what Windows says above and by what is documented for this provider. drive_related is true only when the event is about
@@ -373,7 +419,7 @@ def check_explain(answer: str, q: dict) -> dict:
 # ------------------------------------------------------------------ summary: the AI summary
 # what a summary is made of: short bullets, the same ones every time, so it reads at a glance
 SUMMARY_FORM = PLAIN + """ Name no cause the log does not state. Name power cycles by their ID in brackets, e.g. [T5]. One sentence per bullet, 25 words at most. Reply with JSON only, in exactly this shape:
-{"technical": ["**What happened:** the pattern behind the failures", "**Logged before:** what the logs hold right before the failures and not before the normal stops", "**The drive:** what it logged, and when"], "simple": ["two or three plain bullets for a manager or a customer, without jargon"]}"""
+{"technical": ["**What happened:** the pattern behind the failures", "**Logged before:** what the logs hold right before the failures and not before the normal stops", "**The drive:** what it logged, and when", "**For the claim:** which failures keep the drive in the claim, which point away from it and at what by name, and who takes that up"], "simple": ["two or three plain bullets for a manager or a customer, without jargon: what went wrong, and what it means for the claim"]}"""
 CHECK_NEXT = ', "**Check next:** the one or two checks that would settle it"'   # for chosen power cycles; the Overview's has none
 
 
@@ -418,6 +464,10 @@ def summary(result: dict, mask: bool = True, decisions: Dict[str, dict] = None, 
         st = [d.get("status") for d in dec.values()]
         out.append(f"LENS's decision layer (its rules, its ML model and an AI reviewer): {st.count('agree') + st.count('partial')} "
                    f"verdicts agreed, {st.count('review')} where they differ and an engineer decides, {st.count('confirmed')} confirmed by an engineer.")
+    named = [x for x in result.get("issues") or [] if not ids or set(x["at"]) & set(ids)][:14]
+    if named:
+        out.append("\nISSUES BY NAME - what came right before the failures, and how often each came before hard shutdowns and before normal stops\n"
+                   + "\n".join(issue_lines(named)[0]))
     if not ids:
         out.append("\nLENS'S OWN SUMMARY (counted from its verdicts)\n" + "\n".join(f"- {x}" for x in brief.lines(brief.case(result))))
         if beside:
@@ -437,6 +487,7 @@ def summary(result: dict, mask: bool = True, decisions: Dict[str, dict] = None, 
             out.append(" | ".join([x["id"], _t(x.get("time")), f"{TYPE_WORDS.get(x.get('type'), x.get('type'))} - {x.get('subtype')}",
                                    f"drive before it: {d.get('cause_label', '?')}{hl}", f"trigger: {s.get('label', '?')}",
                                    f"confidence {percent(x)}: {why_confidence(x)}" if why_confidence(x) else f"confidence {percent(x)}"]
+                                  + ([f"for the claim: {x['claim']['lead']}. {x['claim']['text']}"] if x.get("claim") else [])
                                   + ([_dec_text(dec[x["id"]])] if x.get("id") in dec else [])))
     body = m("\n".join(out))
     what = (f"Summarize these {len(pick)} power cycles twice, as bullets: what happened to them, what they have in common and "
@@ -487,6 +538,9 @@ CHAT_STYLE = """How to answer:
 - About an error, an event ID, a bug check, a driver, the SSD, memory, firmware, power or Windows in general: explain it
   from what you know - what it is, its usual causes, how to confirm it, what to do about it - then add what this case's
   logs show about it, if anything (the event types that match the question are listed with the data when there are any).
+- Asked whose problem it is, whether the claim holds, or what to do: give the decision first - the drive stays in the claim, it
+  points away from the drive and at what by name, or the log leaves it open. Then what speaks for it and what against it, with
+  tags; then what is missing, and where it is found (the drive's SMART log, the crash dump, the app's maker).
 - Put the general part under a line "**General knowledge**", so it is never mistaken for this PC's evidence.
 - When it helps, end with "**What to check next**" and a few numbered steps.
 - Markdown: **bold**, bullet and numbered lists, a small table to compare. No HTML.
@@ -519,10 +573,10 @@ def matching_types(rows: List[dict], question: str, limit: int = 8) -> List[dict
 
 
 def chat_context(result: Optional[dict], cycle_id: str = None, mask: bool = True, decisions: Dict[str, dict] = None,
-                 question: str = "", types: List[dict] = None, beside: List[str] = None) -> dict:
-    """What a chat about a case reads: its overview, a failure beside a power cycle that passed (beside: compare.lines),
+                 question: str = "", types: List[dict] = None, beside: List[str] = None, others: Dict[int, dict] = None) -> dict:
+    """What a chat about a case reads: its overview, the issues by name, a failure beside a power cycle that passed (beside: compare.lines),
     one line per power cycle (with the decision layer's verdict), the case's event types that match the question (types:
-    store.event_ids) with what Windows wrote, and - when a power cycle is chosen - its own lists, events tagged E1 ...
+    store.event_ids) with what Windows wrote, and - when a power cycle is chosen - its own lists, events tagged E1 ... (others: see review)
     -> {"text", "tags", "idx", "ids", "masked"}."""
     if not result:
         return {"text": "", "tags": {}, "idx": {}, "ids": [], "masked": []}
@@ -542,6 +596,7 @@ def chat_context(result: Optional[dict], cycle_id: str = None, mask: bool = True
         d = dec.get(x.get("id"))
         rows.append(" | ".join([x["id"], _t(x.get("time")), f"{TYPE_WORDS.get(x.get('type'), x.get('type'))} - {x.get('subtype')}",
                                 f"rules: {lens_cause(x) if x.get('type') != 'sleep' else 'n/a'}"]
+                               + ([f"for the claim: {x['claim']['lead']}. {x['claim']['text']}"] if x.get("claim") else [])
                                + ([_dec_text(d)] if d else [])))
     head = f"\nPOWER CYCLES ({len(items)}" + (f"; {len(rows)} listed - the hard, undetermined and reviewed ones first"
                                             if len(rows) < len(items) else "") + ")"
@@ -556,8 +611,11 @@ def chat_context(result: Optional[dict], cycle_id: str = None, mask: bool = True
     tags, idx = {}, {}
     it = next((x for x in items if x.get("id") == cycle_id), None) if cycle_id else None
     if it:
-        lines, tags, by_idx = cycle_block(it)
+        lines, tags, by_idx = cycle_block(it, others)
         out += ["", "THE POWER CYCLE THIS QUESTION IS ABOUT"] + lines
+        named = issue_lines((it.get("issues") or []) + (it.get("others") or []), by_idx)[0]
+        if named:
+            out += ["\nISSUES BY NAME - what came right before it (cite their events, not their I tags)"] + named
         idx = {t: i for i, t in by_idx.items()}
     text = m("\n".join(out))
     return {"text": text, "tags": {t: m(x) for t, x in tags.items()}, "idx": idx, "ids": [x["id"] for x in items],

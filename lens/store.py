@@ -6,7 +6,10 @@ events.jsonl.gz holds the events in time order, one per line, compressed as bloc
 member, so the file is still one ordinary gzip file to any reader. events.idx.json says where each block starts and
 lists the event IDs in the case; index.json is every event's time and log for the timeline. An open case keeps only
 the compressed file, those block starts and times, and the last blocks it read: a request decodes just the blocks
-it needs, so memory stays a small fraction of the events' size however big the case.
+it needs, so memory stays a small fraction of the events' size however big the case. The cases read last stay open
+(OPEN), each with its own gate: people on different cases do not wait for one another.
+
+A case whose logs were uploaded (lens/work.py) has them in cases/<id>/logs, so the cases folder can move to another PC.
 """
 from __future__ import annotations
 
@@ -25,12 +28,14 @@ from datetime import date, datetime
 from typing import Dict, Iterable, List, Optional
 
 from . import catalog, reference
+from .disk import read_json, replace as _replace, write_json
 from .engine import _fields, channel_kind
 from .models import Event, no_gc, parse_time
 
 ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "cases")
 BLOCK = 256        # events per compressed block
 KEEP = 24          # decoded blocks kept per open case (6,144 events)
+OPEN = 8           # cases kept open
 FORMAT = 2         # events.idx.json layout
 
 
@@ -40,27 +45,81 @@ def _dir(case_id: str) -> str:
     return os.path.join(ROOT, case_id)
 
 
-def new_id(name: str) -> str:
-    slug = re.sub(r"[^A-Za-z0-9]+", "-", name or "case").strip("-")[:40] or "case"
-    return datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + slug
+_given = [0]
 
 
-def save(case_id: str, result: dict, events: List[Event], tick=None) -> None:
-    """tick(fraction of the events written), now and then, for a progress view."""
-    d = _dir(case_id)
+def stamp() -> str:
+    """The time a case's ID begins with: never the same twice, however close together two people start an analysis."""
+    with _lock:
+        _given[0] = max(int(time.time()), _given[0] + 1)
+        return datetime.fromtimestamp(_given[0]).strftime("%Y%m%d-%H%M%S")
+
+
+def _slug(name: str) -> str:
+    return re.sub(r"[^A-Za-z0-9]+", "-", name or "case").strip("-")[:40] or "case"
+
+
+def new_id(name: str, at: str = None) -> str:
+    return (at or stamp()) + "-" + _slug(name)
+
+
+_change = [f"{time.time():.0f}", 0]
+
+
+def changes() -> str:
+    """A mark that is another one once a case was added, analysed again or deleted: the pages ask for the list again then."""
+    return f"{_change[0]}-{_change[1]}"
+
+
+def save(case_id: str, result: dict, events: List[Event], tick=None, into: str = None) -> None:
+    """tick(fraction of the events written), now and then, for a progress view. into: write the case there, for put()."""
+    d = into or _dir(case_id)
     os.makedirs(d, exist_ok=True)
     p = os.path.join(d, "result.json")
     with open(p + ".tmp", "w", encoding="utf-8") as fh:
         json.dump(result, fh, ensure_ascii=False)
     _replace(p + ".tmp", p)      # whole or not at all, should LENS be closed while it writes
-    _write_summary(d, os.path.getsize(p), _summary_of(case_id, result))
+    _write_summary(d, os.path.getsize(p), _summary_of(case_id, result), result.get("issue_tally") or [])
     with no_gc():
         case = _write(d, (e.to_dict() for e in events),   # one event at a time: never a second copy of them all
                       tick and (lambda n: tick(min(1.0, n / max(1, len(events))))))
-    _commit(d)
-    with _lock:   # the case opens next: keep it instead of reading it back
-        _cache.clear()
-        _cache[case_id] = case
+    if into:
+        return _commit(d)
+    with _gate(case_id):
+        _commit(d)
+        _keep(case_id, case)      # the case opens next: no need to read it back
+    _change[1] += 1
+
+
+def put(case_id: str, made: str, again: bool = False) -> None:
+    """Move a case made elsewhere (save's into) to its place, so that nobody ever sees half of it. again: the case was
+    analysed again: its files take the place of the old ones, and what else is kept with it stays."""
+    d = _dir(case_id)
+    with _gate(case_id):
+        if not again:
+            if os.path.exists(d):
+                raise ValueError(f"There is a case {case_id} already")
+            _replace(made, d, tries=12)
+        else:
+            names = [n for n in os.listdir(made) if os.path.isfile(os.path.join(made, n))]
+            for name in sorted(names, key=lambda n: n == "result.json"):      # the result last: a page asks for it first
+                _replace(os.path.join(made, name), os.path.join(d, name), tries=12)
+            shutil.rmtree(made, ignore_errors=True)
+            if os.path.exists(os.path.join(d, "features.json")):      # the model's examples of this case are made again
+                os.remove(os.path.join(d, "features.json"))
+        with _lock:
+            _cache.pop(case_id, None)
+    _change[1] += 1
+
+
+def logs(case_id: str, paths) -> List[str]:
+    """Where a case's logs are now: as given or, uploaded ones, in the case's own folder - wherever the cases folder is by now."""
+    d, out = _dir(case_id), []
+    for p in paths:
+        if isinstance(p, str):
+            name = re.split(r"[\\/]", p)[-1]
+            out.append(next((k for k in (os.path.join(d, "logs", name), os.path.join(d, "_demo_logs", name)) if os.path.isfile(k)), p))
+    return out
 
 
 def result_bytes(case_id: str) -> Optional[bytes]:
@@ -80,12 +139,11 @@ def load_result(case_id: str) -> Optional[dict]:
         return json.load(fh)
 
 
-# ------------------------------------------------------------------ the open case
-# one case at a time; the lock makes a second request wait for the first one's read
-_lock = threading.RLock()
-_cache = {}
-_labels = {}
-_titles = {}
+# ------------------------------------------------------------------ the open cases
+_lock = threading.RLock()          # over the two lists below, never while a file is read
+_cache: "OrderedDict[str, _Case]" = OrderedDict()      # the open cases, the one read last at the end
+_gates: Dict[str, threading.RLock] = {}                # one request at a time reads a case or changes its files
+_names: tuple = ()                 # (labels, titles) for the rows' names
 _KIND = {"system": "s", "application": "a", "storport": "p"}
 _ENC = json.JSONEncoder(ensure_ascii=False, separators=(",", ":")).encode
 
@@ -122,13 +180,26 @@ class _Case:
         return out
 
 
-def _case(case_id: str) -> _Case:
+def _gate(case_id: str) -> threading.RLock:
     with _lock:
-        c = _cache.get(case_id)
-        if c is None:
-            c = _read(_dir(case_id))
-            _cache.clear()
-            _cache[case_id] = c
+        return _gates.setdefault(case_id, threading.RLock())
+
+
+def _keep(case_id: str, c: _Case) -> None:
+    with _lock:
+        _cache[case_id] = c
+        _cache.move_to_end(case_id)
+        while len(_cache) > OPEN:
+            _cache.popitem(last=False)
+
+
+def _case(case_id: str) -> _Case:
+    """The case, open. Its gate is held by whoever goes on to read its events."""
+    with _gate(case_id):
+        with _lock:
+            c = _cache.get(case_id)
+        c = c or _read(_dir(case_id))
+        _keep(case_id, c)
         return c
 
 
@@ -220,21 +291,10 @@ def _write(d: str, rows: Iterable[dict], tick=None, tmp: str = ".tmp") -> _Case:
 
 
 def _commit(d: str, tmp: str = ".tmp") -> None:
-    """Put the files _write made in place - the index last, so a half-done write is redone on the next open."""
-    with _lock:      # no request reads them meanwhile
-        for p in _paths(d):
-            _replace(p + tmp, p)
-
-
-def _replace(src: str, dst: str) -> None:
-    """os.replace, tried again for a moment: on Windows a virus scanner or a search indexer can hold a new file open."""
-    for wait in (0.05, 0.1, 0.2, 0.4, 0.8, 1.6, None):
-        try:
-            return os.replace(src, dst)
-        except PermissionError:
-            if wait is None:
-                raise
-            time.sleep(wait)
+    """Put the files _write made in place - the index last, so a half-done write is redone on the next open. The case's gate
+    is held: no request reads them meanwhile."""
+    for p in _paths(d):
+        _replace(p + tmp, p)
 
 
 # ------------------------------------------------------------------ Windows' words, added later (lens/messages.py)
@@ -245,8 +305,7 @@ def _logged(e: dict) -> str:
 
 def messages(case_id: str) -> dict:
     """The words a case already has: {(record ID, provider, event ID, time): message}."""
-    with _lock:
-        case = _case(case_id)
+    case = _case(case_id)
     return {(e.get("rid"), e["provider"], e["eid"], _logged(e)): e["msg"] for e in _lines(case) if e.get("msg")}
 
 
@@ -264,7 +323,7 @@ def add_messages(case_id: str, words: dict, tick=None) -> int:
     raise to stop. -> how many it added"""
     d = _dir(case_id)
     ev, added = _paths(d)[0], 0
-    with _lock:
+    with _gate(case_id):
         case, was = _case(case_id), os.stat(ev)
 
     def rows():
@@ -279,13 +338,14 @@ def add_messages(case_id: str, words: dict, tick=None) -> int:
 
     with no_gc():
         new = _write(d, rows(), tick, ".words")
-    with _lock:
+    with _gate(case_id):
         now = os.stat(ev) if os.path.isfile(ev) else None
         if now is None or (now.st_mtime_ns, now.st_size) != (was.st_mtime_ns, was.st_size):
             return 0
         _commit(d, ".words")
-        if case_id in _cache:
-            _cache[case_id] = new
+        with _lock:
+            if case_id in _cache:
+                _cache[case_id] = new
     return added
 
 
@@ -346,7 +406,7 @@ def event_index(case_id: str) -> dict:
 def index_bytes(case_id: str) -> bytes:
     """The timeline index as stored - JSON already."""
     d = _dir(case_id)
-    with _lock:
+    with _gate(case_id):
         _case(case_id)   # an earlier version's case gets its index here
         try:
             with open(_paths(d)[1], "rb") as fh:
@@ -359,20 +419,20 @@ def event_rows(case_id: str, i0: int, i1: int) -> List[dict]:
     """Events i0 .. i1-1 (an event's index is its place in time order), short: what each one is and says - the app or
     update it names, what the drive's driver said, else the first line of its message (Event Viewer's General text),
     else its key fields."""
-    with _lock:
+    with _gate(case_id):
         return [_row(e) for e in _case(case_id).slice(i0, i1)]
 
 
 def event_rows_at(case_id: str, ids: List[int]) -> List[dict]:
     """The same for the events with these indexes - a range's lists show events that can be far apart."""
-    with _lock:
+    with _gate(case_id):
         c = _case(case_id)
         return [_row(c.block(i // BLOCK)[i % BLOCK]) for i in ids if 0 <= i < len(c)]
 
 
 def events_around(case_id: str, i: int, n: int) -> List[dict]:
     """Event i with the n before and after it, in full."""
-    with _lock:
+    with _gate(case_id):
         return _case(case_id).slice(i - n, i + n + 1)
 
 
@@ -381,7 +441,7 @@ def find_events(case_id: str, start: str = None, end: str = None, tag: str = Non
     """Events from start to end (ISO times), only those with this tag (software / storage: then short, without their
     data), or whose text has these words; the first `limit` of them, or the last ones (limit 0: all of them)."""
     text = (text or "").lower()
-    with _lock:
+    with _gate(case_id):
         c, days = _case(case_id), {}
         i0 = bisect_left(c.ms, _ms(start, days)) if start else 0
         i1 = bisect_right(c.ms, _ms(end, days)) if end else len(c)
@@ -401,7 +461,7 @@ def find_events(case_id: str, start: str = None, end: str = None, tag: str = Non
 def rows_between(case_id: str, t0: float, t1: float) -> List[dict]:
     """The events from t0 to t1 (seconds since 1970), short, each with its time in seconds, what kind of event it is
     ("power", "drive", "app" or "") and whether it is on the highlighted vendor's drive: for comparing two power cycles."""
-    with _lock:
+    with _gate(case_id):
         c = _case(case_id)
         i0, i1 = bisect_left(c.ms, round(t0 * 1000)), bisect_right(c.ms, round(t1 * 1000))
         out = []
@@ -416,7 +476,7 @@ def rows_between(case_id: str, t0: float, t1: float) -> List[dict]:
 
 def types_between(case_id: str, t0: float, t1: float) -> Counter:
     """How many of each event there are from t0 to t1, by provider, ID and whose drive (as compare.py tells them apart)."""
-    with _lock:
+    with _gate(case_id):
         c = _case(case_id)
         out = Counter()
         for e in c.slice(bisect_left(c.ms, round(t0 * 1000)), bisect_right(c.ms, round(t1 * 1000))):
@@ -427,7 +487,7 @@ def types_between(case_id: str, t0: float, t1: float) -> Counter:
 
 def warned_between(case_id: str, t0: float, t1: float) -> Dict[str, float]:
     """The event types logged as a warning or an error from t0 to t1: "provider|ID" -> the last time (seconds)."""
-    with _lock:
+    with _gate(case_id):
         c = _case(case_id)
         i0, i1 = bisect_left(c.ms, round(t0 * 1000)), bisect_right(c.ms, round(t1 * 1000))
         return {f"{e['provider'].lower()}|{e['eid']}": c.ms[i] / 1000 for i, e in enumerate(c.slice(i0, i1), i0)
@@ -435,10 +495,11 @@ def warned_between(case_id: str, t0: float, t1: float) -> Dict[str, float]:
 
 
 def _row(e: dict) -> dict:
-    if not _labels:   # "Unclean shutdown reported (Kernel-Power 41)": the row shows the ID and provider already
+    global _names
+    if not _names:   # "Unclean shutdown reported (Kernel-Power 41)": the row shows the ID and provider already
         cfg = catalog.load_config()
-        _labels.update({k: re.sub(r"\s*\([^()]*\)$", "", v) for k, v in cfg["signal_labels"].items()})
-        _titles.update(reference.titles(cfg))
+        _names = {k: re.sub(r"\s*\([^()]*\)$", "", v) for k, v in cfg["signal_labels"].items()}, reference.titles(cfg)
+    _labels, _titles = _names
     sw, st = e.get("software"), e.get("storage")
     tag, msg, data = sw or st or {}, e.get("msg") or "", e.get("data") or {}
     text = " · ".join(x for x in (tag.get("subject"), tag.get("detail")) if x) if sw else ""
@@ -459,81 +520,85 @@ def _row(e: dict) -> dict:
 def _summary_of(case_id: str, r: dict) -> dict:
     return {"id": case_id, "name": r.get("case_name") or case_id, "computer": r.get("computer"),
             "generated": r.get("generated"), "counts": r.get("counts"), "coverage": r.get("coverage"),
-            "demo": _is_demo(r.get("input_paths"))}
+            "demo": _is_demo(r.get("input_paths")), **({"owner": r["owner"]} if r.get("owner") else {})}
 
 
 def _is_demo(paths) -> bool:
-    """Made by "Try demo data": every input is one of the demo logs LENS writes under cases/_demo_logs."""
-    demo = os.path.normcase(os.path.abspath(os.path.join(ROOT, "_demo_logs")))
-    return bool(paths) and all(os.path.normcase(os.path.dirname(os.path.abspath(str(p)))) == demo for p in paths)
+    """Made by "Try demo data": every input is one of the demo logs LENS writes under _demo_logs in the cases folder, wherever
+    that folder was then (it can have moved to another PC since)."""
+    return bool(paths) and all("_demo_logs" in re.split(r"[\\/]", str(p))[:-1] for p in paths)
 
 
 def note(case_id: str, name: str, obj=None):
     """A small JSON file kept with a case: read (obj None; {} when there is none), or written whole."""
-    p = os.path.join(_dir(case_id), name)
+    d = _dir(case_id)
     if obj is None:
-        try:
-            with open(p, "r", encoding="utf-8") as fh:
-                return json.load(fh)
-        except (OSError, ValueError):
-            return {}
-    tmp = f"{p}.{threading.get_ident()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(obj, fh, ensure_ascii=False)
-    _replace(tmp, p)
+        return read_json(os.path.join(d, name), {})
+    if not os.path.isdir(d):
+        raise FileNotFoundError(f"There is no case {case_id}")      # deleted meanwhile: it does not come back as a folder of notes
+    write_json(os.path.join(d, name), obj)
     return obj
 
 
-def _write_summary(d: str, size: int, s: dict) -> None:
-    """size: the result.json it was made from - a summary for another size is out of date."""
-    tmp = os.path.join(d, f"summary.json.{threading.get_ident()}.tmp")
+def _write_summary(d: str, size: int, s: dict, issues: list) -> None:
+    """size: the result.json it was made from - a summary for another size is out of date. issues: lens/issues.py's tally."""
     try:
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump({"size": size, "case": s}, fh, ensure_ascii=False)
-        os.replace(tmp, os.path.join(d, "summary.json"))
-    except OSError:   # read-only folder, or another request wrote it first: the list reads the result instead
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
+        write_json(os.path.join(d, "summary.json"), {"size": size, "case": s, "issues": issues})
+    except OSError:   # a read-only folder: the list reads the result instead
+        pass
 
 
-def _case_summary(case_id: str) -> Optional[dict]:
+_sums: Dict[str, tuple] = {}       # result.json -> (its size and time, the case's line, its issues): the list is asked for often
+
+
+def _case_summary(case_id: str) -> Optional[tuple]:
+    """(its size and time, the case's line in Recent cases, the issues that came before its hard shutdowns)"""
     d = os.path.join(ROOT, case_id)
     p = os.path.join(d, "result.json")
     try:
-        size = os.path.getsize(p)
+        st = os.stat(p)
     except OSError:
+        _sums.pop(p, None)
         return None
-    try:
-        with open(os.path.join(d, "summary.json"), "r", encoding="utf-8") as fh:
-            s = json.load(fh)
-        if s["size"] == size:
-            return s["case"]
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
+    size, now = st.st_size, (st.st_size, st.st_mtime_ns)
+    hit = _sums.get(p)
+    if hit and hit[0] == now:
+        return hit
+    s = read_json(os.path.join(d, "summary.json"), {})
+    if isinstance(s, dict) and s.get("size") == size and isinstance(s.get("case"), dict):
+        hit = _sums[p] = (now, s["case"], s.get("issues") or [])
+        return hit
     try:   # a case saved before summaries, or one whose result changed: read it once and keep its summary
         with open(p, "r", encoding="utf-8") as fh:
             r = json.load(fh)
     except Exception:
         return None
-    s = _summary_of(case_id, r)
-    _write_summary(d, size, s)
-    return s
+    s, issues = _summary_of(case_id, r), r.get("issue_tally") or []
+    _write_summary(d, size, s, issues)
+    hit = _sums[p] = (now, s, issues)
+    return hit
+
+
+def _all() -> List[tuple]:
+    return [s for s in (_case_summary(cid) for cid in sorted(os.listdir(ROOT), reverse=True)) if s] if os.path.isdir(ROOT) else []
 
 
 def list_cases() -> List[dict]:
     """Recent cases, newest first: one small summary.json per case, not its whole result."""
-    if not os.path.isdir(ROOT):
-        return []
-    return [s for s in (_case_summary(cid) for cid in sorted(os.listdir(ROOT), reverse=True)) if s]
+    return [s[1] for s in _all()]
 
 
-def drop_demos(keep: str) -> List[str]:
-    """The demo cases other than `keep` are deleted: running the demo again replaces it, so Recent cases holds one."""
+def tallies() -> List[tuple]:
+    """(the case's line, the issues that came before its hard shutdowns) of every case (lens/known.py)."""
+    return [s[1:] for s in _all()]
+
+
+def drop_demos(keep: str, owner: str = "") -> List[str]:
+    """The demo cases other than `keep` are deleted: running the demo again replaces it, so Recent cases holds one (of each
+    owner: a colleague's demo stays)."""
     gone = []
     for s in list_cases():
-        if s.get("demo") and s["id"] != keep:
+        if s.get("demo") and s["id"] != keep and (s.get("owner") or {}).get("user", "") == owner:
             try:
                 delete(s["id"])
                 gone.append(s["id"])
@@ -544,7 +609,9 @@ def drop_demos(keep: str) -> List[str]:
 
 def delete(case_id: str) -> None:
     d = _dir(case_id)
-    with _lock:
-        _cache.pop(case_id, None)
-    if os.path.isdir(d):
-        shutil.rmtree(d)
+    with _gate(case_id):
+        with _lock:
+            _cache.pop(case_id, None)
+        if os.path.isdir(d):
+            shutil.rmtree(d)
+    _change[1] += 1

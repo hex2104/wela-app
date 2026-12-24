@@ -121,6 +121,8 @@ def _key(e: dict) -> tuple:
 # what the apps' trigger of a hard shutdown says (engine.TRIGGER_LABELS), as a sentence, and the kind of event it rests on
 APPS = {"hang": ("Apps or services hung", "hang"), "crash": ("An app crashed", "crash"), "critical": ("A system process crashed", "critical"),
         "driver": ("The display driver stopped responding", "driver"), "service": ("A failed service asked for a restart", "reboot"),
+        "memory": ("The PC ran low on memory", "memory"), "leak": ("Windows reported a memory leak", "leak"),
+        "kernel": ("Windows reported a problem in its kernel", "kernel"),
         "battery": ("The battery ran empty", "battery"), "heat": ("The PC got too hot", "heat"),
         "update_running": ("An update was installing", ""), "install_running": ("An install was running", "")}
 

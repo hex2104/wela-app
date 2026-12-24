@@ -1,0 +1,661 @@
+"""Issues by name: what went wrong and with what, instead of "a warning before a hard shutdown".
+
+A log calls most of what matters a warning, or only information: RADAR_PRE_LEAK_64, Windows' report that an app's memory keeps
+growing, is an Information event like thousands of others. LENS goes by an event's signature - its provider, its ID and the
+fields that name the issue - never by its level, nor by its text, which is in the language of that PC.
+
+  spot     the issue one event names: its key (the same in every case), its kind and its name
+  Finder   the issues before every hard or undetermined shutdown, each counted over the whole case: before how many hard
+           shutdowns was it logged, and before how many normal stops? What comes before both tells nothing and goes last.
+           Every other warning or error of those minutes is listed too, so that an engineer can name it: from then on LENS
+           finds it in every case (lens/known.py)
+  decide   what the log means for the claim, in a sentence, and what it cannot show
+
+The log never says what stopped a PC that simply went off: an issue is what was logged before it, and is worded so.
+"""
+from __future__ import annotations
+
+import re
+from bisect import bisect_left, bisect_right
+from collections import Counter, defaultdict
+from math import comb
+from typing import Dict, List, NamedTuple, Optional, Tuple
+
+from . import codes
+from .catalog import crash_code
+
+SHOWN = 6             # issues kept with one power cycle
+OTHERS = 8            # other warnings and errors listed with it
+ENOUGH = 3            # this many normal stops, or there is nothing to compare with
+PATTERN = 2           # an event LENS has no name for can be a pattern once it came before this many hard shutdowns ...
+CHANCE = 0.05         # ... and chance would not bring any of the case's unnamed events together like that in one case of twenty
+QUIET = (None, "healthy", "no data")
+
+
+class Kind(NamedTuple):
+    rank: int         # of several, the lowest is named first: what stops a PC, then what makes it freeze, then the signs
+    reach: str        # stop: the drive's window (60 s) - near: the software window (15 min) - session: until the next start
+    cause: str        # drive, software, power or unknown (lens/decision.py)
+    open: str         # what the log leaves open about it
+
+
+KINDS: Dict[str, Kind] = {
+    "bugcheck": Kind(0, "stop", "unknown", "Which driver crashed is only in the crash dump."),
+    "drive": Kind(1, "stop", "drive", "Whether the drive failed or only answered late is in its SMART and error logs."),
+    "critical": Kind(2, "near", "software", "Why that process died is not in the log."),
+    "reboot": Kind(2, "near", "software", "Why the service failed is not in the log."),
+    "battery": Kind(2, "near", "power", "Whether the battery is worn is not in the log: powercfg /batteryreport shows it."),
+    "heat": Kind(2, "near", "power", "What heated it up is not in the log."),
+    "slowio": Kind(3, "near", "drive", "Whether the drive, its driver or its link was slow is in the drive's SMART and error logs."),
+    "inpage": Kind(3, "near", "drive", "Whether the drive or the file system failed is in the drive's SMART and error logs."),
+    "hardware": Kind(3, "stop", "unknown", "Which part is at fault is not in the log: only what reported the error."),
+    "memory": Kind(4, "session", "software", "Whether the full memory froze the PC is not in the log."),
+    "running": Kind(5, "near", "software", "Whether the installation stopped the PC is not in the log."),
+    "leak": Kind(6, "session", "software", "Whether the memory ran out is not in the log: event 2004 would say so."),
+    "hang": Kind(7, "near", "software", "What it was waiting for is not in the log: an app also stops when its drive does not answer."),
+    "driver": Kind(8, "near", "software", "Whether the driver or the graphics chip failed is not in the log."),
+    "kernel": Kind(8, "near", "unknown", "Which driver it was is only in the live dump (C:\\Windows\\LiveKernelReports)."),
+    "crash": Kind(9, "near", "software", "An app that crashes does not take Windows down by itself."),
+    "report": Kind(10, "near", "unknown", "What the report holds is in C:\\ProgramData\\Microsoft\\Windows\\WER."),
+    "event": Kind(11, "near", "unknown", "LENS has no rule for this event: name it if you know it."),
+}
+ALWAYS = ("bugcheck", "critical", "reboot", "battery", "heat")      # these say themselves that the PC goes down: no need to compare
+LASTS = ("memory", "leak")                                          # these go on after they were logged: they can be from earlier in the session
+STOPS = ("critical", "reboot", "battery", "heat", "memory", "leak", "driver")      # what takes a PC down, or freezes it, without the drive
+# a PC that stopped by itself without a hard shutdown: there is something to decide as well (the engine's triggers)
+BY_ITSELF = ("critical", "service", "battery", "heat")
+REPORTED = ("bugcheck", "kernel", "driver")                         # Windows files these reports after the next start, when it could not before
+UNNAMED = ("event", "report")                                       # what LENS has no rule for
+FAMILY = ("leak", "memory", "slowio", "inpage")                     # the same issue whichever app it hits
+
+# several signs of one app, in a sentence: "game.exe: memory leak reported 9 min before, stopped responding 30 s before it went off"
+SIGN = {"leak": "memory leak reported", "memory": "memory nearly full", "hang": "stopped responding", "crash": "crashed", "critical": "crashed",
+        "inpage": "its file could not be read"}
+# the codes of Windows' live dumps: something in the kernel went wrong, and Windows went on
+# https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/kernel-live-dump-code-reference
+LIVE_DUMPS = {
+    0xAB: "SESSION_HAS_VALID_POOL_ON_EXIT", 0x117: "VIDEO_TDR_TIMEOUT_DETECTED", 0x124: "WHEA_UNCORRECTABLE_ERROR",
+    0x141: "VIDEO_ENGINE_TIMEOUT_DETECTED", 0x142: "VIDEO_TDR_APPLICATION_BLOCKED", 0x144: "BUGCODE_USB3_DRIVER",
+    0x156: "WINSOCK_DETECTED_HUNG_CLOSESOCKET_LIVEDUMP", 0x15C: "PDC_WATCHDOG_TIMEOUT_LIVEDUMP",
+    0x15D: "SOC_SUBSYSTEM_FAILURE_LIVEDUMP", 0x15E: "BUGCODE_NDIS_DRIVER_LIVE_DUMP",
+    0x15F: "CONNECTED_STANDBY_WATCHDOG_TIMEOUT_LIVEDUMP", 0x161: "LIVE_SYSTEM_DUMP", 0x164: "WIN32K_CRITICAL_FAILURE",
+    0x175: "PREVIOUS_FATAL_ABNORMAL_RESET_ERROR", 0x17C: "PDC_LOCK_WATCHDOG_LIVEDUMP", 0x17D: "PDC_UNEXPECTED_REVOCATION_LIVEDUMP",
+    0x187: "VIDEO_DWMINIT_TIMEOUT_FALLBACK_BDD", 0x190: "WIN32K_CRITICAL_FAILURE_LIVEDUMP", 0x193: "VIDEO_DXGKRNL_LIVEDUMP",
+    0x195: "SMB_SERVER_LIVEDUMP", 0x198: "UFX_LIVEDUMP", 0x1A1: "WIN32K_CALLOUT_WATCHDOG_LIVEDUMP",
+    0x1A3: "CALL_HAS_NOT_RETURNED_WATCHDOG_TIMEOUT_LIVEDUMP", 0x1A4: "DRIPS_SW_HW_DIVERGENCE_LIVEDUMP",
+    0x1A5: "USB_DRIPS_BLOCKER_SURPRISE_REMOVAL_LIVEDUMP", 0x1A6: "BLUETOOTH_ERROR_RECOVERY_LIVEDUMP",
+    0x1A7: "SMB_REDIRECTOR_LIVEDUMP", 0x1A8: "VIDEO_DXGKRNL_BLACK_SCREEN_LIVEDUMP", 0x1A9: "DIRECTED_FX_TRANSITION_LIVEDUMP",
+    0x1B0: "VIDEO_MINIPORT_FAILED_LIVEDUMP", 0x1B8: "VIDEO_MINIPORT_BLACK_SCREEN_LIVEDUMP",
+    0x1C4: "DRIVER_VERIFIER_DETECTED_VIOLATION_LIVEDUMP", 0x1C5: "IO_THREADPOOL_DEADLOCK_LIVEDUMP",
+    0x1C9: "USER_MODE_HEALTH_MONITOR_LIVEDUMP", 0x1CC: "EXRESOURCE_TIMEOUT_LIVEDUMP", 0x1D1: "TELEMETRY_ASSERTS_LIVEDUMP",
+    0x1D4: "UCMUCSI_LIVEDUMP", 0x1E1: "DEVICE_DIAGNOSTIC_LOG_LIVEDUMP", 0x1F5: "APPLICATION_HANG_KERNEL_LIVEDUMP",
+    0x21C8: "MANUALLY_INITIATED_BLACKSCREEN_HOTKEY_LIVE_DUMP",
+}
+DISPLAY_TIMEOUTS = (0x117, 0x141)      # the display driver stopped answering, as Display 4101 says it
+DISPLAY = {c for c, name in LIVE_DUMPS.items() if name.startswith("VIDEO_")}
+# 0xC0000006: Windows had to read a piece of a program's file, and the read failed
+# https://devblogs.microsoft.com/oldnewthing/20081204-00/?p=19963
+READ_FAILED = 0xC0000006
+# Windows' own processes: Microsoft's, whatever PC they run on
+WINDOWS_OWN = {"audiodg.exe", "conhost.exe", "csrss.exe", "ctfmon.exe", "dllhost.exe", "dwm.exe", "explorer.exe", "fontdrvhost.exe",
+               "logonui.exe", "lsass.exe", "mousocoreworker.exe", "msmpeng.exe", "runtimebroker.exe", "searchhost.exe", "searchindexer.exe",
+               "services.exe", "shellexperiencehost.exe", "sihost.exe", "smss.exe", "spoolsv.exe", "startmenuexperiencehost.exe",
+               "svchost.exe", "taskhostw.exe", "tiworker.exe", "trustedinstaller.exe", "wininit.exe", "winlogon.exe", "wmiprvse.exe"}
+
+
+# ------------------------------------------------------------------ the fields that name an issue
+def _num(v) -> Optional[int]:
+    try:
+        return int(str(v).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def gb(n: Optional[int]) -> str:
+    return "" if n is None else f"{n / 2 ** 30:.1f} GB" if n >= 2 ** 30 else f"{n / 2 ** 20:.0f} MB"
+
+
+def live_dump(p1: str) -> Optional[int]:
+    """The code of a live dump: Windows writes it in hexadecimal without 0x ("141", "1a8")."""
+    s = str(p1 or "").strip().lower()
+    return int(s, 16) if re.fullmatch(r"(0x)?[0-9a-f]{1,8}", s) else None
+
+
+def live_name(code: int) -> str:
+    return f"0x{code:X}" + (f" {LIVE_DUMPS[code]}" if code in LIVE_DUMPS else "")
+
+
+def memory_use(d: dict) -> dict:
+    """What event 2004 says: {"used", "limit", "top": [(name, bytes, pool tag)] - the processes and the two kernel pools, the biggest
+    first}. A pool comes with the tag of the driver that holds most of it: a leak in a driver shows there and in no process."""
+    top: Dict[tuple, int] = defaultdict(int)
+    for i in range(1, 7):
+        name, held = str(d.get(f"Process_{i}.Name") or "").strip(), _num(d.get(f"Process_{i}.CommitCharge"))
+        if name and held:
+            top[(name, "")] += held
+    for key, pool, words in (("PagedPoolUsage", "PagedPoolInfo", "paged pool"), ("NonPagedPoolUsage", "NonPagedPoolInfo", "nonpaged pool")):
+        held = _num(d.get(key))
+        if held:
+            top[(f"Windows' {words}", str(d.get(f"{pool}.Tag_1.Name") or "").strip())] += held
+    return {"used": _num(d.get("SystemCommitCharge")), "limit": _num(d.get("SystemCommitLimit")),
+            "top": sorted(((name, n, tag) for (name, tag), n in top.items()), key=lambda x: -x[1])}
+
+
+def disk_wait(d: dict) -> Tuple[Optional[int], str, str]:
+    """ESENT 507-510 and 533: (seconds the read or write took, the file, the process). Its fields are the process, its ID, the
+    database, the file, the offset "4096 (0x1000)", the size the same way, and the seconds."""
+    v = [str(d.get(f"param{i}") or "").strip() for i in range(1, 9)]
+    path = next((x for x in v if re.match(r"(?:[A-Za-z]:|\\\\)", x)), "")
+    secs = _num(v[6]) if "(0x" in v[4] and "(0x" in v[5] else None
+    return secs, path, v[0]
+
+
+def read_error(d: dict) -> Tuple[str, Optional[int], str]:
+    """Application Error 1005: (the file, Windows' error for the read, the program), told apart by how each is written."""
+    v = [str(x or "").strip() for x in d.values()]
+    path = next((x for x in v if re.match(r"(?:[A-Za-z]:|\\\\)", x)), "")
+    code = next((x for x in v if re.fullmatch(r"(?:0[xX])?[0-9A-Fa-f]{8}", x)), "")
+    program = next((x for x in v if x and x not in (path, code) and not x.isdigit()), "")
+    return path, int(code, 16) if code else None, program
+
+
+def on_a_drive(path: str) -> bool:
+    """A path on a drive of this PC, as far as the path tells: C:\\..., not \\\\server\\share."""
+    return bool(re.match(r"[A-Za-z]:\\", path or ""))
+
+
+def makers(app: str) -> str:
+    return "Microsoft" if app.lower() in WINDOWS_OWN else f"the makers of {app}"
+
+
+# ------------------------------------------------------------------ one event -> the issue it names
+def _issue(kind: str, name: str, *key, facts: str = "", to: str = "", cause: str = "", who: str = "") -> dict:
+    """who: the app or the service it is about. to: who takes it up."""
+    return {"key": "|".join([kind] + [str(k).strip().lower() for k in key if k])[:180], "kind": kind, "name": name[:160], "facts": facts[:240],
+            "who": who[:80], "to": to, "cause": cause or KINDS[kind].cause}
+
+
+def spot(e) -> Optional[dict]:
+    """The issue an event names, read from its tags (engine.tag) and its fields. None: it names none."""
+    sw, st = e.software, e.storage
+    if st and st["state"] != "info":
+        dev, label = st.get("device") or {}, st["label"]
+        name, ours = dev.get("name") or "", dev.get("hl") in ("yes", "probably")
+        if "whea" in e.provider.lower():
+            return _issue("hardware", label, label, "ours" if ours else "", facts=f"names {name}" if name else "names no drive",
+                          to="the drive's maker" if ours else "the PC's maker", cause="drive" if ours else "")
+        other = dev.get("hl") == "no" and name
+        return _issue("drive", label + (f" on {name}" if other else ""), label, name if other else "", facts=st.get("says") or name,
+                      to="the drive's maker")
+    if not sw:
+        return None
+    kind, subject, detail = sw["kind"], sw["subject"], sw["detail"]
+    if kind == "bluescreen":
+        return _crash(int(sw["code"], 16), detail) if sw.get("code") else None
+    if kind == "critical":
+        return _issue("critical", f"System process crashed: {subject}", subject, sw.get("code"), facts=detail, to="Microsoft", who=subject,
+                      cause="drive" if sw.get("code") == f"0x{READ_FAILED:x}" else "")
+    if kind == "inpage":
+        return _issue("inpage", f"Its file could not be read: {subject}", subject, facts=detail, to="the drive's maker", who=subject)
+    if kind == "crash" and sw["group"] == "service":
+        return _issue("crash", f"Service failed: {subject}", "service", subject, facts=detail, to="the makers of that service")
+    if kind == "crash":
+        return _issue("crash", f"App crashed: {subject}", subject, facts=detail, to=makers(subject), who=subject) if subject else None
+    if kind == "hang":
+        held = sw["group"] == "service"
+        return _issue("hang", f"{'Service' if held else 'App'} stopped responding: {subject}", subject, facts=detail,
+                      to="the makers of that service" if held else makers(subject), who=subject) if subject else None
+    if kind == "leak":
+        return _issue("leak", f"Memory leak reported: {subject}" if subject else "Memory leak reported", subject, facts=detail,
+                      to=makers(subject) if subject else "", who=subject)
+    if kind == "memory":
+        who, tag, held = sw.get("holds") or "", sw.get("tag") or "", sw.get("held")
+        full = who + (f" (tag {tag})" if tag else "")
+        return _issue("memory", f"Low on memory: {full}" if who else sw["label"], full, who=who,
+                      facts=", ".join(x for x in (detail, f"{gb(held)} of it by {who}" if held and who else "") if x),
+                      to="" if not who else makers(who) if not who.startswith("Windows' ") else
+                      "the maker of the driver with that pool tag" if tag else "the maker of the driver that holds it")
+    if kind == "driver":
+        return _issue("driver", f"Display driver stopped responding: {subject}" if subject else sw["label"], subject, to="the maker of the graphics driver")
+    if kind == "kernel":
+        return _issue("kernel", f"Kernel problem: {subject}" if subject else sw["label"], subject.split(" ")[0], facts=detail,
+                      to="the maker of the driver that the live dump names")
+    if kind == "slowio":
+        return _issue("slowio", "Slow disk", facts=" · ".join(x for x in (detail, subject) if x), to="the drive's maker")
+    if kind in ("battery", "heat"):
+        return _issue(kind, "The battery was empty" if kind == "battery" else "The PC was too hot", to="the PC's owner" if kind == "battery" else "the PC's maker")
+    if kind == "reboot" and sw["group"] == "service":
+        return _issue("reboot", f"Service failed and restarts the PC: {subject}", subject, facts=detail, to="the makers of that service")
+    if kind == "report" and sw.get("code"):
+        return _issue("report", f"Error report {sw['code']}" + (f": {subject}" if subject else ""), sw["code"], subject, facts=detail)
+    if kind == "learned":
+        return _issue("event", sw["label"], e.provider, e.eid)
+    return None
+
+
+def _crash(code: int, facts: str = "", says: Optional[Tuple[bool, str]] = None, params: List[int] = ()) -> dict:
+    """A crash by its code. says: what the page of this code has on the drive (codes.crash_says)."""
+    part, to = codes.OTHER_PARTS.get(code, ("", ""))
+    if says and says[0]:
+        cause, facts, to = "drive", says[1], "the drive's maker"
+    elif part:
+        cause, facts = "user" if code == codes.BY_HAND else "software", part
+    else:
+        cause, to = "", "the maker of the driver that the crash dump names"
+        facts = (says[1] if says else "") or (codes.WHEA.get(params[0], "") if code == 0x124 and params else "") or facts
+    return _issue("bugcheck", f"Crash {crash_code(code)}", f"0x{code:x}", facts=facts, to=to, cause=cause)
+
+
+def other(e, titles: dict) -> dict:
+    """Any warning or error LENS has no rule for, by what the reference calls it, else by its provider and ID."""
+    p = e.provider
+    return _issue("event", titles.get((p.lower(), e.eid)) or f"{p.replace('Microsoft-Windows-', '')} {e.eid}", p, e.eid)
+
+
+def family(key: str) -> str:
+    """What two issues share when only the app differs; "" for a kind where another app makes it another issue."""
+    k = key.split("|", 1)[0]
+    return k if k in FAMILY else ""
+
+
+# ------------------------------------------------------------------ counting over a case
+class Finder:
+    """eng: the Analyzer, once its power cycles are classified and its events tagged and tied to their drives."""
+
+    def __init__(self, eng):
+        self.eng, self.s = eng, eng.s
+        self.at: List[float] = []
+        self.spots: List[tuple] = []          # (time, key, event), in time order
+        self.kinds: Dict[str, dict] = {}      # key -> the issue, as its first event gave it
+        self.log: Dict[str, str] = {}         # key -> the log it is written to
+        self.by_event: Dict[int, str] = {}
+        self._counts: Dict[str, tuple] = {}
+        rest: Dict[tuple, dict] = {}
+        for e in eng.events:
+            if e.software or e.storage:
+                x = None if not e.software and e.storage["state"] == "info" or self._asleep_meanwhile(e) else spot(e)
+            elif e.level in (1, 2, 3) and not e.signal:
+                x = rest.get((e.provider, e.eid)) or rest.setdefault((e.provider, e.eid), other(e, eng.titles))
+            else:
+                x = None
+            if x:
+                key, c = x["key"], e.channel.lower()
+                if key not in self.kinds:
+                    self.kinds[key], self.log[key] = x, "application" if c == "application" else "storport" if "storport" in c else "system"
+                self.by_event[e.idx] = key
+                self.at.append(e.ts)
+                self.spots.append((e.ts, key, e))
+        self.hard: Dict[str, List[str]] = defaultdict(list)      # key -> the hard shutdowns it came before
+        self.ok: Dict[str, List[str]] = defaultdict(list)        # ... and the normal stops
+        self.of: Dict[Tuple[str, str], int] = Counter()          # (hard | ok, log) -> how many of them that log covers
+        self.near: Dict[str, Dict[str, List[tuple]]] = {}        # power cycle -> key -> [(time, event)] in reach, in time order
+        self.late: Dict[str, Dict[str, tuple]] = {}              # ... -> key -> the report Windows filed after the next start
+        for t in eng.transitions:
+            self._look(t)
+        self.tried = sum(1 for k, v in self.hard.items() if len(v) >= PATTERN and self.kinds[k]["kind"] in UNNAMED)
+
+    def _asleep_meanwhile(self, e) -> bool:
+        """A read or write that was waiting while the PC slept: the time it took is the sleep's, not the drive's."""
+        if not e.software or e.software["kind"] != "slowio":
+            return False
+        secs = disk_wait(e.data)[0] or 0
+        return any(x.get("end_ts") is not None and e.ts - secs - 60 <= x["end_ts"] <= e.ts for x in self.eng.sleeps)
+
+    def _look(self, t: dict) -> None:
+        off, on, k = t.get("off_ts"), t.get("boot_ts"), t["boot_index"]
+        side = "hard" if t["type"] == "hard" else "ok" if t["type"] in ("shutdown", "restart") else ""
+        got, late = defaultdict(list), {}
+        self.near[t["id"]], self.late[t["id"]] = got, late
+        if off is None:
+            return
+        start = self.eng.boots[k - 1]["start_ts"] if k >= 1 else (self.eng.events[0].ts if self.eng.events else off)
+        far = {"stop": self.s["drive_window_s"], "near": self.s["software_window_s"], "session": off - start + 1}
+        for ts, key, e in self.spots[bisect_left(self.at, start):bisect_right(self.at, off + 5)]:
+            if off - ts <= far[KINDS[self.kinds[key]["kind"]].reach]:
+                got[key].append((ts, e))
+        if on is not None:
+            for ts, key, e in self.spots[bisect_left(self.at, on):bisect_right(self.at, on + self.s["software_after_s"])]:
+                if key not in got and self.kinds[key]["kind"] in REPORTED and e.software and e.software["group"] == "app":
+                    late.setdefault(key, (ts, e))
+        if side:
+            # When a PC dies, the time it went off is often only that of its last event: picked for being the last, not for being a
+            # warning. Count it, and whatever a PC logs most seems to come before failures. Windows' own heartbeat (6008) does not
+            # depend on any event: with one, all of them count
+            beat = t.get("heartbeat_ts")
+            last = off - 1 if side == "hard" and (beat is None or off > beat + 60) else off + 5
+            for key in [*got, *late]:
+                if key in got and self.kinds[key]["kind"] in UNNAMED and got[key][0][0] > last:
+                    continue
+                (self.hard if side == "hard" else self.ok)[key].append(t["id"])
+            for log in ("system", "application", "storport"):
+                self.of[(side, log)] += self.eng._covered(log, max(start, off - self.s["software_window_s"]), off)
+
+    def counts(self, key: str) -> Tuple[int, int, int, int]:
+        """(hard shutdowns it came before, of how many whose log could show it, normal stops it came before, of how many)"""
+        got = self._counts.get(key)
+        if got is None:
+            h, o, log = len(self.hard.get(key, ())), len(self.ok.get(key, ())), self.log[key]
+            got = self._counts[key] = (h, max(h, self.of[("hard", log)]), o, max(o, self.of[("ok", log)]))
+        return got
+
+    def tells(self, key: str) -> bool:
+        """Whether it comes at least twice as often before a hard shutdown as before a normal stop. With too few normal stops to
+        compare with, it is taken as telling."""
+        h, hs, o, os_ = self.counts(key)
+        return self.kinds[key]["kind"] in ALWAYS or os_ < ENOUGH or not hs or 2 * o * hs <= h * os_
+
+    def pattern(self, key: str) -> bool:
+        """Whether an event LENS has no name for goes with the hard shutdowns of this case: chance alone (Fisher's exact test) would
+        put it before that many of them, and before that few normal stops, less than once in twenty cases - counting that every
+        unnamed event of the case got this chance."""
+        h, hs, o, os_ = self.counts(key)
+        if h < PATTERN or os_ < ENOUGH or 2 * h < hs:
+            return False
+        n, k = hs + os_, h + o
+        p = sum(comb(hs, i) * comb(os_, k - i) for i in range(h, min(hs, k) + 1)) / comb(n, k)
+        return p * max(1, self.tried) <= CHANCE
+
+    def goes_with(self, key: str) -> bool:
+        """tells, and the case has the normal stops to say so."""
+        return self.counts(key)[3] >= ENOUGH and self.tells(key)
+
+    def earlier(self, tid: str) -> Tuple[str, list]:
+        """(memory | leak, its events) when one was reported in this session, before the minutes that are searched for a trigger, and
+        goes with this case's hard shutdowns. ("", []) when none was."""
+        for kind in LASTS:
+            evs = sorted((x for key, evs in self.near[tid].items() if self.kinds[key]["kind"] == kind and self.goes_with(key) for x in evs),
+                         key=lambda x: x[0])
+            if evs:
+                return kind, [e for _, e in evs]
+        return "", []
+
+    def tells_event(self, e) -> bool:
+        key = self.by_event.get(e.idx)
+        return key is None or self.tells(key)
+
+    def _entry(self, key: str, evs: List[tuple], off: float, on: float = None) -> dict:
+        """on: the next start, for a report that Windows filed after it."""
+        ts, e = evs[-1]
+        h, hs, o, os_ = self.counts(key)
+        last = spot(e) or self.kinds[key]
+        each = Counter((x.provider, x.eid) for _, x in evs)      # one crash is written by the app log and by the error report: once
+        return {**{k: last[k] for k in ("key", "kind", "name", "facts", "who", "to", "cause")}, "n": max(each.values()), "idx": e.idx,
+                "provider": e.provider, "eid": e.eid, "ago_s": round(off - ts, 1) if on is None else None,
+                **({"late_s": round(ts - on, 1)} if on is not None else {}), "hard": [h, hs], "ok": [o, os_], "tells": self.tells(key)}
+
+    def fill(self, t: dict) -> None:
+        """t["issues"], the most telling first, and t["others"]: what else was logged as a warning or an error in those minutes. Not for
+        a stop that somebody asked for: there is nothing to explain."""
+        off, found, rest = t.get("off_ts"), [], []
+        near = self.s["software_window_s"]
+        t["issues"], t["others"] = [], []
+        if not to_decide(t):
+            return
+        for key, evs in (self.near.get(t["id"]) or {}).items():
+            x = self._entry(key, evs, off)
+            if x["kind"] in UNNAMED:
+                pattern = self.pattern(key)
+                (found if pattern else rest).append({**x, "pattern": True} if pattern else x)
+            else:
+                found.append(x)
+        stated = self._stated(t)
+        said = {x["key"] for x in stated}
+        found = stated + [x for x in found if x["key"] not in said] + [self._entry(key, [ev], off, t["boot_ts"])
+                                                                       for key, ev in (self.late.get(t["id"]) or {}).items() if key not in said]
+
+        def order(x: dict) -> tuple:
+            return (x["ago_s"] or 0) > near, not x["tells"], KINDS[x["kind"]].rank, x["ago_s"] or 0
+        found.sort(key=order)
+        if found and found[0]["who"]:       # one app's signs belong together: the leak it had an hour before, next to its hang
+            who = found[0]["who"].lower()
+            found.sort(key=lambda x: x["who"].lower() != who)
+        t["issues"] = found[:SHOWN]
+        t["others"] = sorted(rest, key=lambda x: (not x["tells"], -x["hard"][0], x["ago_s"]))[:OTHERS]
+        for x in t["issues"] + t["others"]:
+            x["when"], x["counted"] = when(x), counted(x)
+
+    def _stated(self, t: dict) -> List[dict]:
+        """What the power cycle itself says: its crash code, and the update or installation it cut off."""
+        out, bc = [], t.get("bugcheck")
+        if bc:
+            same = [x for x in self.eng.transitions if x.get("bugcheck") == bc and x["type"] == "hard"]
+            out.append({**_crash(bc, says=self.eng._crash_says(t), params=t.get("bugcheck_params") or []),
+                        "n": 1, "idx": None, "provider": "", "eid": None, "ago_s": None, "tells": True,
+                        "hard": [len(same), sum(1 for x in self.eng.transitions if x["type"] == "hard")], "ok": [0, self.of[("ok", "system")]]})
+        run = (t.get("software") or {}).get("running")
+        if run and t["type"] == "hard":
+            word = "Update" if run["group"] == "update" else "Installation"
+            what = run["subject"] or run["label"]
+            out.append({**_issue("running", f"{word} was running: {what}", what, to="Microsoft" if word == "Update" else f"the makers of {what}"),
+                        "n": 1, "idx": run["idx"], "provider": run["provider"], "eid": run["eid"], "tells": True, "hard": None, "ok": None,
+                        "ago_s": round(t["off_ts"] - self.eng.events[run["idx"]].ts, 1)})
+        return out
+
+    def table(self) -> List[dict]:
+        """Every issue of the case that came before a hard or an undetermined shutdown: the Overview, the AI and the reports."""
+        rows: Dict[str, dict] = {}
+        for t in self.eng.transitions:
+            for x in t.get("issues") or []:
+                r = rows.setdefault(x["key"], {**{k: x[k] for k in ("key", "kind", "name", "to", "cause", "hard", "ok", "tells")}, "at": []})
+                r["at"].append(t["id"])
+        return sorted(rows.values(), key=lambda r: (not r["tells"], KINDS[r["kind"]].rank, -len(r["at"])))
+
+    def tally(self) -> List[list]:
+        """[key, name, hard shutdowns it came before, normal stops it came before, whether it tells] of every issue and every other
+        warning or error that came before a hard shutdown: what the cases know together (lens/known.py)."""
+        keys = sorted((k for k in self.hard if self.hard[k]), key=lambda k: (KINDS[self.kinds[k]["kind"]].rank, -len(self.hard[k])))
+        crashes = Counter(t["bugcheck"] for t in self.eng.transitions if t.get("bugcheck") and t["type"] == "hard")
+        return ([[f"bugcheck|0x{c:x}", f"Crash {crash_code(c)}", n, 0, True] for c, n in crashes.most_common(10)]
+                + [[k, self.kinds[k]["name"], len(self.hard[k]), len(self.ok.get(k, ())), self.tells(k)]
+                   for k in keys[:60] if self.kinds[k]["kind"] != "bugcheck"])
+
+
+# ------------------------------------------------------------------ in words
+def counted(x: dict) -> str:
+    """"before 2 of 3 hard shutdowns and none of the 12 normal stops", or "" when there is nothing to count. What takes a PC down by
+    itself is not compared with the normal stops: the restart it causes is an orderly one."""
+    if not x.get("hard") or not x["hard"][0]:
+        return ""
+    (h, hs), (o, os_) = x["hard"], x.get("ok") or (0, 0)
+    first = "before the one hard shutdown" if hs == 1 else f"before all {hs} hard shutdowns" if h == hs else f"before {h} of {hs} hard shutdowns"
+    if x["kind"] in ALWAYS or not os_:
+        return first
+    return first + (f" and {'not before the one normal stop' if not o else 'the one normal stop'}" if os_ == 1 else
+                    f" and {'none' if not o else 'all' if o == os_ else o} of the {os_:,} normal stops")
+
+
+def when(x: dict) -> str:
+    """When an issue was logged, in words: "4 min before it went off", "reported 40 s after the next start"."""
+    s = x.get("ago_s")
+    if x.get("late_s") is not None:
+        return f"reported {_time(x['late_s'])} after the next start"
+    return "" if s is None else "the last thing logged" if s < 0.5 else f"{_time(s)} before it went off"
+
+
+def _time(s: float) -> str:
+    return (f"{s:.0f} s" if s < 120 else f"{s / 60:.0f} min" if s < 7200 else f"{s / 3600:.0f} h" if s < 172800 else f"{s / 86400:.0f} days")
+
+
+def low(name: str) -> str:
+    """For the middle of a sentence: "memory leak reported: x.exe", but "I/O retried" stays."""
+    return name[:1].lower() + name[1:] if name[1:2].islower() else name
+
+
+FROZEN = "Once a system drive stops answering, nothing more is saved to this log: its own logs (SMART, error log) show it."
+KEEP, AWAY, OPEN = "Keep the drive in the claim", "Points away from the drive", "Still open"
+IT_WAS = {"drive": "the drive", "software": "software", "user": "a person", "power": "the power"}
+
+
+def to_decide(it: dict) -> bool:
+    """A hard or an undetermined shutdown, or a stop that nobody asked for; not what was before the log."""
+    if it.get("off_ts") is None:
+        return False
+    return it.get("type") in ("hard", "unknown") or it.get("type") in ("shutdown", "restart") and (it.get("software") or {}).get("trigger") in BY_ITSELF
+
+
+def story(x: dict, xs: List[dict]) -> str:
+    """An issue in a sentence, with the other signs of the same app, the earliest first."""
+    who = (x.get("who") or "").lower()
+    same = sorted((y for y in xs if who and (y.get("who") or "").lower() == who and y["kind"] in SIGN and y.get("ago_s") is not None),
+                  key=lambda y: -y["ago_s"])
+    if len(same) < 2:
+        return x["name"] + (f", {when(x)}" if when(x) else "") + (f" ({x['facts']})" if x["facts"] and x["kind"] != "leak" else "")
+    said = [f"{SIGN[y['kind']]} {_time(y['ago_s'])} before" + (f" ({y['facts']})" if y["kind"] == "memory" and y["facts"] else "") for y in same]
+    return f"{x['who']}: {', '.join(said[:-1])} and {said[-1]} it went off"
+
+
+def left_open(x: dict, xs: List[dict]) -> str:
+    """What the log leaves open about an issue. After a leak that is whether the memory ran out - unless event 2004 says it did."""
+    if x["kind"] in UNNAMED:
+        return ""
+    return KINDS["memory" if x["kind"] == "leak" and any(y["kind"] == "memory" for y in xs) else x["kind"]].open
+
+
+def called(x: Optional[dict]) -> str:
+    """The team's own name for an issue, with its ticket; "" when it has none."""
+    t = (x or {}).get("team")
+    return f"{t['name']}{' (' + t['ticket'] + ')' if t.get('ticket') else ''}" if t else ""
+
+
+def known_as(x: Optional[dict]) -> str:
+    return f" The team knows it as {called(x)}." if called(x) else ""
+
+
+def decide(it: dict, vendor: str = "Samsung") -> Optional[dict]:
+    """What the log means for a claim against the drive: {"to": drive | away | open, "lead", "text", "open", "issue": the key of the
+    issue it goes by, or "", "cause": the rules' verdict in one word (decision.rule_cause), from the same decision}. None for a stop
+    that somebody asked for, and for a sleep: there is nothing to decide.
+      drive   the log has something against the drive: its own errors, a crash whose page names storage, reads that took too long
+      away    the drive logged nothing, and something else was logged that takes a PC down or freezes it without the drive
+      open    neither: what was logged fits both, or nothing was
+    What the team knows of an issue (lens/known.py) counts before what LENS makes of it. The text says what was logged; "open" says
+    what this log cannot show, and what does."""
+    if not to_decide(it):
+        return None
+    d, sw = it.get("drive") or {}, it.get("software") or {}
+    b, a, span = d.get("before") or {}, d.get("after") or {}, d.get("window_s") or 60
+    trouble, clear = b.get("drive_state") not in QUIET, b.get("drive_state") == "healthy"
+    last = f"in the last {span:g} s"
+    quiet = f"the drive logged nothing {last}" if clear else f"no log covers the drive {last}"
+    Quiet = quiet[:1].upper() + quiet[1:]
+    groups, xs = b.get("by_drive") or [], it.get("issues") or []
+
+    def errors(w: dict) -> str:
+        platform = w.get("platform_counts") or {}
+        counts = sorted(((k, v) for k, v in (w.get("counts") or {}).items() if k not in platform), key=lambda kv: -kv[1])
+        return ", ".join(f"{low(k)} ×{v}" for k, v in counts[:3])
+
+    def say(to: str, text: str, open_: str, x: Optional[dict] = None, lead: str = "", cause: str = "") -> dict:
+        if to != "drive" and not trouble and a.get("drive_state") not in QUIET and d.get("highlight") != "no":
+            text += f" After the next start the drive logged {errors(a)}."      # after it, so not what stopped the PC
+        return {"to": to, "lead": lead or {"drive": KEEP, "away": AWAY}.get(to, OPEN), "text": text, "open": open_.strip(),
+                "issue": x["key"] if x else "", "cause": cause or ("drive" if to == "drive" else team(x) or (x or {}).get("cause") or "unknown")}
+
+    def team(x: Optional[dict]) -> str:
+        """Whose problem the team says it is: drive, software, power, user, or "" when it has not said."""
+        c = ((x or {}).get("team") or {}).get("cause") or ""
+        return c if c != "unknown" else ""
+
+    def to(x: Optional[dict]) -> str:
+        return f" Take it up with {x['to']}." if x and x["to"] and x["to"] != "the drive's maker" else ""
+
+    def goes_with(x: dict) -> bool:      # it was compared with enough normal stops, and does not come before them alike
+        return x["tells"] and (x.get("ok") or (0, 0))[1] >= ENOUGH
+
+    def stops(x: dict) -> bool:
+        """It takes a PC down, or freezes it, without the drive. A leak does so once the memory is full: when Windows has not logged that
+        (2004), the leak counts only where it goes with the failures."""
+        return x["kind"] in STOPS and x["tells"] and (x["kind"] != "leak" or goes_with(x))
+
+    near = [x for x in xs if ((x["ago_s"] or 0) <= (sw.get("window_s") or 900) or goes_with(x) or x.get("team")) and (x["kind"] not in UNNAMED or x.get("team"))]
+    crash = next((x for x in near if x["kind"] == "bugcheck"), None)
+    signs = [x for x in near if x["kind"] not in ("bugcheck", "drive", "hardware")]
+    # what the team has settled comes first, then what takes a PC down without the drive, then the signs that fit both
+    top = next((x for x in signs if team(x)), None) or next((x for x in signs if stops(x)), None) \
+        or next((x for x in signs if x["cause"] == "software" or x["kind"] == "kernel" or x.get("team")), None) \
+        or next((x for x in xs if x["kind"] in LASTS), None)
+
+    # ---- against the drive
+    if trouble and d.get("highlight") == "no":
+        name = next((g["name"] for g in groups if g.get("name")), "")
+        return say("away", f"Another drive{f' ({name})' if name else ''} had the trouble: {errors(b)} {last}. The {vendor} drive logged nothing.",
+                   "What was wrong with that drive is in its own logs (SMART, error log).", next((x for x in near if x["kind"] == "drive"), None),
+                   f"Points away from the {vendor} drive", "drive")
+    if trouble:
+        errs = [x for x in near if x["kind"] == "drive"]
+        mine = next((x for x in errs if x.get("team")), None)
+        also = f" Then {low(crash['name'])}: {crash['facts']}." if crash and crash["cause"] == "drive" else \
+            f" Logged as well: {low(top['name'])}, {when(top)}.{known_as(top)}" if top else ""
+        return say("drive", f"It logged {errors(b)} {last}.{known_as(mine)}{also}",
+                   ("The log does not say which drive: the Partition log does. " if d.get("highlight") == "unknown" else "") + KINDS["drive"].open,
+                   mine or (errs or [None])[0])
+    if crash and (team(crash) or crash["cause"]) == "drive":
+        return say("drive", f"{crash['name']}{': ' + crash['facts'] if crash['facts'] else ''}.{known_as(crash)}",
+                   "The crash dump names the device, and the drive's SMART log counts its errors.", crash)
+    disk = next((x for x in near if x["cause"] == "drive" and x["kind"] in ("slowio", "inpage", "critical") and x["tells"] and team(x) in ("", "drive")), None)
+    if disk:
+        return say("drive", f"{story(disk, xs)}.{known_as(disk)}", KINDS["inpage" if disk["kind"] == "critical" else disk["kind"]].open, disk)
+    if it["type"] == "unknown":
+        return say("open", "The log does not show how this session ended." + (f" Logged before it: {low(top['name'])}, {when(top)}.{known_as(top)}" if top else ""),
+                   "The System log up to that time would show it.", top, cause="unknown")
+    if team(top) == "drive":
+        return say("drive", f"{story(top, xs)}.{known_as(top)}", left_open(top, xs), top)
+
+    # ---- something else that takes a PC down
+    hw = ", ".join(f"{low(k)} ×{v}" for k, v in (b.get("platform_counts") or {}).items())
+    if hw and any(g.get("highlight") for g in groups):
+        return say("drive", f"A hardware error names the {vendor} device: {hw} {last}." + (f" Then {low(crash['name'])}." if crash else ""), KINDS["hardware"].open)
+    if crash and (team(crash) or crash["cause"]) in ("software", "user", "power"):
+        return say("away" if clear else "open", f"{crash['name']}{': ' + crash['facts'] if crash['facts'] else ''}, and {quiet}.{known_as(crash)}{to(crash)}",
+                   "Who it was is not in the log." if crash["cause"] == "user" else "The crash dump has the details.", crash)
+    if top and (team(top) or stops(top)):
+        ended = f" It ended in {low(crash['name'])}." if crash else ""
+        return say("away" if clear else "open", f"{story(top, xs)}. {Quiet}.{ended}{known_as(top)}{to(top)}",
+                   left_open(top, xs) + (" " + FROZEN if top["kind"] in ("memory", "leak", "driver") else ""),
+                   top)
+
+    # ---- what fits both, and nothing at all
+    if crash:
+        pcie = crash["facts"] == codes.WHEA[0x4]
+        return say("open", f"{crash['name']}{': ' + crash['facts'] if crash['facts'] else ''}, and {quiet}."
+                   + (f" A hardware error that names no {vendor} device was logged: {hw}." if hw else "") + known_as(crash),
+                   "An NVMe drive is a PCI Express device too: the crash dump names the device." if pcie else
+                   "The crash dump decides it: it names the driver. A storage driver, such as stornvme.sys, keeps the drive in the claim.", crash)
+    if hw:
+        return say("open", f"A hardware error that names no {vendor} device was logged: {hw} {last}.", KINDS["hardware"].open)
+    if sw.get("initiator"):
+        return say("open", f"It hung on the way down: {sw['initiator'].get('process') or 'Windows'} had asked for it, and {quiet}.",
+                   "What held it up is not in the log. " + FROZEN)
+    if top:
+        return say("open", f"{story(top, xs)}. {Quiet}.{known_as(top)}", left_open(top, xs) + " " + FROZEN, top)
+    sub = (it.get("subtype") or "").lower()
+    if "long-press" in sub:
+        return say("open", f"Somebody held the power button, and {quiet}.", "Why is not in the log: a PC that hangs is switched off this way. " + FROZEN)
+    if "resume from hibernate" in sub:
+        return say("open", f"Windows could not go on from its hibernation file, and {quiet} before it hibernated.",
+                   "That file is read back from the system drive: the drive's own logs (SMART, error log) show whether that failed.")
+    if "wake from sleep" in sub:
+        return say("open", f"The PC went to sleep and did not wake up again, and {quiet} before that.",
+                   "Whether the power ran out or the PC could not wake up is not in the log. The drive's own logs (SMART, error log) show whether it failed.")
+    if not clear:
+        return say("open", f"{Quiet}, and nothing else was logged.", "The System and Storport logs of that time would show it.")
+    return say("open", "Nothing was logged before it, by the drive or by Windows.",
+               "A power cut and a system drive that stops answering look the same in this log. The drive's own logs (SMART, error log) show whether it failed.")
+
+
+def settle(it: dict, said: dict) -> dict:
+    """The decision for the claim once an engineer has answered: their word counts. Where it differs from what the log alone gives,
+    that stays beside it. "cause" is always the rules' own: how often they are right is counted against the answers."""
+    c, cause, key = it["claim"], said.get("cause"), (said.get("issue") or {}).get("key") or ""
+    other = cause == c["cause"] == "drive" and c["to"] == "away"           # another drive, and they agree
+    to = "away" if other else {"drive": "drive", "unknown": "open"}.get(cause, "away")
+    if to == c["to"] and (to != "away" or cause == c["cause"]) and key in ("", c["issue"]):
+        return c
+    x = next((x for x in it.get("issues") or [] if x["key"] == (key or c["issue"])), None)
+    if x and not key and x["cause"] != cause:
+        x = None
+    who = said.get("by") or "An engineer"
+    text = f"{who} could not tell what it was." if cause not in IT_WAS else \
+        f"{who} says it was {IT_WAS[cause]}{': ' + low(x['name']) + (', known as ' + called(x) if called(x) else '') if x else ''}."
+    return {**c, "to": to, "lead": {"drive": KEEP, "away": AWAY}.get(to, OPEN), "text": text, "issue": x["key"] if x else "", "said": cause,
+            "open": f"From the log alone: {low(c['lead'])}. {c['text']}"}

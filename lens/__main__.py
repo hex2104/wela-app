@@ -1,6 +1,13 @@
 """Command line:
     python -m lens                      start the UI (default)
     python -m lens serve [--port 8765] [--no-browser]
+    python -m lens host                 LENS for a team: the others open https://<this PC>:8765 (lens/host.py)
+        --admin NAME                    the first admin's SECDS username; --check: is everything there that the team needs?
+        --new-certificate               for this PC's names and addresses of today
+    python -m lens setup                on the Windows PC that hosts LENS: let the other PCs in, run LENS in the background,
+                                        stop it, take both back (lens/pc.py; host/setup.cmd)
+    python -m lens team [list|add|remove] [NAME] [--admin]     who may sign in to a team's LENS
+    python -m lens backup [folder] [--all]                      copy the answers, the model and the team's list (--all: the cases too)
     python -m lens analyze <path> [<path> ...] [--out report.pdf|.html|.xlsx|.csv|.json] [--tz 330] [--names]
     python -m lens demo [folder]        write demo logs
     python -m lens ai-check [--program PATH] [--model provider/model]
@@ -21,11 +28,29 @@ from .confidence import percent
 
 
 def main(argv=None):
+    if (sys.argv[1:] if argv is None else argv)[:1] == ["_work"]:      # LENS started this process to do an analysis or a training
+        from .work import child
+        sys.exit(child())
     ap = argparse.ArgumentParser(prog="lens", description="LENS - Log Event Navigation System")
     sub = ap.add_subparsers(dest="cmd")
     s = sub.add_parser("serve", help="start the local UI")
     s.add_argument("--port", type=int, default=8765)
     s.add_argument("--no-browser", action="store_true")
+    h = sub.add_parser("host", help="LENS for a team: this PC runs it, the others open it in a browser")
+    h.add_argument("--admin", default="", help="the first admin's SECDS username")
+    h.add_argument("--check", action="store_true", help="say what is there and what is missing, and stop")
+    h.add_argument("--new-certificate", action="store_true", help="make LENS's own certificate again, for today's names and addresses")
+    h.add_argument("--no-browser", action="store_true")
+    u = sub.add_parser("setup", help="on the Windows PC that hosts LENS: its firewall, LENS in the background; and back")
+    u.add_argument("do", nargs="?", default="", choices=("", "open", "background", "stop", "undo"))
+    u.add_argument("--for", dest="who", default="", help=argparse.SUPPRESS)      # set by LENS when Windows has given its permission
+    t = sub.add_parser("team", help="who may sign in to a team's LENS")
+    t.add_argument("action", nargs="?", default="list", choices=("list", "add", "remove"))
+    t.add_argument("name", nargs="?", default="", help="a SECDS username")
+    t.add_argument("--admin", action="store_true", help="an admin: keeps the list, the AI connection and the model")
+    b = sub.add_parser("backup", help="copy what cannot be made again to a zip")
+    b.add_argument("folder", nargs="?", default="")
+    b.add_argument("--all", action="store_true", help="the cases and their logs too")
     a = sub.add_parser("analyze", help="analyse logs from the command line")
     a.add_argument("paths", nargs="+")
     a.add_argument("--out", help="write report (.pdf, .html, .xlsx, .csv or .json)")
@@ -48,6 +73,8 @@ def main(argv=None):
     if args.cmd in (None, "serve"):
         from .server import serve
         return serve(getattr(args, "port", 8765), not getattr(args, "no_browser", False))
+    if args.cmd in ("host", "setup", "team", "backup"):
+        return _host(args)
     if args.cmd == "ai-check":
         return _ai_check(args)
     if args.cmd == "proxy":
@@ -111,6 +138,42 @@ def main(argv=None):
         with open(args.out, "wb") as fh:
             fh.write(data)
         print(f"\n  report written to {args.out}")
+
+
+def _host(args):
+    """LENS for a team, and what goes with it."""
+    from . import auth, certs, host, team
+    try:
+        if args.cmd == "backup":
+            return print(f"\n  {host.backup(args.folder, args.all)}\n")
+        if args.cmd == "setup":
+            from . import pc
+            return pc.setup(args.do, args.who)
+        if args.cmd == "team":
+            if args.action != "list":
+                if args.action == "add":
+                    team.add(args.name, args.admin, "the command line")
+                else:
+                    team.remove(args.name)
+                    auth.end_all([args.name])
+            rows = team.people()
+            print("\n" + ("\n".join(f"  {x['user']:<30} {'admin' if x.get('admin') else '':<6} {x.get('name') or ''}" for x in rows) or
+                          "  Nobody yet: python run_lens.py team add <SECDS username> --admin") + "\n")
+            return None
+        if args.new_certificate:
+            cfg = host.config()
+            if cfg["certificate"]:
+                raise host.Problem("LENS uses the company's certificate (lens_host.json): that one is renewed by whoever made it")
+            c = host.certificate(cfg, renew=True)
+            print(f"\n  For {', '.join(c['names'] + c['ips'])}\n  fingerprint {certs.in_groups(c['sha1'])}\n  Start LENS again; each PC that trusted the one"
+                  f" before has to trust this one:\n  {host.for_the_team(cfg, c)}\n")
+            return None
+        if not args.check:
+            return host.host(args.admin, not args.no_browser)
+        if not host.show_check():
+            sys.exit(1)
+    except (host.Problem, ValueError) as exc:
+        sys.exit(f"\n  {exc}\n")
 
 
 def _ai_check(args):

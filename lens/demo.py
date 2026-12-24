@@ -28,7 +28,7 @@ EXPECTED_TRANSITIONS = [
     ("T6", "shutdown", "Full shutdown"),          # 6006 missing, still clean
     ("T7", "hard", "Crash"),
     ("T8", "hard", "long-press"),
-    ("T9", "hard", "during sleep"),
+    ("T9", "hard", "Did not wake from sleep"),
     ("T10", "unknown", "not logged"),            # nothing logged: no stop events, no 41/6008
     ("T11", "unknown", "Log gap"),
     ("T12", "shutdown", "Full shutdown"),
@@ -36,6 +36,7 @@ EXPECTED_TRANSITIONS = [
     ("T14", "shutdown", "next start failed"),     # 41 and 6008 after a normal shutdown: the Fast Startup failed, not the PC
     ("T15", "hard", "Power loss"),                # while an update was installing
     ("T16", "restart", "Restart"),                # lsass.exe crashed, Windows restarted
+    ("T17", "hard", "Power loss"),                # after a memory leak: RADAR_PRE_LEAK_64, then low on memory (2004)
 ]
 # (id, expected software trigger, expected strength) - used by tests
 EXPECTED_TRIGGERS = [
@@ -48,6 +49,7 @@ EXPECTED_TRIGGERS = [
     ("T13", "installer", "likely"),
     ("T15", "update_running", "possible"),
     ("T16", "critical", "confirmed"),
+    ("T17", "memory", "possible"),
 ]
 SSD = {"Model": "SAMSUNG MZVL21T0HDEMO-00B00", "SerialNumber": "DEMO-SN-0001", "Revision": "FW1.0-DEMO"}
 # how Storport names the same drive: SCSI-style vendor / 16-character product ID, serial in another format
@@ -64,8 +66,17 @@ def _disk(dev: str) -> str:
 
 
 # what Event Viewer's General tab says, as its "Save as XML" export carries it (RenderingInfo); events not listed have
-# none, like a provider whose messages Windows could not load. d is the event's data: a dict, or a list of unnamed values
+# none, like a provider whose messages Windows could not load. d is the event's data: a dict, a list of unnamed values, or
+# UserData as it is written
+def _low_memory(d: str) -> str:
+    held = re.findall(r"<Name>([^<]+)</Name><ID>(\d+)</ID>.*?<CommitCharge>(\d+)</CommitCharge>", d)
+    said = [f"{name} ({pid}) consumed {n} bytes" for name, pid, n in held]
+    return ("Windows successfully diagnosed a low virtual memory condition. The following programs consumed the most virtual memory: "
+            f"{', '.join(said[:-1])}, and {said[-1]}.")
+
+
 MESSAGES = {
+    ("Microsoft-Windows-Resource-Exhaustion-Detector", 2004): _low_memory,
     ("Microsoft-Windows-Kernel-General", 12): lambda d: f"The operating system started at system time {d['StartTime']}.",
     ("Microsoft-Windows-Kernel-General", 13): lambda d: f"The operating system is shutting down at system time {d['StopTime']}.",
     ("Microsoft-Windows-Kernel-General", 1): lambda d: (f"The system time has changed to {d['NewTime']} from {d['OldTime']}."
@@ -154,7 +165,10 @@ class Log:
 
     @staticmethod
     def _xml(t, rid, chan, prov, eid, level, data, qualifiers, binary):
-        if isinstance(data, dict):
+        box = "UserData" if isinstance(data, str) else "EventData"
+        if isinstance(data, str):                 # UserData, as written
+            body = data
+        elif isinstance(data, dict):
             body = "".join(f'<Data Name="{k}">{escape(str(v))}</Data>' for k, v in data.items())
         elif isinstance(data, list):
             body = "".join(f"<Data>{escape(str(v))}</Data>" for v in data)
@@ -169,7 +183,7 @@ class Log:
                 f'<Task>0</Task><Opcode>0</Opcode><Keywords>0x8000000000000000</Keywords>'
                 f'<TimeCreated SystemTime="{_ts(t)}"/><EventRecordID>{rid}</EventRecordID>'
                 f'<Correlation/><Execution ProcessID="4" ThreadID="8"/><Channel>{chan}</Channel>'
-                f"<Computer>{HOST}</Computer><Security/></System><EventData>{body}</EventData>{msg}</Event>")
+                f"<Computer>{HOST}</Computer><Security/></System><{box}>{body}</{box}>{msg}</Event>")
 
     def skip(self, chan, n, at):
         """Drop n record IDs just before time `at` (simulates lost records)."""
@@ -291,6 +305,22 @@ class Log:
         vals = [exe, "10.0.22621.1", "0x0", module, "10.0.22621.1", "0x0", code, "0x000000000002f1a4", "0x1d2c",
                 "0x01db0000demo", f"C:\\Windows\\System32\\{exe}", f"C:\\Windows\\SYSTEM32\\{module}", "demo-report-id"]
         self.app(t, "Application Error", 1000, level=2, data=dict(zip(APP_ERR, vals)))
+
+    def low_memory(self, t, used_gb, limit_gb, holders):
+        """Event 2004 as Windows writes it: UserData, with the commit charge and the processes that hold the most."""
+        def b(gb):
+            return int(gb * 2 ** 30)
+        procs = "".join(f"<Process_{i}><Name>{name}</Name><ID>{4000 + i}</ID><CreationTime>{_ts(t - timedelta(hours=2))}</CreationTime>"
+                        f"<CommitCharge>{b(gb)}</CommitCharge><HandleCount>900</HandleCount><Version>1.0.0.0</Version><TypeInfo>0</TypeInfo>"
+                        f"</Process_{i}>" for i, (name, gb) in enumerate(holders, 1))
+        tags = "".join(f"<Tag_{i}><Name>{n}</Name><PoolUsed>{b(0.05)}</PoolUsed></Tag_{i}>" for i, n in enumerate(("MmSt", "Ntff"), 1))
+        self.add(t, "Microsoft-Windows-Resource-Exhaustion-Detector", 2004, level=3, data=(
+            '<MemoryExhaustionInfo xmlns="http://www.microsoft.com/Windows/Resource/Exhaustion/Detector/Events"><SystemInfo>'
+            f"<SystemCommitLimit>{b(limit_gb)}</SystemCommitLimit><SystemCommitCharge>{b(used_gb)}</SystemCommitCharge>"
+            f"<ProcessCommitCharge>{b(sum(g for _, g in holders))}</ProcessCommitCharge><PagedPoolUsage>{b(0.4)}</PagedPoolUsage>"
+            f"<PhysicalMemorySize>{b(31.7)}</PhysicalMemorySize><PhysicalMemoryUsage>{b(31.4)}</PhysicalMemoryUsage>"
+            f"<NonPagedPoolUsage>{b(0.5)}</NonPagedPoolUsage><Processes>212</Processes></SystemInfo><ProcessInfo>{procs}</ProcessInfo>"
+            f"<PagedPoolInfo>{tags}</PagedPoolInfo><NonPagedPoolInfo>{tags}</NonPagedPoolInfo></MemoryExhaustionInfo>"))
 
     def windows_update(self, t, kind, title):
         eid = {"start": 43, "done": 19, "restart": 21}[kind]
@@ -419,7 +449,16 @@ def build(folder: str) -> list:
                  comment="The system process 'C:\\WINDOWS\\system32\\lsass.exe' terminated unexpectedly with status "
                          "code -1073741819.  The system will now shut down and restart.")
     L.boot(_t(7, "11:01"))                                                  # -> T16 restart after lsass crash
-    L.filler(_t(7, "11:01"), _t(7, "12:00"))
+    L.filler(_t(7, "11:01"), _t(7, "14:40"))
+    L.app(_t(7, "14:05"), "Windows Error Reporting", 1001, data=[           # Windows' leak detection, logged as Information
+        "", "0", "RADAR_PRE_LEAK_64", "Not available", "0", "demo-editor.exe", "1.0.0.0", "10.0.22631.2.0.0", *[""] * 10, "0", "demo-report-id",
+        "0", ""])
+    L.low_memory(_t(7, "14:31"), 33.6, 34.3, [("demo-editor.exe", 27.9), ("explorer.exe", 0.6), ("dwm.exe", 0.4)])
+    L.app(_t(7, "14:39", 30), "Application Hang", 1002, level=2, data=["demo-editor.exe", "1.0", "demo", "0"])
+    L.boot(_t(7, "14:46"))                                                  # -> T17 hard shutdown after a memory leak
+    L.k41(_t(7, "14:46", 20))
+    L.e6008(_t(7, "14:46", 16), _t(7, "14:40"))
+    L.filler(_t(7, "14:46"), _t(7, "15:30"))
     return L.write(folder)
 
 

@@ -1,0 +1,332 @@
+<!doctype html>
+<!-- Source of LENS-for-a-team.pdf, the guide for whoever runs LENS for a team. Edit this file, then print it with Chrome:
+       chrome --headless=new --no-pdf-header-footer --generate-pdf-document-outline --virtual-time-budget=5000
+              --print-to-pdf=LENS-for-a-team.pdf file:///<full path>/docs/src/LENS-for-a-team.html
+     img/t_*.png: the real UI on the demo logs, light theme, twice the size. The people and the address in them are examples. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>LENS for the team: hosting guide</title>
+<style>
+@page { size: A4; margin: 15mm 16mm 15mm 16mm;
+  @bottom-left { content: "LENS for the team"; font: 7.5pt -apple-system, "Segoe UI", "Helvetica Neue", Arial, sans-serif; color: #666d80; }
+  @bottom-right { content: counter(page) " / " counter(pages); font: 7.5pt -apple-system, "Segoe UI", "Helvetica Neue", Arial, sans-serif; color: #666d80; } }
+:root { --ink:#1f2433; --ink2:#454c60; --muted:#666d80; --line:#dfe3ee; --soft:#f6f7fc; --accent:#4655c4; --accent-soft:#eceffd;
+  --teal:#187682; --teal-soft:#e2f4f6; --ok:#277656; --ok-soft:#e7f5ee; --warn:#9a6418; --warn-soft:#fdf3e2; --bad:#b2453c; --bad-soft:#fcecea; }
+* { box-sizing: border-box; }
+html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+body { margin: 0; font: 9.9pt/1.5 -apple-system, "Segoe UI", "Helvetica Neue", Arial, sans-serif; color: var(--ink); }
+section { break-before: page; } section:first-of-type { break-before: auto; }
+h1 { font-size: 27pt; line-height: 1.1; letter-spacing: -.02em; margin: 0; }
+h2 { font-size: 17pt; line-height: 1.2; letter-spacing: -.01em; margin: 0 0 3mm; }
+h3 { font-size: 11pt; line-height: 1.3; margin: 5.5mm 0 1.5mm; break-after: avoid; }
+p { margin: 0 0 2.4mm; } .lead { font-size: 10.8pt; color: var(--ink2); margin-bottom: 4.5mm; text-wrap: pretty; } li, td, p { text-wrap: pretty; }
+ul, ol { margin: 0 0 2.6mm; padding-left: 5mm; } li { margin: 0 0 1.1mm; }
+a { color: var(--accent); text-decoration: none; }
+code, pre { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+code { font-size: 8.5pt; background: var(--accent-soft); border-radius: 3px; padding: .2mm 1mm; white-space: nowrap; } code.w { white-space: normal; word-break: break-word; }
+pre { font-size: 7.7pt; line-height: 1.5; background: #1f2433; color: #e6e8f2; border-radius: 2mm; padding: 2.6mm 3.4mm; margin: 1mm 0 3mm; white-space: pre-wrap; } pre b { color: #a3adf6; font-weight: 600; }
+table { width: 100%; border-collapse: collapse; margin: 0 0 3mm; } th { text-align: left; font-size: 8.4pt; color: var(--muted); font-weight: 600; padding: 0 3mm 1.2mm 0; border-bottom: .4mm solid var(--accent); }
+td { vertical-align: top; padding: 1.7mm 3mm 1.7mm 0; border-bottom: .25mm solid var(--line); } td:last-child, th:last-child { padding-right: 0; } td.k { font-weight: 600; } tr { break-inside: avoid; } tr:last-child td { border-bottom: none; }
+.small { font-size: 8.4pt; color: var(--muted); } .r { text-align: right; white-space: nowrap; }
+.note { background: var(--soft); border-radius: 2mm; padding: 3mm 4mm; margin: 0 0 3.5mm; break-inside: avoid; } .note.warn { background: var(--warn-soft); } .note.ok { background: var(--ok-soft); } .note > :last-child { margin-bottom: 0; } .note h3 { margin-top: 0; }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 7mm; } .two > div > h3:first-child { margin-top: 0; } .wide { grid-template-columns: 1.55fr 1fr; }
+ol.steps { list-style: none; padding: 0; counter-reset: s; } ol.steps > li { counter-increment: s; position: relative; padding-left: 9mm; margin-bottom: 3.4mm; break-inside: avoid; }
+ol.steps > li::before { content: counter(s); position: absolute; left: 0; top: .1mm; width: 5.8mm; height: 5.8mm; border-radius: 50%; background: var(--accent); color: #fff; font-weight: 700; font-size: 8.6pt; line-height: 5.8mm; text-align: center; } ol.steps p { margin-bottom: 1.4mm; }
+figure { margin: 0 0 4mm; break-inside: avoid; } figure img { width: 100%; display: block; border: .25mm solid var(--line); border-radius: 2mm; } figure svg { width: 100%; height: auto; display: block; color: var(--ink); } figcaption { font-size: 8.3pt; color: var(--muted); margin-top: 1.4mm; }
+.band { display: flex; gap: 6mm; align-items: center; margin-bottom: 6mm; } .band svg { width: 15mm; height: 15mm; flex: none; } .band p { margin: 1.5mm 0 0; color: var(--ink2); font-size: 11pt; text-wrap: balance; }
+.mail { background: var(--soft); border-left: 1mm solid var(--accent); padding: 3mm 4mm 3mm 5mm; margin: 1mm 0 3mm; break-inside: avoid; } .mail p, .mail ol { margin-bottom: 2mm; } .mail > :last-child { margin-bottom: 0; } .mail i { color: var(--accent); font-style: normal; font-weight: 600; } .mail code { white-space: normal; background: none; padding: 0; color: var(--ink); }
+.tag { display: inline-block; border-radius: 999px; padding: .2mm 2.4mm; font-size: 8.4pt; font-weight: 700; white-space: nowrap; } .t-in { background: var(--teal-soft); color: var(--teal); } .t-away { background: #eef0f6; color: var(--ink2); } .t-open { background: var(--warn-soft); color: var(--warn); }
+</style>
+</head>
+<body>
+
+<section>
+  <div class="band">
+    <svg viewBox="0 0 32 32" role="img" aria-label="LENS"><defs><linearGradient id="tile" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5c6ad0"/><stop offset="1" stop-color="#187682"/></linearGradient></defs><rect width="32" height="32" rx="7" fill="url(#tile)"/><g fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="14.5" cy="14.5" r="7.5"/><path d="M20 20l5.5 5.5"/><path d="M10 15h2l1.6-3.4 2 6 1.4-2.6H19" stroke-width="1.5"/></g></svg>
+    <div><h1>LENS for the team</h1><p>How to run it on one PC, how the others open it, and what happens when six people use it at once</p></div>
+  </div>
+
+  <h3 style="margin-top:0">Your questions, in short</h3>
+  <table>
+    <tr><td class="k" style="width:46mm">How do the others open it?</td><td>One PC runs LENS. Everybody else types its address into Edge or Chrome: <code>https://&lt;IP address of that PC&gt;:8765</code>. They install nothing.</td><td class="r small">page 3</td></tr>
+    <tr><td class="k">Is it an executable?</td><td>You start it with a double-click on <code>host\start-lens.cmd</code>. An .exe would add nothing: only the one PC runs a program, and it needs only Python 3.9 or later.</td><td class="r small">page 3</td></tr>
+    <tr><td class="k">How is it reached from outside the test PC?</td><td>By the test PC's IP address, in the same way, from everywhere the company's network reaches that PC. Not from the internet.</td><td class="r small">page 5</td></tr>
+    <tr><td class="k">Six people at the same time?</td><td>Everybody has a session of their own. Analyses run two at a time and the others wait in a fair line. Six large logs started at the same moment: the last result was there after 9.3 seconds.</td><td class="r small">page 6</td></tr>
+    <tr><td class="k">What about the model?</td><td>There is one, for everybody, on the PC that runs LENS. Everybody's answers train it, in the background, all the time. A version that is at least as good takes over for all six at the same moment.</td><td class="r small">page 7</td></tr>
+    <tr><td class="k">Does it name the issue?</td><td>Yes: &ldquo;Memory leak reported: demo-editor.exe, known as RADAR pre&#8209;leak&rdquo;, with what that means for the claim and whom to take it up with. Not &ldquo;a warning&rdquo;.</td><td class="r small">page 8</td></tr>
+    <tr><td class="k">Is it a Flask application?</td><td>No. LENS keeps its own small server, made ready for a team. Flask would not solve sessions, waiting or the model, and would bring more to install.</td><td class="r small">page 2</td></tr>
+  </table>
+
+  <div class="note"><h3>If you only want to try it today</h3><p>Do steps 1 to 3 on page 3. LENS then runs on your PC while its window is open, and a colleague can open it from theirs.</p></div>
+  <div class="note warn"><h3>Two things to know first</h3>
+    <ul><li><b>The Windows scripts have not run on a Windows PC yet.</b> LENS was built and tested on a Mac. What was tested, and what was not, is on page 11.</li>
+    <li><b>Everybody on the team list sees every case,</b> the ones you have today included. To begin empty, move the <code>cases</code> folder away first.</li></ul></div>
+  <p class="small">24 December 2026 · LENS 0.1.0 · names, addresses and claim numbers in this guide are examples</p>
+</section>
+
+<section>
+  <h2>How it fits together</h2>
+  <p class="lead">LENS is on one PC only. Update it there, and everybody has the new version.</p>
+  <figure>
+    <svg viewBox="0 0 712 404" role="img" aria-label="Six people's browsers reach the one PC that runs LENS over https. That PC checks who they are with Samsung Jira, puts analyses and questions to the AI in one fair line, asks CodeMate through its proxy, and holds the team's cases and the one model, which gives every case its verdict and learns from the answers." font-family="-apple-system, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif">
+      <defs><marker id="ar" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#666d80"/></marker></defs>
+      <text x="0" y="30" font-size="13" font-weight="700" fill="#1f2433">Everybody's own PC</text><text x="0" y="47" font-size="11.5" fill="#666d80">Edge or Chrome, nothing else</text>
+      <g fill="#fff" stroke="#4655c4" stroke-width="1.5"><g id="b"><rect x="1" y="64" width="60" height="42" rx="5"/><path d="M1 75H61"/></g><use href="#b" x="76"/><use href="#b" y="58"/><use href="#b" x="76" y="58"/><use href="#b" y="116"/><use href="#b" x="76" y="116"/></g>
+      <g font-size="11.5" fill="#454c60" text-anchor="middle"><text x="31" y="95">you</text><text x="107" y="95">2</text><text x="31" y="153">3</text><text x="107" y="153">4</text><text x="31" y="211">5</text><text x="107" y="211">6</text></g>
+      <rect x="212" y="8" width="352" height="390" rx="12" fill="#f6f7fc" stroke="#dfe3ee"/><text x="228" y="31" font-size="13" font-weight="700" fill="#1f2433">The PC that runs LENS</text><text x="228" y="48" font-size="11.5" fill="#666d80">yours today, the test PC later</text>
+      <g fill="#fff" stroke="#c9cfe6"><rect x="228" y="60" width="320" height="46" rx="7"/><rect x="228" y="128" width="320" height="46" rx="7"/><rect x="228" y="264" width="130" height="50" rx="7"/><rect x="418" y="342" width="130" height="46" rx="7"/><rect x="601" y="60" width="110" height="46" rx="7"/><rect x="601" y="196" width="110" height="46" rx="7"/></g>
+      <g fill="#eceffd" stroke="#4655c4"><rect x="228" y="196" width="130" height="46" rx="7"/><rect x="418" y="196" width="130" height="46" rx="7"/></g>
+      <rect x="418" y="264" width="130" height="50" rx="7" fill="#4655c4"/>
+      <g font-size="12.5" font-weight="700" fill="#1f2433" text-anchor="middle"><text x="388" y="80">Who is it, and may they?</text><text x="388" y="148">The line</text><text x="293" y="216">Analyses</text><text x="483" y="216">Questions to the AI</text><text x="293" y="286">Cases</text><text x="483" y="286" fill="#fff">The model</text><text x="483" y="362">Training</text><text x="656" y="80">Samsung Jira</text><text x="656" y="216">CodeMate</text></g>
+      <g font-size="11.5" fill="#666d80" text-anchor="middle"><text x="388" y="97">a session for each browser, and the team list</text><text x="388" y="165">whoever was served longest ago goes next</text><text x="293" y="233">two at a time</text><text x="483" y="233">one at a time</text><text x="293" y="304">the whole team's</text><text x="483" y="304" fill="#e6e8f2">one, for everybody</text><text x="483" y="379">one at a time</text><text x="656" y="97">the password</text><text x="656" y="233">by its proxy</text></g>
+      <g fill="none" stroke="#666d80" stroke-width="1.4" marker-end="url(#ar)"><path d="M144 143H206"/><path d="M388 106V122"/><path d="M293 174V190"/><path d="M483 174V190"/><path d="M293 242V258"/><path d="M418 289H364"/><path d="M293 314V365H412"/><path d="M483 342V320"/><path d="M548 83H595"/><path d="M548 219H595"/></g>
+      <g font-size="11.5" fill="#454c60" text-anchor="middle"><text x="174" y="135">https</text><text x="174" y="161" fill="#666d80">port 8765</text><text x="390" y="282">verdict</text><text x="352" y="357">answers</text><text x="492" y="335" text-anchor="start">if as good</text></g>
+    </svg>
+    <figcaption>Logs go from each person's PC to the PC that runs LENS and to nobody else. The AI gets facts with names and serial numbers masked, never the logs.</figcaption>
+  </figure>
+  <div class="two">
+    <div><h3>What LENS talks to</h3><ul><li><b>Samsung Jira</b>, to check a password. LENS never stores it.</li><li><b>CodeMate</b>, through your proxy. The proxy is used as it is: nothing in it and none of its settings was changed.</li><li>Nothing else.</li></ul></div>
+    <div><h3>What is kept, and where</h3><ul><li>Cases, answers, the model and the team list: in the folder <code>cases</code> beside LENS.</li><li>A copy of the answers, the model and the list every day, the last 14 of them.</li><li>Who did what and when: <code>cases\_log\lens.log</code>. Never a password.</li><li>What was asked of the AI, by whom, and its answer: <code>cases\_ai\log.jsonl</code>.</li></ul></div>
+  </div>
+  <div class="note"><h3>Why not Flask</h3>
+    <p>Flask is a way to write a web application's routes. It has no answer to the hard part here: sessions checked with Jira, a fair line, analyses that cannot disturb each other, one model trained in the background. All of that would still be to write. Its own server is not for production, so it would also need Waitress, which does no HTTPS, and so a third program in front. LENS needs Python and nothing else.</p>
+    <p><b>The limit of this choice:</b> Python says of its built-in server that it is not recommended for production, because it does only basic checks. LENS adds HTTPS, the team list, and limits on sizes, times and connections. That is right for a team inside the company's network. For a whole department, put the company's web server (IIS or nginx) in front.</p></div>
+</section>
+
+<section>
+  <h2>Set it up on your PC</h2>
+  <p class="lead">Once, by you. The folder must be on this PC's own disk with a short path, such as <code>C:\Users\&lt;you&gt;\LENS</code>. Not in OneDrive, not on a network drive. Python 3.9 or later must be there.</p>
+  <ol class="steps">
+    <li><p><b>Double-click <code>host\start-lens.cmd</code>.</b> A window opens and asks three things. For the third, Windows wants an administrator's permission, and a second window says when it is done: close it, and press Enter in the first. You are no administrator? See page 4.</p>
+<pre>First start. LENS lets in only people on its team list, and Samsung Jira checks their password.
+
+Your SECDS username (you become the admin and add the others in the app): <b>your.name</b>
+Start the CodeMate proxy together with LENS (by its own start.ps1)? [Y/n]: <b>y</b>
+Let the other PCs in? Windows asks for your permission (its firewall, TCP port 8765). [Y/n]: <b>y</b></pre>
+      <p>Then it says where people open it, and your browser opens LENS:</p>
+<pre>LENS 0.1.0 serves the team. Open it in Edge or Chrome, on this PC and on theirs:
+
+    <b>https://10.20.30.40:8765</b>
+    https://LENS-PC:8765</pre></li>
+    <li><p><b>Double-click <code>host\for-the-team\trust-certificate.cmd</code></b> on this PC too, and answer Yes. Without it the browser warns that the connection is not private. (LENS makes its own certificate. Windows does not know it yet.)</p></li>
+  </ol>
+  <div class="two wide">
+    <ol class="steps" style="counter-reset: s 2">
+      <li><p><b>Sign in, and add your colleagues.</b> Your initials (top right) &rarr; <b>Team</b> &rarr; their SECDS username &rarr; <b>Add</b>. They sign in with their own password, which Samsung Jira checks. Make one of them a second admin.</p></li>
+      <li><p><b>Let it run without a window.</b> <code>host\setup.cmd</code>, number 2. LENS then starts whenever you log on to Windows, and again within a minute should it ever stop. <b>Lock your PC</b> (Windows + L) in the evening. <b>Do not sign out</b>: that ends LENS for everybody. A laptop: plugged in, lid open.</p></li>
+      <li><p><b>Check it.</b> <code>host\setup.cmd</code>, number 5, looks at everything LENS needs: the address, the firewall, the certificate, the team list, Jira, the AI, the disk, the daily copy. <code>[ok]</code> is good, <code>[no]</code> says what to do, <code>[--]</code> is only to know.</p></li>
+    </ol>
+    <figure><img src="img/t_team.png" alt="The Team window: six people, one of them an admin, and the address the others open"><figcaption>Team: who may sign in, and the address to give them. Only an admin sees the address part.</figcaption></figure>
+  </div>
+</section>
+
+<section>
+  <h2>For your colleagues, and for IT</h2>
+  <div class="note ok"><h3>Open LENS (hand this to each colleague)</h3>
+    <ol>
+      <li><b>Once:</b> copy the folder <code>for-the-team</code> to your PC. Double-click <code>trust-certificate.cmd</code>. Windows shows a number: is it the one your LENS admin gave you? Then Yes.</li>
+      <li>Double-click the icon <b>LENS</b> in that folder. (You can put it on your desktop.) Or type the address into Edge or Chrome.</li>
+      <li>Sign in with your own SECDS username and password. It lasts 12 hours.</li>
+      <li><b>New analysis &rarr; Browse folder</b>: the claim's log folder on your own PC. LENS takes only the logs it needs. Give the case a name, then <b>Analyze</b>.</li>
+      <li>The list on the left has the team's cases. <b>Mine</b> shows only yours.</li>
+    </ol></div>
+  <figure><img src="img/t_chosen.png" alt="The page for a new analysis with two logs chosen and a case name" style="width:128mm"><figcaption>A new analysis. The logs are sent only when you press Analyze.</figcaption></figure>
+  <h3>What to ask IT for (copy, fill in, send)</h3>
+  <div class="mail">
+    <p>Our team of six uses LENS, an internal web page that runs on <i>&lt;PC name, IP address&gt;</i>. Please:</p>
+    <ol><li>Allow incoming connections from the company network to TCP port 8765 on that PC. As a command:<br><code>netsh advfirewall firewall add rule name=LENS-team dir=in action=allow protocol=TCP localport=8765 profile=domain,private</code></li>
+      <li>Give that PC a fixed IP address, or a name that stays.</li><li>Tell us whether PCs in <i>&lt;Korea / India / VPN&gt;</i> reach that address.</li><li>If you can: a certificate from the company for that name (PEM), so that browsers do not warn.</li></ol>
+    <p>It is HTTPS only. People sign in with their SECDS account, checked by Samsung Jira, and only the names on our list are let in. It needs no access from the internet. It connects to Samsung Jira, and to CodeMate through the proxy on the same PC.</p>
+  </div>
+  <p><b>When number 4 comes,</b> put the two files' paths into <code>certificate</code> and <code>key</code> in <code>lens_host.json</code>. Then nobody needs <code>trust-certificate.cmd</code> any more.</p>
+  <p><b>You are no administrator, and IT sets up only the port?</b> Then LENS runs in its window instead of the background. To open it at every log on: press Windows + R, type <code>shell:startup</code>, and put a shortcut to <code>host\start-lens.cmd</code> into the folder that opens.</p>
+</section>
+
+<section>
+  <h2>Move it to the test PC</h2>
+  <p class="lead">Everything comes along: the cases, the answers, the model, the team list.</p>
+  <h3>What the test PC needs</h3>
+  <table>
+    <tr><td class="k" style="width:52mm">Windows, switched on</td><td>While LENS runs, Windows does not send the PC to sleep by itself. Closing a laptop's lid still does.</td></tr>
+    <tr><td class="k">Python 3.9 or later</td><td>From python.org or the company's software portal. No other package.</td></tr>
+    <tr><td class="k">An address that stays</td><td>A fixed IP address or a name. If it changes, everybody's link changes.</td></tr>
+    <tr><td class="k">Samsung Jira</td><td>Must be reachable from this PC. Without it nobody can sign in.</td></tr>
+    <tr><td class="k">CodeMate and its proxy</td><td>Installed as on your PC, and signed in as the Windows user that runs LENS. Without them everything works but the AI.</td></tr>
+    <tr><td class="k">Edge or Chrome</td><td>LENS prints its PDF reports with it.</td></tr>
+    <tr><td class="k">20 GB of free disk</td><td>Each case keeps its logs.</td></tr>
+  </table>
+  <h3>The move</h3>
+  <ol class="steps">
+    <li><p>On your PC: <code>host\setup.cmd</code>, number 3. LENS stops.</p></li>
+    <li><p>Copy the whole LENS folder to the test PC, with <code>cases</code>, <code>lens_ai.json</code> and <code>lens_host.json</code>. Again to its own disk, with a short path.</p></li>
+    <li><p>On the test PC, logged on as the user LENS shall run under: <code>host\setup.cmd</code>, number 1 (let the others in), then number 2 (run in the background).</p></li>
+    <li><p>In the same menu, number 5, until no line says <code>[no]</code>.</p></li>
+    <li><p>Hand out <code>host\for-the-team</code> again. The new PC has a new address, and LENS made a new certificate for it.</p></li>
+    <li><p>On your PC: <code>host\setup.cmd</code>, number 4. It takes the firewall's rule and the start in the background away.</p></li>
+  </ol>
+  <div class="two" style="margin-top: 5mm">
+    <div class="note"><h3>How people outside the test PC reach it</h3><p>LENS answers on the test PC's IP address, port 8765. Who can reach that IP in the company's network opens <code>https://&lt;IP&gt;:8765</code>. From Korea, from India or over VPN that is a question of the network's routes: ask IT. <b>Never open the port to the internet.</b></p></div>
+    <div class="note"><h3>After the test PC restarts</h3><p>Somebody logs on once as that user, and locks the PC. LENS then starts by itself. It needs that because CodeMate's sign-in belongs to a Windows user. Windows updates restart a PC at night: so look in the morning, or let IT set up an automatic log-on.</p></div>
+  </div>
+</section>
+
+<section>
+  <h2>Six people at the same time</h2>
+  <p class="lead">Nobody waits for a page. Only the heavy work, an analysis or a question to the AI, waits for its turn.</p>
+  <figure>
+    <svg viewBox="0 0 712 236" role="img" aria-label="Six analyses started at the same moment. Two run at a time. Results after 3.2, 3.2, 5.6, 6.2, 8.7 and 9.3 seconds." font-family="-apple-system, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12">
+      <text x="0" y="14" font-size="13" font-weight="700" fill="#1f2433">Six analyses started at the same moment</text>
+      <g fill="#454c60"><rect x="430" y="5" width="12" height="10" rx="3" fill="#d5d9e6"/><text x="448" y="14">waits for its turn</text><rect x="568" y="5" width="12" height="10" rx="3" fill="#4655c4"/><text x="586" y="14">is analysed</text></g>
+      <g stroke="#e8ebf4"><path d="M84 32V208M204 32V208M324 32V208M444 32V208M564 32V208M684 32V208"/></g>
+      <g fill="#666d80" text-anchor="middle" font-size="11.5"><text x="84" y="226">0</text><text x="204" y="226">2</text><text x="324" y="226">4</text><text x="444" y="226">6</text><text x="564" y="226">8</text><text x="680" y="226">10 seconds</text></g>
+      <g fill="#454c60"><text x="0" y="49">Person 1</text><text x="0" y="78">Person 2</text><text x="0" y="107">Person 3</text><text x="0" y="136">Person 4</text><text x="0" y="165">Person 5</text><text x="0" y="194">Person 6</text></g>
+      <g fill="#d5d9e6"><rect x="84" y="38" width="10" height="14" rx="3"/><rect x="84" y="67" width="10" height="14" rx="3"/><rect x="84" y="96" width="190" height="14" rx="4"/><rect x="84" y="125" width="190" height="14" rx="4"/><rect x="84" y="154" width="340" height="14" rx="4"/><rect x="84" y="183" width="376" height="14" rx="4"/></g>
+      <g fill="#4655c4"><rect x="96" y="38" width="180" height="14" rx="4"/><rect x="96" y="67" width="180" height="14" rx="4"/><rect x="276" y="96" width="144" height="14" rx="4"/><rect x="276" y="125" width="180" height="14" rx="4"/><rect x="426" y="154" width="180" height="14" rx="4"/><rect x="462" y="183" width="180" height="14" rx="4"/></g>
+      <g fill="#1f2433" font-weight="600"><text x="283" y="49">3.2 s</text><text x="283" y="78">3.2 s</text><text x="427" y="107">5.6 s</text><text x="463" y="136">6.2 s</text><text x="613" y="165">8.7 s</text><text x="649" y="194">9.3 s</text></g>
+    </svg>
+    <figcaption>Measured on a Mac laptop: logs of six PCs, 117,000 to 129,000 events and 49 to 54 MB each. Every result was the same as for that log alone. Windows takes longer to read .evtx files: not measured yet.</figcaption>
+  </figure>
+  <table>
+    <tr><th style="width:62mm">When</th><th>LENS does this</th></tr>
+    <tr><td class="k">A third person starts an analysis</td><td>It waits, and the page says how many are before it. Each analysis is a program of its own, so the pages stay quick for all.</td></tr>
+    <tr><td class="k">One person starts five</td><td>The others are not held up: whoever was served longest ago goes next.</td></tr>
+    <tr><td class="k">An analysis breaks, or is cancelled</td><td>Only that one ends. It leaves nothing half done behind.</td></tr>
+    <tr><td class="k">Two people answer for the same power cycle</td><td>The second one is shown the first one's answer, and decides. Nothing is replaced unseen, and the earlier answer is kept.</td></tr>
+    <tr><td class="k">A colleague analyses the case you have open</td><td>Your page takes the new result by itself, and says so.</td></tr>
+    <tr><td class="k">A colleague adds a case or an answer</td><td>It is on your page within 12 seconds.</td></tr>
+    <tr><td class="k">Several people ask the AI</td><td>One question at a time, people before LENS's own summaries.</td></tr>
+    <tr><td class="k">LENS is started again</td><td>Sign-ins, cases and answers stay. An analysis that was running has to be started once more.</td></tr>
+  </table>
+  <p class="small">Also measured: during the six analyses half of all pages were answered within 8 ms, the slowest in 406 ms. 24 answers written at the same moment were all kept. LENS used 334 MB of memory. More at a time: <code>analyses_at_once</code>, page 9.</p>
+</section>
+
+<section>
+  <h2>Sessions, and one model for everybody</h2>
+  <p class="lead">What you do is yours until you save it. What you save is the team's.</p>
+  <div class="two">
+    <div><h3>Each session is separate</h3><ul><li>After the sign-in LENS gives your browser a secret code, for 12 hours. With every click LENS looks up who that is. It never believes what a page says about itself.</li><li>So your sign-in, your uploads, your place in the line and your chat are yours alone. (The PC that runs LENS keeps a log of the questions to the AI.)</li><li>It ends after 12 hours, with <b>Sign out</b>, or when an admin takes you off the list.</li></ul></div>
+    <div><h3>The results are shared</h3><ul><li>Cases, answers, names of issues and the model are the team's. Everybody sees who added what.</li><li>Only who analysed a case, or an admin, can delete it.</li><li>Only an admin changes the AI connection, the model in use and the list.</li></ul></div>
+  </div>
+  <h3>How the one model learns</h3>
+  <figure>
+    <svg viewBox="0 0 712 200" role="img" aria-label="Everybody's answers go into one library. A training runs in the background. The new version is used for everybody only if it gets no fewer of the engineers' answers right, else the old one stays." font-family="-apple-system, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif">
+      <defs><marker id="ar2" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#666d80"/></marker></defs>
+      <g fill="#fff" stroke="#c9cfe6"><rect x="1" y="50" width="150" height="58" rx="8"/><rect x="189" y="50" width="150" height="58" rx="8"/><rect x="377" y="50" width="150" height="58" rx="8"/></g>
+      <rect x="565" y="50" width="146" height="58" rx="8" fill="#4655c4"/><rect x="377" y="146" width="150" height="48" rx="8" fill="#f6f7fc" stroke="#dfe3ee"/>
+      <g font-size="12.5" font-weight="700" fill="#1f2433" text-anchor="middle"><text x="76" y="75">Everybody answers</text><text x="264" y="75">Training</text><text x="452" y="75">Is it as good?</text><text x="452" y="167">The old one stays</text><text x="638" y="75" fill="#fff">In use for all six</text></g>
+      <g font-size="11.5" fill="#666d80" text-anchor="middle"><text x="76" y="93">&ldquo;Is this the cause?&rdquo;</text><text x="264" y="93">in the background</text><text x="452" y="93">on the engineers' answers</text><text x="452" y="184">the new one is kept aside</text><text x="638" y="93" fill="#e6e8f2">at the same moment</text></g>
+      <g fill="none" stroke="#666d80" stroke-width="1.4" marker-end="url(#ar2)"><path d="M151 79H183"/><path d="M339 79H371"/><path d="M527 79H559"/><path d="M452 108V140"/><path d="M638 50V24H76V44"/></g>
+      <g font-size="11.5" fill="#454c60"><text x="543" y="71" text-anchor="middle">yes</text><text x="461" y="129">no</text><text x="357" y="15" text-anchor="middle">everybody works with it, and answers again</text></g>
+    </svg>
+    <figcaption>Nobody waits for a training: until a new version is ready, everybody goes on with the one in use.</figcaption>
+  </figure>
+  <div class="two">
+    <div><h3>When it trains</h3><ul><li>An answer that corrects it: at once.</li><li>Answers that agree with it: after five of them, or after 10 minutes.</li><li>When the saved cases hold a quarter more power cycles.</li><li>One training at a time. What is answered meanwhile goes into the next.</li></ul></div>
+    <div><h3>Why not a model for each person</h3><ul><li>Each would learn from a sixth of the answers.</li><li>Two people could get two verdicts for the same log.</li><li>One central model learns from all six, and the same log gives everybody the same verdict.</li></ul></div>
+  </div>
+  <p class="small">The last 40 versions are kept. An admin can go back to an earlier one: AI panel &rarr; Learning.</p>
+</section>
+
+<section>
+  <h2>The issue by its name, and the decision</h2>
+  <p class="lead">Your example, the RADAR pre-leak, is one event among thousands. Its level says nothing about what it means. LENS now reads what the event says: which app, when, and what came after it.</p>
+  <figure><img src="img/t_named.png" alt="The card of a power cycle: points away from the drive; demo-editor.exe had a memory leak, the memory was nearly full, and it stopped responding; the team knows it as RADAR pre-leak"><figcaption>One power cycle of the demo logs. Three events that Windows never connects are one story: the leak, the full memory, the app that hung.</figcaption></figure>
+  <div class="two wide" style="grid-template-columns: 1fr 88mm; gap: 6mm">
+    <div><h3>Your team's own names</h3><p>Press <b>Name this issue</b> once: what your engineers call it, the ticket, whose problem it was. From then on LENS shows that name wherever the same issue was logged, in every case, for everybody, and counts the other PCs that had it.</p><p>An event LENS has no rule for can be named in the same way.</p></div>
+    <figure style="margin-top:3mm"><img src="img/t_naming.png" alt="Naming an issue: which one, the team's name, the ticket, whose problem it is"></figure>
+  </div>
+  <h3>What it says for the claim: one of three</h3>
+  <table>
+    <tr><td style="width:49mm"><span class="tag t-in">Keep the drive in the claim</span></td><td>The log has something against the drive: its own errors, a crash whose Microsoft page names storage, a read that failed or took too long.</td></tr>
+    <tr><td><span class="tag t-away">Points away from the drive</span></td><td>The drive logged nothing, and something else was logged that stops or freezes a PC without it: a system process that crashed, full memory, an empty battery. LENS says whom to take it up with.</td></tr>
+    <tr><td><span class="tag t-open">Still open</span></td><td>Neither. LENS says what settles it: the drive's SMART and error logs, or the crash dump.</td></tr>
+  </table>
+  <h3>What the AI adds to the decision</h3>
+  <ul>
+    <li><b>A second opinion.</b> It reads the events of a power cycle without being told LENS's own line, and must say which issue it was, by which events, and what that means for the claim. LENS checks each event it cites. A guess (&ldquo;probably&rdquo;) is not shown.</li>
+    <li><b>When it differs from the rules or the model,</b> LENS shows each one's answer and asks you. Your answer is the last word, and trains the model.</li>
+    <li><b>The case summary and the chat</b> get the same named issues and start with what matters for the claim.</li>
+  </ul>
+  <div class="note"><p><b>What no log can say.</b> It never says that something was <i>the cause</i>, only what was logged before. And a system drive that stops answering cannot save its last events. So the drive's own SMART and error logs stay the proof for the drive.</p></div>
+</section>
+
+<section>
+  <h2>Looking after it</h2>
+  <div class="two">
+    <div><h3><code>host\setup.cmd</code>, the menu</h3>
+      <table><tr><td class="k" style="width:7mm">1</td><td>Let the other PCs in (Windows' firewall)</td></tr><tr><td class="k">2</td><td>Run LENS in the background</td></tr><tr><td class="k">3</td><td>Stop LENS</td></tr><tr><td class="k">4</td><td>Take back 1 and 2</td></tr><tr><td class="k">5</td><td>Check everything</td></tr></table></div>
+    <div><h3>An update of LENS</h3><ol><li>Menu 3: stop.</li><li>Replace the program's files. <b>Leave</b> <code>cases</code>, <code>lens_ai.json</code> and <code>lens_host.json</code> as they are.</li><li>Menu 2: start.</li></ol></div>
+  </div>
+  <h3>Commands, in the LENS folder</h3>
+  <p class="small">Windows does not know <code>python</code>? Then <code>host\start-lens.cmd</code> in place of <code>python run_lens.py</code>: it finds Python by itself.</p>
+  <table>
+    <tr><td style="width:74mm"><code>python run_lens.py host --check</code></td><td>The same as number 5 of the menu</td></tr>
+    <tr><td><code>python run_lens.py team add NAME --admin</code></td><td>Put somebody on the list, here as an admin. Also <code>team remove NAME</code></td></tr>
+    <tr><td><code>python run_lens.py backup D:\Copies --all</code></td><td>Everything into one zip, cases and logs too. The daily copy has only the answers, the model and the list</td></tr>
+    <tr><td><code>python run_lens.py host --new-certificate</code></td><td>After the PC got another address. Hand out <code>for-the-team</code> again</td></tr>
+  </table>
+  <h3>Settings: <code>lens_host.json</code>, read when LENS starts</h3>
+  <table>
+    <tr><td style="width:46mm"><code>port</code></td><td>8765. Another one if a program has it already</td></tr>
+    <tr><td><code>names</code></td><td>Other names people reach the PC by, such as <code>"lens.example.com"</code></td></tr>
+    <tr><td><code>analyses_at_once</code></td><td>2. Each takes a processor core: raise it only on a PC with many</td></tr>
+    <tr><td><code>questions_at_once</code></td><td>1. Whether CodeMate answers two at a time is not known yet: try 2, and look at the times</td></tr>
+    <tr><td><code>largest_upload_gb</code></td><td>4, for the logs of one analysis</td></tr>
+    <tr><td><code>backup_to</code></td><td>A second disk or a share for the daily copy. <b>Worth setting:</b> without it the copy is on the same disk</td></tr>
+    <tr><td><code>certificate</code>, <code>key</code></td><td>A certificate from the company, in place of LENS's own</td></tr>
+    <tr><td><code>start_proxy</code></td><td>Start CodeMate's proxy with LENS, by its own script</td></tr>
+  </table>
+</section>
+
+<section>
+  <h2>When something does not work</h2>
+  <p class="lead">First <code>host\setup.cmd</code>, number 5, on the PC that runs LENS. It names most of these by itself.</p>
+  <table>
+    <tr><th style="width:62mm">You see</th><th>Do this</th></tr>
+    <tr><td class="k">A colleague's browser finds nothing, or waits for ever</td><td>Does the address open on the PC that runs LENS? Then the way there is closed: menu 1 of <code>host\setup.cmd</code>, or IT (page 4). Is the network in Windows' settings &ldquo;Public&rdquo;? Set it to Private: the rule does not count in public ones.</td></tr>
+    <tr><td class="k">&ldquo;Your connection is not private&rdquo;</td><td>That PC does not trust LENS's certificate yet: <code>trust-certificate.cmd</code>, then close the browser once. Until then: Advanced &rarr; Continue.</td></tr>
+    <tr><td class="k">Windows warns about one of the scripts</td><td>The ZIP it came in was a download. Right-click the ZIP &rarr; Properties &rarr; tick <b>Unblock</b>, then unpack it again.</td></tr>
+    <tr><td class="k">&ldquo;LENS does not know itself as &hellip;&rdquo;</td><td>Opened by a name LENS was not told. Use the IP address, or add the name to <code>names</code> in <code>lens_host.json</code> and start LENS again.</td></tr>
+    <tr><td class="k">&ldquo;Your password is right, but &hellip; is not on this LENS's team list&rdquo;</td><td>An admin adds that person: initials &rarr; Team.</td></tr>
+    <tr><td class="k">Nobody can sign in</td><td>The PC that runs LENS does not reach Samsung Jira. Check its network or VPN. There is no way around it: that is on purpose.</td></tr>
+    <tr><td class="k">&ldquo;Too many wrong sign-ins from this PC&rdquo;</td><td>Wait five minutes. If Jira wants a CAPTCHA, sign in to Jira in the browser once.</td></tr>
+    <tr><td class="k">LENS is gone after a restart, a sign-out or a night</td><td>Log on again as the user it runs under. Next time lock the PC. On a laptop leave the lid open and the power in.</td></tr>
+    <tr><td class="k">&ldquo;Port 8765 cannot be opened&rdquo;</td><td>Another program has it, or the LENS for one person still runs: close that, or give LENS another <code>port</code>.</td></tr>
+    <tr><td class="k">The AI says &ldquo;Not connected&rdquo;</td><td>An admin: AI panel &rarr; Connection &rarr; Start, then Test connection. CodeMate has to be signed in for the Windows user that runs LENS. All verdicts work without it.</td></tr>
+    <tr><td class="k">LENS does not start in the background</td><td>Its last words are in <code>cases\_log\background.log</code>. Or stop it (menu 3) and start <code>host\start-lens.cmd</code> to see them in a window.</td></tr>
+    <tr><td class="k">An old case has no &ldquo;For the claim&rdquo;</td><td>It was analysed before this version. Open it and press <b>Analyse it again</b>. If its logs were on another PC, analyse them as a new case.</td></tr>
+  </table>
+  <div class="note"><h3>What to send when you need help</h3><p>What number 5 of the menu says, and the last lines of <code>cases\_log\lens.log</code>. Lines with an exclamation mark are errors. The log has names and addresses, but no password and no log contents.</p></div>
+</section>
+
+<section>
+  <h2>What was tested, and what you decide</h2>
+  <div class="two">
+    <div><h3>Tested</h3><ul>
+      <li>Six people at once, over real HTTPS connections, with large made-up logs (page 6).</li>
+      <li>Sign-in, team list, uploads, the line, two answers at once, trainings while answers come in, and everything LENS has to refuse.</li>
+      <li>The page in Chrome with several people signed in, light and dark, wide and narrow.</li>
+      <li>The issues and the line for the claim: every pair of signs with every kind of crash, and hundreds of random failures.</li></ul></div>
+    <div><h3>Not tested yet</h3><ul>
+      <li><b>Windows:</b> the double-click scripts, the firewall's rule, the start in the background, trusting the certificate, and how long .evtx files take. They follow Microsoft's documentation. Your first start is their first.</li>
+      <li><b>The real Jira and the real CodeMate</b> with several people. Stand-ins took their place.</li>
+      <li><b>Real claim logs.</b> Run 20 to 30 closed claims whose answer you know, before you rely on the line for the claim.</li></ul></div>
+  </div>
+  <h3>For you to decide</h3>
+  <table>
+    <tr><td class="k" style="width:58mm">May six people share one CodeMate sign-in?</td><td>Everybody's questions go through CodeMate as the Windows user that runs LENS. Ask whoever looks after CodeMate.</td></tr>
+    <tr><td class="k">May everybody see every claim?</td><td>HP, Dell and Lenovo cases are in one list for all six. If some must stay apart, run a second LENS on another PC, with its own list. It then has a model of its own, too.</td></tr>
+    <tr><td class="k">Who is the second admin?</td><td>Somebody has to add people and look after the AI while you are away.</td></tr>
+    <tr><td class="k">When does the test PC restart?</td><td>Agree a time for Windows updates with IT, and who logs on afterwards.</td></tr>
+  </table>
+  <h3>Where the facts come from</h3>
+  <ul class="small">
+    <li>RADAR is Windows' Resource Exhaustion Detection and Resolution. Its Memory Leak Diagnoser &ldquo;provides information about applications that are diagnosed as having memory leaks&rdquo;: <a href="https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-server-2008-r2-and-2008/cc774661(v=ws.10)">Microsoft, RADAR events</a>. The name <code>RADAR_PRE_LEAK_64</code> itself is not documented by Microsoft; <a href="https://learn.microsoft.com/en-us/answers/questions/3873924/radar-pre-leak-64">a user's log</a> shows how it is written.</li>
+    <li>Full memory &ldquo;can cause freezing, crashing, and other malfunctions&rdquo;: <a href="https://learn.microsoft.com/en-us/troubleshoot/windows-client/performance/introduction-to-the-page-file">Microsoft, page files</a>. Event 2004 names what holds it: <a href="https://learn.microsoft.com/en-us/troubleshoot/windows-server/performance/troubleshoot-application-service-memory-leaks">Microsoft, memory leaks</a>.</li>
+    <li>Windows' firewall, and why the port is opened before the first start: <a href="https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/rules">Microsoft, firewall rules</a>. A task that runs in a user's session: <a href="https://learn.microsoft.com/en-us/windows/win32/api/taskschd/ne-taskschd-task_logon_type">Microsoft, logon types</a>. Closing the lid ends it all the same: <a href="https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-setthreadexecutionstate">Microsoft, keeping a PC awake</a>. Unblocking a ZIP: <a href="https://learn.microsoft.com/en-us/visualstudio/msbuild/errors/msb3821?view=vs-2022">Microsoft, mark of the web</a>.</li>
+    <li>Servers: <a href="https://flask.palletsprojects.com/en/stable/deploying/">Flask</a>, <a href="https://docs.pylonsproject.org/projects/waitress/en/stable/reverse-proxy.html">Waitress</a>, <a href="https://docs.python.org/3/library/http.server.html">Python's http.server</a>. All other sources are in LENS's README.</li>
+  </ul>
+</section>
+</body>
+</html>

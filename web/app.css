@@ -596,7 +596,7 @@ body.out .topbar,body.out .layout{display:none}
 @media (max-width:1200px){.steps{grid-template-columns:1fr 1fr}}
 @media (max-width:900px){.layout{grid-template-columns:1fr}.sidebar{position:static;height:auto;border-right:none;border-bottom:1px solid var(--line);background:var(--panel)}.g2,.g3{grid-template-columns:minmax(0,1fr)}main{padding:18px 16px}main.pulsebg,main.homebg{background:none}.hbar{grid-template-columns:130px 1fr 30px}.tiles{grid-template-columns:repeat(3,1fr)}.lc-box.max{inset:12px;padding:0 12px 12px}}
 /* a window this narrow is mostly a PC zoomed in a lot: nothing may stick out, so nothing has to be scrolled sideways */
-@media (max-width:560px){.topbar{position:static;height:auto;flex-wrap:wrap;gap:8px 12px;padding:9px 14px}.brand-sub{display:none}.dr-h{flex-wrap:wrap}.qitem{overflow-wrap:anywhere}
+@media (max-width:560px){.topbar{position:static;height:auto;flex-wrap:wrap;gap:8px 12px;padding:9px 14px}.brand-sub{display:none}.dr-h{flex-wrap:wrap}.dr-h>div:first-child{flex-basis:100%!important}.dr-h .dr-q{flex:1 1 90px;width:auto}.qitem{overflow-wrap:anywhere}
   .top-actions{gap:8px}.tz select{max-width:104px}.tools{flex-wrap:wrap;max-width:100%}.tools input{max-width:100%;min-width:0}
   #cmpAll{grid-template-columns:minmax(0,1fr)}.brf-g{display:block}.brf-g>dd{border:0;padding-top:0;overflow-wrap:anywhere}}
 
@@ -698,6 +698,8 @@ a.cite-c{font:600 12px var(--mono);color:var(--accent);cursor:pointer;text-decor
 .aib{border:1px solid var(--line-2);border-radius:12px;background:var(--panel-2);padding:12px 14px;display:flex;flex-direction:column;gap:10px}
 .aib.done{box-shadow:inset 3px 0 0 var(--ok)}
 .aib-h{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.aib-h>b{font-size:13.5px}.aib-h b.warn{color:var(--warn)}
+.clm{display:flex;flex-direction:column;gap:6px;font-size:13.5px;line-height:1.5}.clm p{margin:0;overflow-wrap:anywhere}.clm-h{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.clm+.aib-s{padding-top:10px;border-top:1px solid var(--line-2)}.aib-in .tkt{flex:0 1 150px}
 .aib-s .md{font-size:13.5px}.aib-go{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.aib-go .btn svg{width:14px;height:14px}
 .aib-wait{display:flex;gap:10px;align-items:center}.aib-note{font-size:13px;color:var(--ink-2);font-style:italic;margin-top:-4px}
 .aib-e,.aib-q,.aib-m{display:flex;gap:8px;padding-top:10px;border-top:1px solid var(--line-2)}
@@ -719,3 +721,26 @@ a.cite-c{font:600 12px var(--mono);color:var(--accent);cursor:pointer;text-decor
 div.why{display:flex;flex-wrap:wrap;gap:5px}.why .chip{font-weight:600}
 .past{list-style:none;margin:0;padding:0}.past li{padding:5px 0;border-top:1px solid var(--line-2);font-size:12.5px}.past li:first-child{border-top:none}
 @media (max-width:900px){.voices{grid-template-columns:1fr}}
+
+/* LENS for a team (web/team.js): choosing logs on one's own PC, whose case it is, the people who may sign in */
+.team-drop{cursor:pointer;min-height:104px;display:flex;flex-direction:column;justify-content:center;gap:8px;transition:border-color .15s,background .15s}
+.team-drop:hover,.team-drop.over{border-color:var(--accent);background:var(--accent-soft)}
+.team-drop.has{cursor:default;justify-content:flex-start}.team-drop.has:hover{border-color:var(--line);background:var(--panel-2)}
+.team-drop.off{pointer-events:none;opacity:.6}
+.team-hi{display:flex;gap:14px;align-items:center;padding:4px 6px}.team-hi>svg{width:26px;height:26px;flex:none;color:var(--accent)}
+.team-hi b,.team-hi span{display:block}.team-hi b{font-size:14px;margin-bottom:2px}
+.team-files{list-style:none;margin:0;padding:0;max-height:190px;overflow:auto}
+.team-files li{display:flex;align-items:center;gap:10px;padding:3px 4px;font-size:13px}
+.team-files li .mono{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.team-files .icon-btn{width:24px;height:24px}.team-files .icon-btn svg{width:13px;height:13px}
+.side-t2{display:flex;flex-direction:column;gap:8px;margin:0 8px 8px}
+.side-t2 .seg button{flex:1}.side-t2 input{width:100%;padding:6px 10px;font-size:12.5px}
+.case-item .own{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.case-item .m>span:first-child{flex:none}
+.case-item.job{background:var(--panel-2)}.case-item.job .m{align-items:center}
+.tm{max-height:46vh;overflow:auto;margin:0 -4px;padding:0 4px}
+.tm-r{display:flex;align-items:center;gap:12px;padding:9px 2px;border-top:1px solid var(--line-2)}.tm-r:first-child{border-top:none}
+.tm-n{flex:1;min-width:0;line-height:1.35}.tm-n b,.tm-n span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lnk.bad{color:var(--bad)}
+.tm-add{flex-wrap:nowrap}.tm-add input{flex:1;min-width:0}
+.tm-at:not(:empty){border-top:1px solid var(--line-2);padding-top:12px;margin-top:12px}.tm-at .mono{overflow-wrap:anywhere}

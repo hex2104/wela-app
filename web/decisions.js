@@ -1,11 +1,13 @@
 /* LENS - the AI decision layer in a case.
-   A power cycle's panel: one AI card at the top - what the log points to, the AI's summary of this power cycle, "Is this the
-   cause?" for the engineer, a question about it, and (folded) how LENS decided.
+   A power cycle's panel: one AI card at the top - what the log points to, what that means for the claim and by which issue, the
+   AI's summary of this power cycle, "Is this the cause?" for the engineer (who can give the issue the name the team uses, for
+   everybody), a question about it, and (folded) how LENS decided.
    The AI panel (the sparkle button): Summary - the whole case, or the power cycles you choose, each with its decision -
    and, under Learning, the case's event types the rules lack. lens/decision.py does the deciding. Loaded after ai.js. */
 "use strict";
 
-const DEC = { view: null, for: null, p: null, busy: null, prog: null, fix: null, fixCause: null, ask: null, more: null,
+/* fix: the form that is open, and what is typed in it: {id, naming: only the issue's name, cause, issue, called, ticket, note} */
+const DEC = { view: null, for: null, p: null, busy: null, prog: null, fix: null, ask: null, more: null,
   case: null, mode: "case", cp: null, sel: {}, allTypes: false };
 const SUM_MAX = 30;   // power cycles one summary reads at most: the AI reads each one it has not read yet
 const DEC_STATUS = { agree: ["Agreed", "d-agree"], partial: ["Rules + model", "d-partial"], confirmed: ["Engineer", "d-conf"] };
@@ -49,18 +51,26 @@ function decRefs(rv) {
   (rv?.reasons || []).forEach((rs) => rs.events.forEach((e) => (refs[e.tag] = { ok: e.ok, line: e.line, idx: e.idx })));
   return refs;
 }
-const decText = (rv) => (rv && decValid(rv) ? (AI.audience === "simple" ? rv.simple || rv.technical : rv.technical || rv.simple) : "");
+const decText = (rv) => (rv && decValid(rv) ? (AI.audience === "simple" ? rv.simple || rv.technical : rv.technical || rv.simple)
+  + (rv.for_claim ? `\n\n**For the claim:** ${rv.for_claim}` : "") : "");
+const decSuggested = (x) => (["agree", "partial"].includes(x.decision.status) ? x.decision.cause : null);
+/* the issues before a power cycle (lens/issues.py): by name, then the warnings and errors LENS has no rule for that tell something */
+const decIssues = (x) => [...(x.issues || []), ...(x.others || []).filter((i) => i.tells)];
+const decIssue = (x, key) => (key ? decIssues(x).find((i) => i.key === key) : null);
+const decTeam = (t) => `${t.name}${t.ticket ? ` (${t.ticket})` : ""}`;
+/* the issue a plain "Yes" confirms: the one the claim goes by, unless it speaks for another cause */
+function decYes(x, cause) { const i = decIssue(x, x.claim?.issue); return i && ["", "unknown", cause].includes(i.cause) ? i.key : ""; }
 function decChip(d) {
   if (d.status === "review") return "";   // they differ: no tag - the card says who said what
   const [l, cls] = DEC_STATUS[d.status] || ["—", ""];
   const icon = d.status === "agree" || d.status === "confirmed" ? ICON.check : "";
-  return `<span class="chip dec ${cls}" title="${esc(d.why || "")}">${icon}${esc(l)}${d.cause ? ` · ${esc(aiCauseWord(d.cause))}` : ""}</span>`;
+  return `<span class="chip dec ${cls}" title="${esc(d.why || "")}">${icon}${esc(l)}${d.cause ? ` · ${esc(d.label || aiCauseWord(d.cause))}` : ""}</span>`;
 }
 /* the same, short (the picker's rows): the engineer's cause, else the cause decided; nothing while they differ */
 function decMini(d) {
   if (d.status === "review") return "";
-  if (d.status === "confirmed") return `<span class="chip dec d-conf" title="${esc(d.why || "")}">${ICON.check}${esc(aiCauseWord(d.cause))}</span>`;
-  return aiCauseChip(d.cause);
+  if (d.status === "confirmed") return `<span class="chip dec d-conf" title="${esc(d.why || "")}">${ICON.check}${esc(d.label || aiCauseWord(d.cause))}</span>`;
+  return aiCauseChip(d.cause, null, d.label);
 }
 /* who says what, in a few words, when the rules, the model and the AI differ */
 function decWhyShort(x) {
@@ -102,15 +112,15 @@ function ovDraw() {
   const shown = text.replace(/^\s*[-*]\s+\*\*(What to )?check next\b.*$/gim, "").trim();   // summaries saved before Dec 2026 have that bullet
   let body, side = "";
   if (st.state === "writing") {
-    body = `<div class="aib-wait"><span class="dots"><i></i><i></i><i></i></span><span class="muted small">CodeMate is writing a short summary of this case… ${fmtDur((Date.now() - st.t0) / 1000)}</span><button class="lnk" data-ov="stop">Cancel</button></div>`;
+    body = `<div class="aib-wait"><span class="dots"><i></i><i></i><i></i></span><span class="muted small">${st.place ? `CodeMate writes a short summary of this case · ${teamPlace(st.place)}` : "CodeMate is writing a short summary of this case… "}${fmtDur((Date.now() - st.t0) / 1000)}</span><button class="lnk" data-ov="stop">Cancel</button></div>`;
   } else if (text) {   // and, when writing a new one failed or was stopped, a line saying so
-    body = aiMd(shown || text, null, sm.masked) + (st.error ? `<div class="ovai-err muted small">${st.error === "Stopped" ? "Writing a new one was stopped." : `Couldn't write a new one: ${esc(st.error)}.`} <button class="lnk" data-ov="again">Try again</button></div>` : "");
+    body = aiMd(shown || text, null, sm.masked) + (st.older && !st.error ? '<div class="ovai-err muted small">What the team answered or named since then is not in it.</div>' : "") + (st.error ? `<div class="ovai-err muted small">${st.error === "Stopped" ? "Writing a new one was stopped." : `Couldn't write a new one: ${esc(st.error)}.`} <button class="lnk" data-ov="again">Try again</button></div>` : "");
     side = `<span class="muted small" title="${esc(sm.seconds != null ? `written in ${sm.seconds} s` : "")}">${esc([aiWhen(sm.time), sm.model].filter(Boolean).join(" · "))}</span>
       <button class="lnk" data-ov="aud">${simple ? "For an engineer" : "In simple words"}</button><button class="lnk" data-ov="again">Write again</button>`;
   } else if (st.state === "error") {
     body = `<span class="muted small">${st.error === "Stopped" ? "Stopped." : `The AI could not write the summary: ${esc(st.error)}.`}</span> <button class="lnk" data-ov="again">${st.error === "Stopped" ? "Write it" : "Try again"}</button>`;
   } else {
-    body = `<span class="muted small" title="${esc(st.why || "")}">Not connected. Everything above is worked out without it.</span> <button class="lnk" data-ov="conn">Connect ›</button>`;
+    body = `<span class="muted small" title="${esc(st.why || "")}">Not connected. Everything above is worked out without it.</span> ${teamAdmin() ? '<button class="lnk" data-ov="conn">Connect ›</button>' : ""}`;
   }
   box.innerHTML = ovShell(body, side);
   box.classList.toggle("off", !text && st.state !== "writing");
@@ -135,6 +145,18 @@ function aiCycleSec(it) {
   decLoad().then(() => fillCycleSec(it.id))
     .catch((e) => { if (box.isConnected) box.innerHTML = `<div class="aib"><div class="muted small">${esc(e.message)}</div></div>`; });
 }
+/* for the claim against the drive: does it stay in, does the log point elsewhere, or is it open? With the issue it goes by, how
+   that one lines up with the failures, what the team calls it, and what this log cannot show */
+const CLAIM_CLS = { drive: "c-drive", away: "other", open: "nodata" };
+function decClaimHtml(x) {
+  const c = x.claim; if (!c) return "";
+  const i = decIssue(x, c.issue);
+  const about = i ? [i.counted && `Logged ${i.counted}`, i.seen && `also on ${i.seen.pcs} other PC${i.seen.pcs > 1 ? "s" : ""}`, i.like && `the team calls this kind ${decTeam(i.like)}`].filter(Boolean).join(" · ") : "";
+  return `<div class="clm"><div class="clm-h"><b>For the claim</b><span class="chip ${CLAIM_CLS[c.to]}">${esc(c.lead)}</span></div>
+      <p>${esc(c.text)}</p>
+      ${i ? `<p class="muted small">${about ? `${esc(about)} · ` : ""}<button class="lnk" data-name="${esc(i.key)}">${i.team ? "Rename" : "Name this issue"}</button></p>` : ""}
+      ${c.open ? `<p class="muted small">${esc(c.open)}</p>` : ""}</div>`;
+}
 /* the panel's sparkle button: to the AI card, and its summary asked for when there is none yet */
 function aiCycleGo(id) {
   $("#aiSec")?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -147,10 +169,11 @@ function fillCycleSec(id) {
   const x = decRow(id); if (!x) { box.innerHTML = ""; return; }
   const d = x.decision, rv = x.reviewer, cf = x.confirmed, ready = AI.st?.ready, simple = AI.audience === "simple";
   const reading = DEC.busy?.task === "review" && DEC.busy.cycle === id, text = decText(rv);
-  const head = cf ? `<b>Cause</b>${aiCauseChip(cf.cause)}<span class="muted small">${esc(d.why)} · ${esc(aiWhen(cf.when))}</span><span class="spacer"></span><button class="lnk" data-undo="1">Undo</button>`
+  const was = cf?.issue && decIssue(x, cf.issue.key);      // the issue the engineer said it was, by the team's name for it
+  const head = cf ? `<b>Cause</b>${aiCauseChip(cf.cause, null, d.label)}<span class="small">${esc(was?.team ? decTeam(was.team) : cf.issue?.name || "")}</span><span class="muted small">${esc(d.why)} · ${esc(aiWhen(cf.when))}</span><span class="spacer"></span><button class="lnk" data-undo="1">Undo</button>`
     : d.status === "review" ? `<b>Cause</b><span class="muted small">${esc(decWhyShort(x).replace(/^./, (ch) => ch.toUpperCase()))}</span>`
-      : `<b>The log points to</b>${aiCauseChip(d.cause)}<span class="muted small">${d.status === "agree" ? "the rules, the model and the AI agree" : "the rules and the model agree"}</span>`;
-  const sum = reading ? `<div class="aib-wait"><span class="dots"><i></i><i></i><i></i></span><span class="muted small">The AI is reading ${esc(id)}'s events… <b id="decClock2">${fmtDur((Date.now() - DEC.busy.t0) / 1000)}</b></span><button class="lnk" data-stop="1">Cancel</button></div>`
+      : `<b>The log points to</b>${aiCauseChip(d.cause, null, d.label)}<span class="muted small">${d.status === "agree" ? "the rules, the model and the AI agree" : "the rules and the model agree"}</span>`;
+  const sum = reading ? `<div class="aib-wait"><span class="dots"><i></i><i></i><i></i></span><span class="muted small">The AI is reading ${esc(id)}'s events… <span class="ai-place"></span><b id="decClock2">${fmtDur((Date.now() - DEC.busy.t0) / 1000)}</b></span><button class="lnk" data-stop="1">Cancel</button></div>`
     : text ? aiMd(text, decRefs(rv), rv.masked)
       : rv ? `<div class="muted small">The AI's answer could not be checked${rv.problems?.length ? `: ${esc(rv.problems.join(" · "))}` : ""}. ${ready ? '<button class="lnk" data-sum="1">Ask again</button>' : ""}</div>`
         : ready ? `<div class="aib-go"><button class="btn small primary" data-sum="1" ${aiAnyBusy() ? "disabled" : ""}>${ICON.ai} Summarize with AI</button><span class="muted small">CodeMate reads this power cycle's own events and cites them</span></div>`
@@ -158,8 +181,9 @@ function fillCycleSec(id) {
   box.innerHTML = `<div class="aib ${cf ? "done" : ""}">
       <div class="aib-h"><span class="chip ai">${ICON.ai}AI</span>${head}</div>
       ${cf?.note ? `<div class="aib-note">“${esc(cf.note)}”</div>` : ""}
+      ${decClaimHtml(x)}
       <div class="aib-s">${sum}</div>
-      ${cf ? "" : decEngHtml(x)}
+      ${DEC.fix?.id === id ? decFormHtml(x) : cf ? "" : decEngHtml(x)}
       ${DEC.ask === id ? decAskHtml(x) : ""}
       ${DEC.more === id ? decMoreHtml(x) : ""}
       <div class="aib-f"><button class="lnk" data-tog="ask">${DEC.ask === id ? "Hide the question" : `Ask about ${esc(id)}`}</button>
@@ -168,19 +192,37 @@ function fillCycleSec(id) {
         ${rv ? `<span class="muted small">${esc([aiWhen(rv.time), rv.model].filter(Boolean).join(" · "))}</span>` : ""}</div></div>`;
   box.onclick = (e) => decCardClick(e, id);
   $("#decQ")?.addEventListener("keydown", (e) => { if (e.key === "Enter") decAskQ(id, e.target.value); });
+  box.oninput = (e) => {      // what is typed stays when the card is drawn again
+    const k = e.target.dataset.fix; if (!k || !DEC.fix) return;
+    DEC.fix[k] = e.target.value; $("[data-save]", box).disabled = !decFixOk();
+  };
+}
+const decCausesHtml = (sel, attr) => `<div class="causes">${DEC_CAUSES.map((c) => `<button class="chip cause ${AI_CAUSE[c][1]} ${c === sel ? "pick" : ""}" data-${attr}="${c}">${esc(aiCauseWord(c))}</button>`).join("")}</div>`;
+/* the engineer's answer: the cause, which issue it was, and what the team calls that one - or (naming) only that name */
+function decFormHtml(x) {
+  const f = DEC.fix, all = decIssues(x), pick = decIssue(x, f.issue);
+  const which = `<div class="cp-f">${all.map((i) => `<button class="fchip ${i.key === f.issue ? "on" : ""}" data-issue="${esc(i.key)}" title="${esc([i.when, i.counted].filter(Boolean).join(" · "))}">${esc(i.team ? decTeam(i.team) : i.name)}</button>`).join("")}</div>`;
+  const name = pick ? `<div class="aib-in"><input type="text" data-fix="called" maxlength="120" value="${esc(f.called)}" placeholder="What the team calls it, e.g. RADAR pre-leak${f.naming ? "" : " (optional)"}"><input type="text" data-fix="ticket" class="tkt" maxlength="60" value="${esc(f.ticket)}" placeholder="Ticket (optional)"></div>` : "";
+  return `<div class="aib-e fix">${f.naming ? `<div class="dec-l">Which one, and what does the team call it?</div>${which}${name}<div class="dec-l">Whose problem is it?</div>${decCausesHtml(f.cause, "pick")}`
+    : `<div class="dec-l">What caused it?</div>${decCausesHtml(f.cause, "pick")}
+      ${all.length ? `<div class="dec-l">Which of these was it? <span class="muted small">(optional)</span></div>${which}` : ""}${name}
+      <input type="text" data-fix="note" id="fixNote" maxlength="500" value="${esc(f.note)}" placeholder="A note for the next engineer (optional)">`}
+      <div class="row fix-b"><span class="muted small">${f.naming ? "Shown wherever this issue was logged, in every case." : "Your answer trains the model."}</span><button class="btn ghost small" data-cancel="1">Cancel</button><button class="btn primary small" data-save="1" ${decFixOk() ? "" : "disabled"}>Save</button></div></div>`;
+}
+const decFixOk = () => !!(DEC.fix?.cause && (!DEC.fix.naming || (DEC.fix.issue && DEC.fix.called.trim())));
+/* opens it. key: the issue it is about */
+function decFix(x, o = {}) {
+  const i = decIssue(x, o.issue), t = i?.team;
+  DEC.fix = { id: x.id, naming: false, note: "", ...o, issue: i?.key || "", called: t?.name || "", ticket: t?.ticket || "",
+    cause: o.cause || (o.naming && (t?.cause || (i?.cause !== "unknown" && i?.cause))) || decSuggested(x) || "" };
+  fillCycleSec(x.id);
+  $(o.naming ? '[data-fix="called"]' : "#fixNote")?.focus();
 }
 function decEngHtml(x) {
-  const d = x.decision, suggested = ["agree", "partial"].includes(d.status) ? d.cause : null;
-  if (DEC.fix === x.id) {
-    const sel = DEC.fixCause || suggested;
-    return `<div class="aib-e fix"><div class="dec-l">${suggested ? "What caused it, then? Or keep it and add a note." : "What caused it?"}</div>
-      <div class="causes">${DEC_CAUSES.map((c) => `<button class="chip cause ${AI_CAUSE[c][1]} ${c === sel ? "pick" : ""}" data-pick="${c}">${esc(aiCauseWord(c))}</button>`).join("")}</div>
-      <input type="text" id="fixNote" maxlength="500" placeholder="A note for the next engineer (optional)">
-      <div class="row fix-b"><span class="muted small">Your answer trains the model.</span><button class="btn ghost small" data-cancel="1">Cancel</button><button class="btn primary small" data-save="1" ${sel ? "" : "disabled"}>Save</button></div></div>`;
-  }
-  if (!suggested) return `<div class="aib-e"><span class="dec-l">What caused it?</span><div class="causes">${DEC_CAUSES.map((c) => `<button class="chip cause ${AI_CAUSE[c][1]}" data-pickopen="${c}">${esc(aiCauseWord(c))}</button>`).join("")}</div></div>`;
+  const suggested = decSuggested(x);
+  if (!suggested) return `<div class="aib-e"><span class="dec-l">What caused it?</span>${decCausesHtml("", "pickopen")}</div>`;
   return `<div class="aib-e"><span class="dec-l">Is this the cause?</span><span class="spacer"></span>
-    <button class="btn primary small" data-ok="${suggested}">${ICON.check} Yes</button><button class="btn small" data-fix="1">No, or add a note…</button></div>`;
+    <button class="btn primary small" data-ok="${suggested}">${ICON.check} Yes</button><button class="btn small" data-more="1">No, or say more…</button></div>`;
 }
 const decChatKey = (id) => `${S.c.id}|${id}|${AI.audience}`;
 function decAskHtml(x) {
@@ -192,14 +234,15 @@ function decAskHtml(x) {
   return `<div class="aib-q">
     <div class="sugg">${sugg.map((q) => `<button class="fchip" data-q="${esc(q)}" ${!AI.st?.ready || aiAnyBusy() ? "disabled" : ""}>${esc(q)}</button>`).join("")}</div>
     <div class="aib-in"><input type="text" id="decQ" placeholder="Ask about ${esc(x.id)}: e.g. is the app crash the cause?" ${busy ? "disabled" : ""}><button class="btn small" data-qgo="1" ${!AI.st?.ready || aiAnyBusy() ? "disabled" : ""}>${ICON.ai} Ask</button></div>
-    ${busy ? `<div class="aib-wait"><span class="dots"><i></i><i></i><i></i></span><span class="muted small">Asking… <b id="decClock3">${fmtDur((Date.now() - DEC.busy.t0) / 1000)}</b></span><button class="lnk" data-stop="1">Cancel</button></div>`
+    ${busy ? `<div class="aib-wait"><span class="dots"><i></i><i></i><i></i></span><span class="muted small">Asking… <span class="ai-place"></span><b id="decClock3">${fmtDur((Date.now() - DEC.busy.t0) / 1000)}</b></span><button class="lnk" data-stop="1">Cancel</button></div>`
       : last ? `<div class="aib-a">${lastQ ? `<div class="muted small">You asked: ${esc(lastQ.content)}</div>` : ""}${last.error ? `<div class="err" style="display:block">${esc(last.error)}</div>` : aiMd(last.content, last.refs, last.masked)}
         <button class="lnk" data-chat="1">Continue in the chat ›</button></div>` : ""}
     ${AI.st?.ready ? "" : `<div class="muted small">${esc(AI.st?.why || "The AI is not connected")}.</div>`}</div>`;
 }
 function decMoreHtml(x) {
-  const r = x.rules, m = x.model, rv = x.reviewer, refs = decRefs(rv);
+  const r = x.rules, m = x.model, rv = x.reviewer, refs = decRefs(rv), xs = decIssues(x);
   return `<div class="aib-m">
+    ${xs.length ? `<div class="dec-l">Logged before it</div><ul class="reasons">${xs.map((i) => `<li><b>${esc(i.team ? decTeam(i.team) : i.name)}</b><span class="muted small"> ${esc([i.team && i.name, i.when, i.counted].filter(Boolean).join(" · "))}</span></li>`).join("")}</ul>` : ""}
     <div class="voices">
       <div class="voice"><span>Rules</span>${aiCauseChip(r.cause)}<small>from the events below</small></div>
       <div class="voice"><span>ML model${m?.v ? ` v${m.v}` : ""}</span>${m ? aiCauseChip(m.cause, m.p) : '<span class="muted small">no model yet</span>'}<small>${m ? "how sure it is" : ""}</small></div>
@@ -224,17 +267,23 @@ function decCardClick(e, id) {
   const q = on("[data-q]"); if (q) return decAskQ(id, q.dataset.q);
   if (on("[data-qgo]")) return decAskQ(id, $("#decQ")?.value || "");
   if (on("[data-chat]")) return openAI({ view: "chat", cycle: id });
-  if (on("[data-fix]")) { DEC.fix = id; DEC.fixCause = null; fillCycleSec(id); return $("#fixNote")?.focus(); }
-  const po = on("[data-pickopen]"); if (po) { DEC.fix = id; DEC.fixCause = po.dataset.pickopen; fillCycleSec(id); return $("#fixNote")?.focus(); }
+  const x = decRow(id); if (!x) return;
+  if (on("[data-more]")) return decFix(x);
+  const po = on("[data-pickopen]"); if (po) return decFix(x, { cause: po.dataset.pickopen });
+  const nm = on("[data-name]"); if (nm) return decFix(x, { naming: true, issue: nm.dataset.name });
   if (on("[data-cancel]")) { DEC.fix = null; return fillCycleSec(id); }
-  const p = on("[data-pick]");
-  if (p) { const note = $("#fixNote")?.value || ""; DEC.fixCause = p.dataset.pick; fillCycleSec(id); if ($("#fixNote")) $("#fixNote").value = note; return; }
-  if (on("[data-save]")) {
-    const x = decRow(id), sel = DEC.fixCause || (["agree", "partial"].includes(x?.decision.status) ? x.decision.cause : null);
-    return sel && decConfirm(id, sel, $("#fixNote")?.value || "");
+  const p = on("[data-pick]"); if (p && DEC.fix) { DEC.fix.cause = p.dataset.pick; return fillCycleSec(id); }
+  const is = on("[data-issue]");
+  if (is && DEC.fix) {      // chosen, or taken back; the cause goes with it when none is chosen yet
+    const i = decIssue(x, DEC.fix.issue === is.dataset.issue && !DEC.fix.naming ? "" : is.dataset.issue);
+    Object.assign(DEC.fix, { issue: i?.key || "", called: i?.team?.name || "", ticket: i?.team?.ticket || "",
+      cause: DEC.fix.cause || (i?.cause !== "unknown" && i?.cause) || "" });
+    fillCycleSec(id);
+    return $('[data-fix="called"]')?.focus();
   }
-  const ok = on("[data-ok]"); if (ok) return decConfirm(id, ok.dataset.ok, "");
-  if (on("[data-undo]")) return decConfirm(id, null, "");
+  if (on("[data-save]") && decFixOk()) return DEC.fix.naming ? decNameIt(id) : decConfirm(id, DEC.fix.cause, DEC.fix);
+  const ok = on("[data-ok]"); if (ok) return decConfirm(id, ok.dataset.ok, { issue: decYes(x, ok.dataset.ok) });
+  if (on("[data-undo]")) return decConfirm(id, null, {});
 }
 /* the power cycle's panel, at its AI card */
 function decOpen(id) {
@@ -279,17 +328,35 @@ async function decCancel() {
   const b = DEC.busy; if (!b) return;
   try { await api(`/api/ai/cancel/${encodeURIComponent(b.job)}`, { method: "POST", body: "{}" }); } catch { /* finished */ }
 }
-async function decConfirm(id, cause, note) {
-  const cid = S.c.id;
+/* f: the issue it was (its key), the name the team uses for it, a note */
+async function decConfirm(id, cause, f) {
+  const cid = S.c.id, x = decRow(id), i = decIssue(x, f.issue), t = i?.team, called = (f.called || "").trim(), ticket = (f.ticket || "").trim();
+  const name = i && called && (called !== t?.name || ticket !== (t?.ticket || "")) ? { called, ticket, called_seen: t?.when || "" } : {};
   try {
-    const r = await api("/api/ai/confirm", { method: "POST", body: JSON.stringify({ case: cid, cycle: id, cause, note, by: aiUser() }) });
-    DEC.fix = null; DEC.fixCause = null;
+    const r = await api("/api/ai/confirm", { method: "POST", body: JSON.stringify({ case: cid, cycle: id, cause, note: f.note || "", issue: i?.key || "", ...name, by: aiUser(), seen: x?.confirmed?.when || "" }) });
+    DEC.fix = null;
     if (DEC.for === cid) { decSet(r.row); if (DEC.view) DEC.view.model = r.model; }
     if (AI.st) AI.st.model = r.model;
-    AI.lib = null;
-    toast(!cause ? "Answer taken back" : r.trained ? `Saved · the model retrained itself: ${r.trained.promoted ? `v${r.trained.entry.v} is in use` : `v${r.trained.entry.v} did worse and was kept aside`}` : "Saved · it trains the model");
+    AI.lib = AI.named = null;
+    briefAgain();
+    if (name.called) decRefresh();      // the other power cycles with this issue
+    toast(!cause ? "Answer taken back" : r.named ? `Saved. ${r.named.by || "A colleague"} had named this issue meanwhile: ${r.named.name}` : r.trained ? `Saved · the model retrained itself: ${r.trained.promoted ? `v${r.trained.entry.v} is in use` : `v${r.trained.entry.v} did worse and was kept aside`}` : r.training ? "Saved · the model learns from it now, for everybody" : "Saved · it trains the model");
     if (r.trained) decRefresh(); else decRedraw();
-  } catch (e) { toast(e.message); }
+  } catch (e) {
+    toast(e.message);
+    if (e.data?.answered) { DEC.fix = null; decRefresh(); }      // a colleague was quicker: their answer is shown now
+  }
+}
+/* the team's name for an issue: it shows wherever the same issue was logged, in every case, for everybody */
+async function decNameIt(id) {
+  const f = DEC.fix, cid = S.c.id, t = decIssue(decRow(id), f.issue)?.team;
+  try {
+    const r = await api("/api/ai/issues", { method: "POST", body: JSON.stringify({ case: cid, cycle: id, key: f.issue, name: f.called.trim(), ticket: f.ticket.trim(), cause: f.cause, by: aiUser(), seen: t?.when || "" }) });
+    DEC.fix = null; AI.named = r.issues;
+    briefAgain();
+    toast("Saved: the whole team sees this name now");
+  } catch (e) { toast(e.message); if (e.data?.named) DEC.fix = null; else return; }
+  decRefresh();
 }
 
 /* ------------------------------------------------------------------ the AI panel: Summary */
@@ -435,7 +502,7 @@ function decTypesSecHtml() {
     : L.paused ? '<span class="muted small">Paused</span>' : "";
   return `<div class="sec"><h4 class="h4row"><span>New events LENS is learning</span><span class="spacer"></span>${on}
       ${!L.paused && !L.now && todo && AI.st?.ready && DEC.busy?.task !== "learn-all" ? `<button class="btn small" id="decLearnAll" ${aiAnyBusy() ? "disabled" : ""}>${ICON.ai} Learn ${todo} now</button>` : ""}
-      <button class="lnk" id="decPause">${L.paused ? "Resume" : "Pause"}</button></h4>
+      ${teamAdmin() ? `<button class="lnk" id="decPause">${L.paused ? "Resume" : "Pause"}</button>` : ""}</h4>
     ${DEC.busy?.task === "learn-all" ? decProgHtml() : ""}${decTypesHtml(v)}</div>`;
 }
 function decTypesHtml(v) {

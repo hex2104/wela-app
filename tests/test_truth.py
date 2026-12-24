@@ -19,7 +19,7 @@ SAYS = {"shutdown": ("Full shutdown", "Shutdown"), "restart": ("Restart",), "fas
         "fast_failed": ("Fast Startup shutdown, next start failed",), "crash": ("Crash (bugcheck 0x",),
         "power": ("Power loss / hang", "Unexpected shutdown"), "button": ("Power button long-press",),
         "hang": ("Shutdown started but did not complete",), "hang_button": ("Power button long-press after a hung",),
-        "sleep_power": ("Power lost during sleep",), "standby_power": ("Power lost during sleep",),
+        "sleep_power": ("Did not wake from sleep",), "standby_power": ("Did not wake from sleep",),
         "hibernate_failed": ("Did not resume from hibernate",), "sleep_button": ("Power button long-press - did not wake",)}
 SURE = 0.8          # a verdict with this much confidence must not be wrong
 

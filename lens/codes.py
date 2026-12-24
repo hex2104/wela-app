@@ -22,6 +22,17 @@ STORAGE_CRASHES = {
 HIBERNATION = {0x108: "the drive failed to write part of the hibernation file",
                0x10A: "the drive failed to read or write part of the hibernation file",
                0x10E: "the drive returned corrupt data from the hibernation file"}
+# The codes whose own page names another part of the PC: (what that page says, who takes it up). The rest, 0x9F, 0x133 and 0xEF
+# among them, name no part at all: only the crash dump says which driver it was
+BY_HAND = 0xE2
+OTHER_PARTS = {
+    0x116: ("the display driver stopped answering and could not be restarted", "the maker of the graphics driver"),
+    0x119: ("Windows' video scheduler ran into a fatal error", "the maker of the graphics driver"),
+    0x101: ("a processor no longer answered interrupts", "the PC's maker"),
+    BY_HAND: ("somebody started this crash on purpose, from the keyboard or a debugger", ""),
+}
+# 0x124, a fatal hardware error: parameter 1 says who reported it. An NVMe drive is a PCI Express device too
+WHEA = {0x0: "a machine check: the processor reported a fatal hardware error", 0x4: "an uncorrectable PCI Express error"}
 # the status in 0x7A (parameter 2) and 0x77 (parameter 1 or 2): (what it means, whether the drive or its connection is at fault)
 STATUS = {
     0xC000009C: ("bad sectors on the drive", True),

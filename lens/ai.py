@@ -40,10 +40,12 @@ import subprocess
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime
 from typing import Callable, List, Optional, Tuple
 
-from . import proxy, store
+from . import proxy, store, turns
+from .disk import replace, write_json
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SETTINGS = os.path.join(HERE, "lens_ai.json")
@@ -104,10 +106,7 @@ def settings() -> dict:
 
 
 def _write_settings(s: dict) -> dict:
-    tmp = f"{SETTINGS}.{threading.get_ident()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump({k: s[k] for k in DEFAULTS}, fh, ensure_ascii=False, indent=2)
-    os.replace(tmp, SETTINGS)
+    write_json(SETTINGS, {k: s[k] for k in DEFAULTS}, indent=2)
     return s
 
 
@@ -281,7 +280,23 @@ def _kill(proc: subprocess.Popen) -> None:
 
 _procs: dict = {}      # job id -> the OpenCode process it is waiting for
 _stopped: set = set()  # job ids stopped from the panel
-_busy = threading.Lock()
+line = turns.Line(1)   # one question at a time, everybody's in turn. A LENS for a team can let more go at once (lens/host.py)
+WAIT_S = 900           # a question waits its turn this long at most
+_cli = threading.Lock()     # OpenCode itself is started once at a time: its runs share a folder
+
+
+@contextmanager
+def _turn(job: Optional[str], wait: float):
+    """This question's turn: those people ask before LENS's own. Raises Busy when it did not come in time, Cancelled when it was
+    stopped while it waited."""
+    who = turns.WHO.get()
+    try:
+        with line.turn(who, 0 if who else 1, job, wait, lambda: bool(job) and job in _stopped):
+            yield
+    except turns.TooLong:
+        raise Busy("The AI is still answering other questions") from None
+    except turns.Left:
+        raise Cancelled() from None
 
 
 def cancel(job: str) -> bool:
@@ -522,7 +537,7 @@ def start_proxy() -> dict:
 
 
 def stop_proxy() -> dict:
-    if _busy.locked() or proxy.busy():
+    if line.busy() or proxy.busy():
         raise Busy("The AI is answering: stop the proxy once it is done (or cancel the question)")
     p = _proxy(settings())
     if not p["folder"]:
@@ -545,7 +560,7 @@ def status() -> dict:
     return {"backend": s["backend"], "uses": backend_in_use(s),
             "settings": {k: s[k] for k in ("backend", "proxy_folder", "proxy_port", "program", "model", "timeout_s", "mask")},
             "proxy": proxy_status(s), "models": s["models"], "program": {"path": prog, "how": how},
-            "verified": s["verified"], "ready": ok, "why": why, "busy": _busy.locked(), "log": log_path(),
+            "verified": s["verified"], "ready": ok, "why": why, "busy": line.busy(), "log": log_path(),
             "file": SETTINGS}
 
 
@@ -580,9 +595,9 @@ def _by_proxy(p: dict, messages: List[dict], timeout: float, job: str = None, *,
 
 
 def ask(prompt: str, *, task: str = "ask", job: str = None, meta: dict = None, history: List[dict] = None,
-        system: str = None) -> dict:
+        system: str = None, wait: float = None) -> dict:
     """One question - after the conversation so far, for a chat - by the road in use; logged with its answer.
-    system: LENS's instructions for this kind of question (SYSTEM when not given)."""
+    system: LENS's instructions for this kind of question (SYSTEM when not given). wait: how long it waits its turn (WAIT_S)."""
     s = settings()
     use = backend_in_use(s)
     msgs = [{"role": "system", "content": system or SYSTEM}] + list(history or []) + [{"role": "user", "content": prompt}]
@@ -596,28 +611,28 @@ def ask(prompt: str, *, task: str = "ask", job: str = None, meta: dict = None, h
         if not prog:
             raise ValueError(why)
         where = prog
-    if not _busy.acquire(blocking=False):
-        raise Busy("The AI is still answering the last question")
+    _stopped.discard(job)
+    cancelled = False
     try:
-        _stopped.discard(job)
-        if use == "proxy":
-            js = task in JSON_TASKS   # JSON mode at a low temperature only for a task that must answer in JSON
-            r = _by_proxy(p, msgs, s["timeout_s"], job, response_format=JSON_MODE if js else None,
-                          temperature=0.2 if js else None, task=task)
-            ver, r["model"] = "proxy", proxy.model_of(p["folder"])
-        else:
-            ver = version(prog)
-            # LENS's agent carries SYSTEM: a single question goes as it is, a chat or other instructions as one text
-            text = prompt if not history and not system else flatten(msgs if system else msgs[1:])
-            r = _run(prog, text, model=s["model"], delivery=s["delivery"], fmt=s["format"], timeout=s["timeout_s"],
-                     job=job, major=_major(ver))
-            r["model"] = s["model"] or "OpenCode's default"
+        with _turn(job, WAIT_S if wait is None else wait):
+            if use == "proxy":
+                js = task in JSON_TASKS   # JSON mode at a low temperature only for a task that must answer in JSON
+                r = _by_proxy(p, msgs, s["timeout_s"], job, response_format=JSON_MODE if js else None,
+                              temperature=0.2 if js else None, task=task)
+                ver, r["model"] = "proxy", proxy.model_of(p["folder"])
+            else:
+                with _cli:
+                    ver = version(prog)
+                    # LENS's agent carries SYSTEM: a single question goes as it is, a chat or other instructions as one text
+                    text = prompt if not history and not system else flatten(msgs if system else msgs[1:])
+                    r = _run(prog, text, model=s["model"], delivery=s["delivery"], fmt=s["format"], timeout=s["timeout_s"],
+                             job=job, major=_major(ver))
+                r["model"] = s["model"] or "OpenCode's default"
+            cancelled = bool(job) and job in _stopped
     finally:
-        _busy.release()
-        cancelled = bool(job) and job in _stopped
         _stopped.discard(job)
     r["version"], r["backend"] = ver, use
-    log({"task": task, **(meta or {}), "backend": use, "program": where, "version": ver, "model": r["model"],
+    log({"task": task, **(meta or {}), **({"by": turns.WHO.get()} if turns.WHO.get() else {}), "backend": use, "program": where, "version": ver, "model": r["model"],
          "delivery": r["delivery"], "format": r["format"], "seconds": r["seconds"], "ok": r["ok"], "error": r["error"],
          "tools": r["tools"], "tokens": r["tokens"], "json": bool(r.get("json_mode")), "prompt": flatten(msgs),
          "answer": r["answer"]})
@@ -631,14 +646,12 @@ def check(job: str = None, progress: Callable[[list], None] = None) -> dict:
     """Step by step: is OpenCode here, which version, its models, LENS's agent, a first answer (which way of sending
     works), JSON, and the lock - asked to open a file holding a random code, the code must not come back. What works
     is saved; case data is sent only after a pass."""
-    if not _busy.acquire(blocking=False):
-        raise Busy("The AI is still answering the last question")
+    _stopped.discard(job)
     try:
-        _stopped.discard(job)
-        run = _check_proxy if backend_in_use() == "proxy" else _check
-        return run(job, progress or (lambda steps: None))
+        with _turn(job, WAIT_S), _cli:
+            run = _check_proxy if backend_in_use() == "proxy" else _check
+            return run(job, progress or (lambda steps: None))
     finally:
-        _busy.release()
         _stopped.discard(job)
 
 
@@ -895,6 +908,7 @@ def extract_json(text: str) -> Tuple[Optional[dict], bool]:
 
 # ------------------------------------------------------------------ the log
 _log_lock = threading.Lock()
+LOG_MAX = 50 << 20      # bytes
 
 
 def log_path() -> str:
@@ -906,8 +920,11 @@ def log(entry: dict) -> None:
     p = log_path()
     try:
         os.makedirs(os.path.dirname(p), exist_ok=True)
-        line = json.dumps({"time": datetime.now().astimezone().isoformat(timespec="seconds"), **entry}, ensure_ascii=False)
-        with _log_lock, open(p, "a", encoding="utf-8") as fh:
-            fh.write(line + "\n")
+        text = json.dumps({"time": datetime.now().astimezone().isoformat(timespec="seconds"), **entry}, ensure_ascii=False)
+        with _log_lock:
+            if os.path.isfile(p) and os.path.getsize(p) > LOG_MAX:      # a new one: the last full one stays beside it
+                replace(p, p.replace(".jsonl", ".1.jsonl"))
+            with open(p, "a", encoding="utf-8") as fh:
+                fh.write(text + "\n")
     except OSError:
         pass

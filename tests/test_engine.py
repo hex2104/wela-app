@@ -197,7 +197,7 @@ class DemoScenario(unittest.TestCase):
         # the verdict still reads the minutes before power-off, and says what came earlier
         self.assertEqual(sw["T8"]["trigger"], "hang")
         self.assertIn("Earlier, since T7 boot: Crash report: blue screen x1", sw["T8"]["reasons"])
-        self.assertEqual((sw["T1"]["before"], sw["T16"]["after"]["until"]), (None, None))   # the ends of the log
+        self.assertEqual((sw["T1"]["before"], sw["T17"]["after"]["until"]), (None, None))   # the ends of the log
         self.assertEqual(sw["T9"]["before"]["since"], "S3")   # S4 never resumed: T9's list starts at the wake before it
 
     def test_exports(self):
@@ -669,7 +669,7 @@ class SoftwareTrigger(unittest.TestCase):
         self.assertEqual(got, [("crash", "demo.exe", "module demo.dll, exception c0000409"),
                                ("crash", "old.exe", "module ntdll.dll, exception c0000005"),
                                ("crash", "tool.exe", "System.IO.IOException"),
-                               ("bluescreen", "bug check 7a", ""),
+                               ("bluescreen", "0x7A KERNEL_DATA_INPAGE_ERROR", ""),
                                ("crash", "Demo", "recovery action: Restart the service")])
 
 
@@ -923,7 +923,7 @@ class Progress(unittest.TestCase):
         steps = [s for k, (s, _) in enumerate(self.calls) if k == 0 or self.calls[k - 1][0] != s]
         self.assertEqual(steps, ["merge", "classify", "correlate", "review"])
         found = self.calls[-1][1]
-        self.assertEqual((found["power_cycles"], found["sleeps"]), (16, 5))
+        self.assertEqual((found["power_cycles"], found["sleeps"]), (17, 5))
         self.assertEqual(found["power_cycles"] + found["sleeps"], len(r["items"]))
         self.assertEqual(run(list(events))["counts"], r["counts"])   # the same verdicts with or without it
 
@@ -976,7 +976,7 @@ class Progress(unittest.TestCase):
             t = threading.Thread(target=lambda: out.update(r=call("/api/demo", {"job": "job-1"})))
             t.start()
             self.assertTrue(reached.wait(20))
-            self.assertEqual(call("/api/progress/job-1"), (200, {"step": "classify", "events": 521}))
+            self.assertEqual(call("/api/progress/job-1"), (200, {"step": "classify", "events": 551}))
             self.assertEqual(call("/api/progress/job-1/cancel", {}), (200, {"ok": True}))
             release.set()
             t.join(20)
@@ -985,7 +985,7 @@ class Progress(unittest.TestCase):
             self.assertEqual(call("/api/progress/job-1/cancel", {}), (200, {"ok": False}))
             self.assertEqual(store.list_cases(), [])
             status, r = call("/api/demo", {"job": "job-2"})   # held, then let through: a case like any other
-            self.assertEqual((status, r["counts"]["power_cycles"]), (200, 16))
+            self.assertEqual((status, r["counts"]["power_cycles"]), (200, 17))
             self.assertEqual(call("/api/demo", {"job": "../../x"})[0], 200)   # an id that is not one is ignored
             self.assertEqual(len(store.list_cases()), 1)   # the demo run again replaced its earlier case
         finally:
@@ -1010,16 +1010,16 @@ class ChosenExports(unittest.TestCase):
     def test_some_power_cycles(self):
         two = report.select(self.r, ["T8", "T5", "nope"])
         self.assertEqual([x["id"] for x in two["items"]], ["T5", "T8"])                  # the case's order
-        self.assertEqual((two["counts"], len(self.r["items"])), (self.r["counts"], 21))   # the case itself untouched
-        self.assertEqual(report.scope_text(two), "2 of 21 power cycles: T5, T8")
+        self.assertEqual((two["counts"], len(self.r["items"])), (self.r["counts"], 22))   # the case itself untouched
+        self.assertEqual(report.scope_text(two), "2 of 22 power cycles: T5, T8")
         self.assertIs(report.select(self.r, None), self.r)
         html = report.to_html(two).decode()
-        self.assertIn("This report: 2 of 21 power cycles: T5, T8", html)
+        self.assertIn("This report: 2 of 22 power cycles: T5, T8", html)
         self.assertEqual(re.findall(r"class='cid'>(\w+)<", html), ["T5", "T8"] * 2)   # table, then details
         self.assertEqual(len(report.to_csv(two).decode("utf-8-sig").strip().splitlines()), 3)
         self.assertEqual([x["id"] for x in json.loads(report.to_json(two))["items"]], ["T5", "T8"])
         with zipfile.ZipFile(__import__("io").BytesIO(report.to_xlsx(two))) as z:
-            self.assertIn("2 of 21 power cycles: T5, T8", z.read("xl/worksheets/sheet1.xml").decode())
+            self.assertIn("2 of 22 power cycles: T5, T8", z.read("xl/worksheets/sheet1.xml").decode())
 
     def test_some_parts(self):
         self.assertEqual(self.sheets(report.to_xlsx(self.r)), ["Summary", "Power cycles", "Drive windows", "Software windows",
@@ -1094,7 +1094,7 @@ class ChosenExports(unittest.TestCase):
             self.assertEqual((code, name), (200, 'attachment; filename="LENS_c1_T5.csv"'))
             self.assertEqual(len(body.decode("utf-8-sig").strip().splitlines()), 2)
             code, name, body = post({"format": "xlsx", "ids": ["T5", "T8"], "include": {"cycles": True}})
-            self.assertEqual((code, name, self.sheets(body)), (200, 'attachment; filename="LENS_c1_2-of-21.xlsx"',
+            self.assertEqual((code, name, self.sheets(body)), (200, 'attachment; filename="LENS_c1_2-of-22.xlsx"',
                                                                ["Power cycles", "AI decisions"]))   # the AI's verdict goes with the table
             self.assertEqual(post({"format": "html"})[1], 'attachment; filename="LENS_c1.html"')   # all of them
             self.assertEqual(post({"format": "pdf", "ids": "T5"})[0], 400)
@@ -1127,6 +1127,7 @@ class RecentCases(unittest.TestCase):
         self.assertTrue(os.path.isfile(summary))        # written with the case
         self.assertEqual(store.list_cases(), want)
         os.remove(summary)                              # a case saved before summaries: read once, then kept
+        store._sums.clear()                             # (as after a start)
         self.assertEqual(store.list_cases(), want)
         self.assertTrue(os.path.isfile(summary))
         res = store.load_result(r["id"])

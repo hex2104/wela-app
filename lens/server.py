@@ -1,7 +1,7 @@
 """Local web server for the LENS UI (standard library only).
 
-Binds to 127.0.0.1 only - nothing is reachable from the network and no data
-leaves the machine.
+serve() binds to 127.0.0.1 only - nothing is reachable from the network and no data
+leaves the machine. A LENS that serves a team is lens/teamserver.py: the same routes, with what several people need.
 """
 from __future__ import annotations
 
@@ -18,8 +18,9 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import (__version__, ai, ai_tasks, auth, brief, catalog, compare, decision, demo, engine, learning, messages, ml, parser, pdf, reference,
+from . import (__version__, ai, ai_tasks, auth, brief, catalog, compare, decision, demo, engine, issues, known, learning, messages, ml, pdf, reference,
                report, seal, store)
+from .work import Cancelled, Job, run_analysis
 
 WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
 _lock = threading.Lock()
@@ -33,78 +34,14 @@ GUARD = {
     "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer"}
 
 
-class Cancelled(BaseException):
-    """The analysis was stopped from the UI. A BaseException, like KeyboardInterrupt, so that no reader's
-    "this file failed, try the next" handler takes it for a broken log."""
-
-
-class Job:
-    """What one analysis is doing, for the UI's progress view: the step and its counts, kept for GET /api/progress.
-    Called by the parser, the engine and the store as they go; after cancel() its next call stops the analysis."""
-
-    def __init__(self):
-        self.state = {"step": "start"}
-        self.cancelled = False
-
-    def cancel(self):
-        self.cancelled = True
-
-    def __call__(self, step, **info):
-        if self.cancelled and step != "save":   # a case being written is finished rather than left half-saved
-            raise Cancelled()
-        self.state = {"step": step, **info}
-
+# not left to mimetypes, which on Windows asks the registry: with another type there the browser would not run LENS's scripts
+TYPES = {".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon"}
 
 _jobs: dict = {}                 # job id (made by the page) -> Job, while its analysis runs
 _JOB_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _ai_steps: dict = {}             # job id -> the AI connection test's steps so far, for the panel's checklist
 _batches: dict = {}              # job id -> how far a run over many power cycles or event types has got
 _batch_stop: set = set()         # batch job ids stopped from the page
-
-
-def run_analysis(paths, name=None, settings=None, progress=None, case_id=None):
-    """progress: a Job (or any callable taking a step name and counts) told what the analysis is doing.
-    case_id: analyse again into this case (its AI reviews and engineers' answers stay with it)."""
-    step = progress or (lambda *a, **k: None)
-    cfg = catalog.load_config()
-    for k, v in (settings if isinstance(settings, dict) else {}).items():
-        if k in cfg["settings"] and isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v < 1e9:
-            cfg["settings"][k] = v
-    words = messages.known(case_id) if case_id else {}     # what Windows says of each event, from the analysis before
-    t0 = time.time()
-    events, sources, skipped = parser.load(paths, step)
-    read_s = time.time() - t0
-    if not events:
-        errs = "; ".join(f"{s['file']}: {s['error']}" for s in sources if s.get("error"))
-        if not sources and skipped:
-            raise ValueError(f"No System, Application or Storport log in the folder ({len(skipped)} other logs skipped).")
-        raise ValueError("No events could be read." + (f" {errs}" if errs else
-                         " Check the path contains .evtx or .xml files."))
-    if words:
-        for e in events:
-            e.msg = e.msg or words.get(messages.key(e), "")
-    result = engine.analyze(events, cfg, sources, step)
-    result["case_name"] = name or result.get("computer") or "case"
-    result["input_paths"] = list(paths)
-    result["skipped_files"] = len(skipped)
-    result["analysis_seconds"], result["read_seconds"] = round(time.time() - t0, 2), round(read_s, 2)
-    cid = case_id or store.new_id(result["case_name"])
-    result["id"] = cid
-    if case_id:   # the model's examples of this case are made again from the new result
-        try:
-            os.remove(os.path.join(store._dir(cid), "features.json"))
-        except OSError:
-            pass
-    found = {"events": len(events), "power_cycles": result["counts"]["power_cycles"], "sleeps": len(result["items"])
-             - result["counts"]["power_cycles"]}
-    step("review", **found)   # the last chance to stop: nothing is saved yet
-    step("save", frac=0.0, **found)
-    if case_id:
-        messages.stop(case_id)
-    with _lock:
-        store.save(cid, result, events, lambda f: step("save", frac=f, **found))
-        messages.plan(cid, result, bool(words))
-    return result
 
 
 # ------------------------------------------------------------------ the Overview's AI summary of a case
@@ -116,8 +53,9 @@ SUMMARY_WAIT_S = 600             # how long it waits for the AI to finish anothe
 def summary_state(cid: str, again: bool = False) -> dict:
     """The case's AI summary for the Overview. Written once, in the background, as soon as the case is analysed - or
     when it is first opened, if the AI was not connected then - and kept with the case: opening it again asks nothing.
-    Written again only for a new analysis of the case, or when asked (again)."""
-    r = store.load_result(cid)
+    Written again only for a new analysis of the case, or when asked (again). older: what the team answered or named since then
+    changed what the case means for the claim."""
+    r = known.load(cid)
     if not r:
         raise ValueError("Case not found")
     stamp, sm = r.get("generated") or "", decision.case_ai(cid)["summary"]
@@ -126,15 +64,17 @@ def summary_state(cid: str, again: bool = False) -> dict:
         if st and st.get("for") != stamp:      # about an earlier analysis of the case
             st = None
         if st and "job" in st:
-            return {"state": "writing", "seconds": round(time.time() - st["since"]), "job": st["job"], "summary": sm}
+            return {"state": "writing", "seconds": round(time.time() - st["since"]), "job": st["job"], "summary": sm,
+                    "place": ai.line.place(st["job"])}
         if sm and sm.get("for", stamp) == stamp and not again:   # one made before summaries were stamped counts as this one's
-            return {"state": "done", "summary": sm, **({"error": st["error"]} if st else {})}   # and why a new one was not
+            return {"state": "done", "summary": sm, "older": sm.get("claims", known.claims(r)) != known.claims(r),
+                    **({"error": st["error"]} if st else {})}   # and why a new one was not
         if st and not again:
             return {"state": "error", "error": st["error"], "summary": sm}
         ok, why = ai.ready()
         if not ok:
             return {"state": "off", "why": why, "summary": sm}
-        st = _summ[cid] = {"job": f"overview-{int(time.time() * 1000)}", "since": time.time(), "for": stamp}
+        st = _summ[cid] = {"job": f"overview-{time.time_ns()}", "since": time.time(), "for": stamp}
     threading.Thread(target=_write_summary, args=(cid, st), daemon=True).start()
     return {"state": "writing", "seconds": 0, "job": st["job"], "summary": sm}
 
@@ -149,7 +89,7 @@ def _write_summary(cid: str, st: dict) -> None:
                 else:
                     del _summ[cid]
     try:
-        r = engine.upgrade(store.load_result(cid) or {})
+        r = known.load(cid) or {}
         decs = {x["id"]: x["decision"] for x in decision.case_view(cid, r)["items"]}
         q = ai_tasks.summary(r, ai.settings()["mask"], decs, beside=_beside(cid, r))
         until = time.time() + SUMMARY_WAIT_S
@@ -167,7 +107,7 @@ def _write_summary(cid: str, st: dict) -> None:
         c = ai_tasks.check("summary", res["answer"], q) or {}
         decision.save_summary(cid, {**{k: c.get(k) for k in ("technical", "simple", "problems", "json")},
                                     "time": decision._now(), "model": res.get("model"), "seconds": res.get("seconds"),
-                                    "masked": q.get("masked") or [], "for": st["for"]})
+                                    "masked": q.get("masked") or [], "for": st["for"], "claims": known.claims(r)})
         end()
         learning.wake(cid)         # the AI is there: it goes on with what is new in this case
     except ai.Cancelled:
@@ -190,7 +130,7 @@ def _auto_summary(cid: str) -> None:
         pass
 
 
-_bases: dict = {}                # case id -> (its analysis, what was logged before each power cycle): the case compared last
+_bases: dict = {}                # case id -> (its analysis, what was logged before each power cycle): the cases compared last
 
 
 def compare_view(cid: str, r: dict, fail: str = None, ok: str = None) -> dict:
@@ -200,8 +140,11 @@ def compare_view(cid: str, r: dict, fail: str = None, ok: str = None) -> dict:
     if not kept or kept[0] != r.get("generated"):
         kept = (r.get("generated"), compare.choices(r),
                 compare.baseline(r, lambda a, b: store.types_between(cid, a, b), compare.window(r)))
-        _bases.clear()
-        _bases[cid] = kept
+        with _lock:
+            _bases.pop(cid, None)
+            while len(_bases) >= store.OPEN:
+                _bases.pop(next(iter(_bases)))
+            _bases[cid] = kept
     pick = kept[1]
     if fail and fail not in pick["failed"]:
         raise ValueError(f"{fail} is not a failed power cycle of this case")
@@ -219,6 +162,12 @@ def _beside(cid: str, r: dict, cycle: str = None, ok: str = None) -> list:
     if cycle in pick["match"]:
         pick = compare_view(cid, r, cycle, ok if ok in pick["passed"] else None)
     return compare.lines(pick["view"]) if pick["view"] else []
+
+
+def _others(cid: str, it: dict) -> dict:
+    """What Windows wrote of the warnings and errors before a power cycle that LENS has no rule for: {event idx: its row}."""
+    want = [x["idx"] for x in ((it or {}).get("issues") or []) + ((it or {}).get("others") or []) if x["kind"] in issues.UNNAMED and x.get("idx") is not None]
+    return {r["idx"]: r for r in store.event_rows_at(cid, want)} if want else {}
 
 
 def _start_job(body) -> tuple:
@@ -296,6 +245,23 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"error": "Sign in first", "signin": True}, 401)
         return True
 
+    def _knock(self, wrong=False):
+        """Before a password is checked, and after a wrong one: raises auth.Refused when this PC has to wait (a team's LENS)."""
+
+    def _welcome(self, person):
+        """Jira said yes: raises auth.Refused when this person is not on the team's list (a team's LENS)."""
+
+    _secure = False      # the page came over https: the session cookie goes nowhere else
+
+    def _signed(self, body) -> tuple:
+        """(name, username) of who gives this answer: the person signed in, whatever the page says."""
+        p = self._person() or {}
+        return (p.get("name") or p.get("user") or str(body.get("by") or "")), p.get("user") or ""
+
+    def _also(self, parts, q=None) -> bool:
+        """What a team's LENS answers besides, or instead (lens/teamserver.py). True: it did."""
+        return False
+
     def _login(self, body):
         """The SECDS username and password, checked by Samsung Jira; a yes starts a session. Neither is kept. They come
         sealed by the sign-in page (lens/seal.py), never as plain text: a request without the seal is refused."""
@@ -304,14 +270,18 @@ class Handler(BaseHTTPRequestHandler):
         except seal.Stale as exc:
             return self._json({"error": str(exc), "stale": True}, 400)
         try:
+            self._knock()
             person = auth.check(username, password)
+            self._welcome(person)
         except auth.Unreachable as exc:   # no Jira, no way in
             return self._json({"error": str(exc), "unreachable": True}, 503)
         except auth.Refused as exc:   # wrong: the page marks the password field
+            if str(exc) == auth.WRONG:
+                self._knock(wrong=True)
             return self._json({"error": str(exc), "wrong": str(exc) == auth.WRONG}, 401)
         sid = auth.start(person)   # LENS's own session code; the password goes no further
         return self._send(200, json.dumps({"user": auth.who(sid)}).encode("utf-8"),
-                          headers={"Set-Cookie": auth.cookie(sid, body.get("keep") is not False)})
+                          headers={"Set-Cookie": auth.cookie(sid, body.get("keep") is not False, self._secure)})
 
     # ------------------------------------------------------------ helpers
     def _send(self, code, body: bytes, ctype="application/json; charset=utf-8", headers=None):
@@ -350,7 +320,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if not parts or parts[0] != "api":
                 return self._static(u.path)
-            if self._refused() or self._needs_sign_in(parts):
+            if self._refused() or self._needs_sign_in(parts) or self._also(parts, q):
                 return None
             if parts[1:] == ["health"]:
                 return self._json({"ok": True, "version": __version__})
@@ -363,19 +333,22 @@ class Handler(BaseHTTPRequestHandler):
                 if parts[2:] == []:
                     return self._json({**ai.status(), "model": decision.model_card()})
                 if len(parts) == 4 and parts[2] == "progress":   # the connection test's checklist, or a batch, so far
-                    return self._json({"steps": _ai_steps.get(parts[3], []), "batch": _batches.get(parts[3])})
+                    return self._json({"steps": _ai_steps.get(parts[3], []), "batch": _batches.get(parts[3]),
+                                       "place": ai.line.place(parts[3])})      # and how many questions go before it
                 if parts[2:] == ["model"]:
                     return self._json(decision.model_card())
                 if parts[2:] == ["library"]:   # engineers' answers: the training data and the reviewer's past cases
                     return self._json([decision.public(e) for e in reversed(decision.library())])
                 if parts[2:] == ["learned"]:
                     return self._json([decision.public_type(r) for r in reversed(decision.learned())])
+                if parts[2:] == ["issues"]:    # the issues the team has named, and how many PCs had each
+                    return self._json(self._named())
                 return self._err("not found", 404)
             if len(parts) == 4 and parts[1] == "cases" and parts[3] == "ai":   # the decision layer for a case
-                r = store.load_result(parts[2])
+                r = known.load(parts[2])
                 if not r:
                     return self._err("case not found", 404)
-                return self._json(decision.case_view(parts[2], engine.upgrade(r)))
+                return self._json(decision.case_view(parts[2], r))
             if parts[1:2] == ["cases"] and parts[3:] == ["ai", "summary"]:   # the Overview's AI summary: kept, or written once
                 return self._json(summary_state(parts[2]))
             if len(parts) == 3 and parts[1] == "progress":   # what a running analysis is doing
@@ -403,10 +376,9 @@ class Handler(BaseHTTPRequestHandler):
             if len(parts) == 4 and parts[1] == "cases" and parts[3] == "messages":   # Windows' words: how far they are
                 return self._json(messages.start(parts[2]))
             if len(parts) == 4 and parts[1] == "cases" and parts[3] in ("brief", "compare"):
-                r = store.load_result(parts[2])
+                r = known.load(parts[2])
                 if not r:
                     return self._err("case not found", 404)
-                r = engine.upgrade(r)
                 return self._json(brief.case(r) if parts[3] == "brief" else compare_view(parts[2], r, q.get("fail"), q.get("pass")))
             if len(parts) == 4 and parts[1] == "cases" and parts[3] == "rows":
                 if "ids" in q:   # a range: the events it lists, wherever they are
@@ -426,7 +398,7 @@ class Handler(BaseHTTPRequestHandler):
         parts = [p for p in urlparse(self.path).path.split("/") if p]
         jid = None
         try:
-            if self._refused() or self._needs_sign_in(parts):
+            if self._refused() or self._needs_sign_in(parts) or self._also(parts):
                 return None
             body = self._body()
             if parts == ["api", "auth", "login"]:
@@ -434,7 +406,7 @@ class Handler(BaseHTTPRequestHandler):
             if parts == ["api", "auth", "logout"]:
                 token = auth.token_of(self.headers.get("Cookie"))
                 auth.end(token)
-                return self._send(200, b'{"ok": true}', headers={"Set-Cookie": auth.gone_cookie()})
+                return self._send(200, b'{"ok": true}', headers={"Set-Cookie": auth.gone_cookie(self._secure)})
             if parts in (["api", "analyze"], ["api", "demo"]):
                 # the page sends an id of its own, polls /api/progress/<id> meanwhile and can stop it with .../cancel
                 jid, job = _start_job(body)
@@ -467,7 +439,7 @@ class Handler(BaseHTTPRequestHandler):
                 old = store.load_result(parts[2])
                 if not old:
                     return self._err("case not found", 404)
-                paths = [p for p in old.get("input_paths") or [] if isinstance(p, str)]
+                paths = store.logs(parts[2], old.get("input_paths") or [])
                 gone = [p for p in paths if not os.path.exists(p)]
                 if not paths or gone:
                     return self._err("The logs this case was made from are no longer there"
@@ -493,6 +465,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": "Stopped", "cancelled": True}, 409)
         except ai.Busy as exc:
             return self._json({"error": str(exc), "busy": True}, 409)
+        except decision.Answered as exc:      # a colleague was quicker: the page shows their answer and asks
+            return self._json({"error": str(exc), "answered": exc.entry}, 409)
+        except known.Named as exc:
+            return self._json({"error": str(exc), "named": self._public_issue(exc.entry)}, 409)
         except (ValueError, FileNotFoundError) as exc:
             return self._err(str(exc), 400)
         except Exception as exc:
@@ -504,7 +480,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         parts = [p for p in urlparse(self.path).path.split("/") if p]
-        if self._refused() or self._needs_sign_in(parts):
+        if self._refused() or self._needs_sign_in(parts) or self._also(parts):
             return None
         if len(parts) == 3 and parts[:2] == ["api", "cases"]:
             try:
@@ -551,6 +527,8 @@ class Handler(BaseHTTPRequestHandler):
                 _batch_stop.discard(jid)
         if rest == ["confirm"]:
             return self._json(self._confirm(body))
+        if rest == ["issues"]:    # an issue gets the name the team uses for it, or loses it (name null)
+            return self._json(self._name_issue(body))
         if rest == ["summary", "again"]:   # the Overview's Write again (or Try again)
             return self._json(summary_state(self._case(body)[0], again=True))
         if rest == ["learning"]:  # the learning in the background: paused, or on again
@@ -563,11 +541,11 @@ class Handler(BaseHTTPRequestHandler):
                 eid = int(body.get("eid"))
             except (TypeError, ValueError):
                 raise ValueError("eid: an event ID")
-            learning.decide(str(body.get("provider") or ""), eid, str(body.get("status") or ""), str(body.get("by") or ""))
+            learning.decide(str(body.get("provider") or ""), eid, str(body.get("status") or ""), self._signed(body)[0])
             return self._json({"learned": [decision.public_type(r) for r in reversed(decision.learned())], "model": decision.model_card()})
         if rest == ["model", "train"]:
-            out = decision.retrain(str(body.get("reason") or "retrained from the AI panel")[:120])
-            return self._json({**out, "model": decision.model_card()})
+            out = decision.learn(str(body.get("reason") or "retrained from the AI panel")[:120])
+            return self._json({**(out or {"training": True}), "model": decision.model_card()})
         if rest == ["model", "use"]:
             try:
                 v = int(body.get("v"))
@@ -584,10 +562,10 @@ class Handler(BaseHTTPRequestHandler):
     @staticmethod
     def _case(body):
         cid = str(body.get("case") or "")
-        r = store.load_result(cid) if cid else None
+        r = known.load(cid) if cid else None
         if not r:
             raise ValueError("Case not found")
-        return cid, engine.upgrade(r)
+        return cid, r
 
     @staticmethod
     def _gate():
@@ -653,7 +631,7 @@ class Handler(BaseHTTPRequestHandler):
     def _review_q(cid, r, cycle, mask):
         it = next((x for x in r.get("items") or [] if x.get("id") == cycle), None)
         past = decision.similar(ml.features(it), exclude=(cid, cycle)) if it and it.get("type") != "sleep" else []
-        return ai_tasks.review(r, cycle, mask, past)
+        return ai_tasks.review(r, cycle, mask, past, _others(cid, it))
 
     @staticmethod
     def _review_record(checked, q, out) -> dict:
@@ -661,7 +639,7 @@ class Handler(BaseHTTPRequestHandler):
         its place in the case (so the panel can point at it), and the past cases it was shown."""
         c = checked or {}
         return {"time": decision._now(), "model": out.get("model"), "backend": out.get("backend"), "seconds": out.get("seconds"),
-                **{k: c.get(k) for k in ("json", "strict", "verdict", "cause", "confidence", "cited", "found", "problems",
+                **{k: c.get(k) for k in ("json", "strict", "verdict", "cause", "issue", "for_claim", "confidence", "cited", "found", "problems",
                                          "technical", "simple")},
                 "reasons": [{"text": rs["text"], "events": [{**e, "idx": q["idx"].get(e["tag"])} for e in rs["events"]]}
                             for rs in c.get("reasons") or []],
@@ -686,7 +664,8 @@ class Handler(BaseHTTPRequestHandler):
             asked = " ".join(t["content"] for t in turns if t["role"] == "user")   # every question so far: its topics stay
             cyc = str(body.get("cycle") or "") or None
             ctx = ai_tasks.chat_context(r, cyc, ai.settings()["mask"], decs, question=asked, types=store.event_ids(cid),
-                                        beside=_beside(cid, r, cyc, str(body.get("beside") or "")))
+                                        beside=_beside(cid, r, cyc, str(body.get("beside") or "")),
+                                        others=_others(cid, next((x for x in r["items"] if x["id"] == cyc), None)))
             meta.update(case=cid, cycle=body.get("cycle"))
         first = (ctx["text"] + "\n\nQUESTION\n" + turns[0]["content"]) if ctx["text"] else turns[0]["content"]
         msgs = [{"role": "user", "content": first}] + turns[1:]
@@ -803,23 +782,68 @@ class Handler(BaseHTTPRequestHandler):
 
     def _confirm(self, body):
         """An engineer confirms or corrects a shutdown's cause (cause null: takes it back). An answer that corrects the
-        model retrains it at once; those that agree with it, once there are enough."""
+        model retrains it at once; those that agree with it, once there are enough. seen: when the answer was given that the
+        page showed: a colleague's newer one is not overwritten unseen."""
         cid, r = self._case(body)
         cycle, cause = str(body.get("cycle") or ""), body.get("cause")
+        (by, user), seen = self._signed(body), body.get("seen") if isinstance(body.get("seen"), str) else None
         if not cause:
-            decision.unconfirm(cid, cycle)
-            return {"row": decision.row(cid, r, cycle), "model": decision.model_card(), "trained": None}
+            decision.unconfirm(cid, cycle, user=user, seen=seen)
+            return {"row": decision.row(cid, known.load(cid), cycle), "model": decision.model_card(), "trained": None}
         before = decision.row(cid, r, cycle) or {}
         d = before.get("decision") or {}
         voices = {"decided": d.get("cause") if d.get("status") in ("agree", "partial") else None,
                   "model": (before.get("model") or {}).get("cause"), "reviewer": (before.get("reviewer") or {}).get("cause")}
-        decision.confirm(cid, r, cycle, str(cause), str(body.get("note") or ""), str(body.get("by") or ""), voices)
-        trained = None
-        if decision.corrects(cid, cycle):
-            trained = decision.retrain(f"{cycle} was corrected")
-        elif decision.pending() >= decision.RETRAIN_AFTER:
-            trained = decision.retrain(f"{decision.RETRAIN_AFTER} new confirmations")
-        return {"row": decision.row(cid, r, cycle), "model": decision.model_card(), "trained": trained}
+        issue = str(body.get("issue") or "")
+        decision.confirm(cid, r, cycle, str(cause), str(body.get("note") or ""), by, voices, user=user, seen=seen, issue=issue)
+        named, whose = None, ""
+        if issue and str(body.get("called") or "").strip():      # ... and the name the team uses for it, from now on in every case
+            try:
+                whose = self._put_name({**body, "key": issue, "name": body["called"], "seen": body.get("called_seen")})
+            except known.Named as exc:      # the answer is kept; the name a colleague gave it meanwhile stays
+                named = self._public_issue(exc.entry)
+        r = known.load(cid)                                      # with this answer in it
+        why = (f"{cycle} was corrected" if decision.corrects(cid, cycle) else whose or
+               f"{decision.RETRAIN_AFTER} new confirmations" if decision.pending() >= decision.RETRAIN_AFTER else "")
+        trained = decision.learn(why) if why else None
+        return {"row": decision.row(cid, r, cycle), "model": decision.model_card(), "trained": trained, "training": bool(why) and not trained,
+                "named": named}
+
+    @staticmethod
+    def _public_issue(e):
+        return {k: v for k, v in e.items() if k not in ("user", "before")}
+
+    def _named(self):
+        pcs = known.elsewhere("")
+        return [{**self._public_issue(e), "seen": pcs.get(e["key"])} for e in reversed(known.book())]
+
+    def _put_name(self, body) -> str:
+        """The team's name for an issue, or (name null) none any more. seen: when it was named, as the page shows it: a colleague's
+        newer name is not overwritten unseen. -> why the model has something to learn: whose problem it is was said, or changed."""
+        key, (by, user) = str(body.get("key") or ""), self._signed(body)
+        seen = body.get("seen") if isinstance(body.get("seen"), str) else None
+        cid, before = str(body.get("case") or ""), known.causes().get(key.strip().lower())
+        if body.get("name") is None:
+            known.forget(key, user=user, seen=seen)
+        else:
+            r = known.load(cid) if cid else None
+            it = next((x for x in (r or {}).get("items") or [] if x.get("id") == body.get("cycle")), {})
+            what = next((x for x in (it.get("issues") or []) + (it.get("others") or []) if x["key"] == key), None)
+            old = next((e for e in known.book() if e["key"] == key), None)
+            if not what and not old:
+                raise ValueError("Choose the issue first")
+            known.name(key, what["name"] if what else old["issue"], str(body.get("name") or ""), str(body.get("ticket") or ""), str(body.get("cause") or ""),
+                       by, user=user, seen=seen,
+                       source={"case": cid, "case_name": r.get("case_name"), "cycle": it.get("id")} if what else (old or {}).get("from"))
+        return "an issue was named" if (known.causes().get(key.strip().lower()) or "") != (before or "") else ""
+
+    def _name_issue(self, body):
+        why = self._put_name(body)
+        if why:
+            decision.learn(why)
+        cid = str(body.get("case") or "")
+        r = known.load(cid) if cid else None
+        return {"issues": self._named(), "row": decision.row(cid, r, str(body.get("cycle") or "")) if r else None}
 
     # ------------------------------------------------------------ handlers
     def _static(self, path):
@@ -827,7 +851,7 @@ class Handler(BaseHTTPRequestHandler):
         full = os.path.normpath(os.path.join(WEB, rel))
         if not full.startswith(os.path.normpath(WEB) + os.sep) or not os.path.isfile(full):
             return self._err("not found", 404)
-        ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
+        ctype = TYPES.get(os.path.splitext(full)[1].lower()) or mimetypes.guess_type(full)[0] or "application/octet-stream"
         if ctype.startswith("text/") or ctype.endswith("javascript"):
             ctype += "; charset=utf-8"
         with open(full, "rb") as fh:
@@ -872,8 +896,9 @@ class Handler(BaseHTTPRequestHandler):
             items[x["id"]] = {"decision": x["decision"], "rules": x["rules"]["cause"],
                               "model": [m["cause"], m["p"]] if m else None,
                               "reviewer": (rv.get("cause") if decision.reviewer_valid(rv) else "unchecked") if rv else None,
-                              "said": {k: rv.get(k) or "" for k in ("technical", "simple")} if decision.reviewer_valid(rv) else None,
-                              "confirmed": {k: c.get(k) for k in ("cause", "by", "when", "note")} if c else None}
+                              "said": {"technical": rv.get("technical") or "", "simple": rv.get("simple") or "", "claim": rv.get("for_claim") or ""}
+                              if decision.reviewer_valid(rv) else None,
+                              "confirmed": {k: c.get(k) for k in ("cause", "by", "when", "note", "issue")} if c else None}
         return {"items": items, "summary": v["summary"], "model_v": (v["model"]["current"] or {}).get("v"),
                 "counts": v["counts"]}
 
@@ -901,10 +926,9 @@ class Handler(BaseHTTPRequestHandler):
         """ids: the power cycles to export (None = all); include: the parts (report.include_of). ai_label: a download from
         the AI panel's Summary, with its summary of the power cycles chosen (ai_summary: technical, simple) - the page holds
         it, LENS does not keep it - in place of the case's."""
-        r = store.load_result(cid)
+        r = known.load(cid)
         if not r:
             return self._err("case not found", 404)
-        r = engine.upgrade(r)   # a case analysed before a rename reads as a new one would
         r["brief"] = brief.case(r)   # of the whole case, also when only some power cycles are exported
         inc = report.include_of(include, every=fmt in ("xlsx", "json"))
         if inc["details"] or fmt == "json":   # each power cycle in full: every app event of its lists, as its panel loads them
@@ -940,7 +964,12 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def serve(port: int = 8765, open_browser: bool = True):
+    from . import host
     os.makedirs(store.ROOT, exist_ok=True)
+    if host.running():
+        raise SystemExit(f"\n  LENS serves the team from this folder: open {host.links(host.config())[0]}\n")
+    alone = host.lock("one")
+    alone.take()
     httpd = None
     for p in range(port, port + 20):
         try:
@@ -962,3 +991,4 @@ def serve(port: int = 8765, open_browser: bool = True):
         print("\n  stopped")
     finally:
         httpd.server_close()
+        alone.drop()

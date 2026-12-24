@@ -194,16 +194,19 @@ function pageRows(table, head, rows, rowHtml, empty) {
 
 /* ------------------------------------------------------------------ sidebar */
 async function loadCases() {
-  try { S.cases = await api("/api/cases"); } catch { S.cases = []; }
-  const el = $("#caseList");
-  if (!S.cases.length) { el.innerHTML = '<div class="muted small pad">No cases yet</div>'; return; }
-  el.innerHTML = S.cases.map((c) => `
+  try { S.cases = await api("/api/cases"); } catch (e) { if (!Auth.team() || e.status) S.cases = []; }   // over a network: a broken line leaves the list
+  drawCases();
+}
+function drawCases() {
+  const el = $("#caseList"), list = Auth.team() ? teamCases(S.cases) : S.cases;
+  el.innerHTML = (Auth.team() ? teamSideHtml(S.cases) : "") + (list.map((c) => `
     <div class="case-item ${S.c && S.c.id === c.id ? "active" : ""}" data-id="${esc(c.id)}">
       <div class="t">${esc(c.name)}</div>
-      <div class="m"><span>${esc(fmt(c.generated, false))}</span>
+      <div class="m"><span>${esc(fmt(c.generated, false))}</span>${c.owner?.name && Auth.team() ? `<span class="own" title="Analysed by ${esc(c.owner.name)}">${esc(c.owner.name)}</span>` : ""}
         <span class="dotc" title="Hard shutdowns"><i style="background:var(--${c.counts?.hard ? "bad" : "ok"})"></i>${c.counts?.hard ?? 0}</span></div>
-    </div>`).join("");
-  $$(".case-item", el).forEach((n) => n.addEventListener("click", () => openCase(n.dataset.id)));
+    </div>`).join("") || (Auth.team() && T.jobs.length ? "" : `<div class="muted small pad">${S.cases.length ? "None found" : "No cases yet"}</div>`));
+  $$(".case-item[data-id]", el).forEach((n) => n.addEventListener("click", () => openCase(n.dataset.id)));
+  if (Auth.team()) teamWireSide(el);
 }
 
 /* ------------------------------------------------------------------ home */
@@ -218,9 +221,9 @@ function renderHome() {
       <p>Give LENS a claim's log folder or <b>.evtx</b> files. It rebuilds every power cycle and shows what the drive and the
          apps were doing around each one.
          <span class="hint" title="From a folder LENS reads System, Application, Storport (Operational, Health) and Partition (Diagnostic), which names the drives; a file you add by itself is always read.">Which logs?</span></p>
-      <div class="dropzone">
+      ${Auth.team() ? teamDropHtml() : `<div class="dropzone">
         <textarea id="paths" spellcheck="false" autocomplete="off" aria-label="Log files or folders, one per line" placeholder="One file or folder per line, e.g.&#10;D:\\Claims\\DELL-12345\\Logs&#10;D:\\Claims\\DELL-12345\\System.evtx"></textarea>
-      </div>
+      </div>`}
       <div class="row" id="actions" style="margin-top:12px">
         <button class="btn" id="pickFolder">${ICON.folder} Browse folder</button>
         <button class="btn" id="pickFiles">${ICON.file} Browse files</button>
@@ -246,12 +249,14 @@ function renderHome() {
   $("#pickFiles").onclick = () => pick("files");
   $("#analyzeBtn").onclick = () => analyze(false);
   $("#demoBtn").onclick = () => analyze(true);
-  $("#paths").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) analyze(false); });
+  $("#paths")?.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) analyze(false); });
+  if (Auth.team()) teamWireHome();
 }
 /* the one setting asked for here; the others keep the values in lens/catalog.py, or lens_config.json's */
 const driveWindows = (own) => [...new Set([30, 60, 120, 300, own])].sort((a, b) => a - b);
 const readSettings = () => ({ drive_window_s: +$("#s_drive").value });
 async function pick(kind) {
+  if (Auth.team()) return teamPick(kind);
   try {
     const r = await api("/api/pick", { method: "POST", body: JSON.stringify({ kind }) });
     if (r.paths?.length) {
@@ -262,6 +267,7 @@ async function pick(kind) {
 }
 function showErr(msg) { const el = $("#err"); if (!el) return toast(msg); el.textContent = msg; el.style.display = msg ? "block" : "none"; }
 async function analyze(demo) {
+  if (Auth.team()) return teamAnalyze(demo);
   if (S.busy) return toast("An analysis is still running");
   showErr("");
   const paths = $("#paths").value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
@@ -284,14 +290,15 @@ async function analyze(demo) {
 }
 /* the analysis as it runs, polled from /api/progress: the buttons give way to what LENS is doing - the log it reads
    and the events so far, then each step, the time taken and Cancel - and the four steps below light up in turn.
-   PROG: step -> [which of the four, where the bar starts, where it ends] */
-const PROG = { start: [0, 0, 2], read: [0, 0, 52], merge: [0, 52, 57], classify: [1, 57, 68], correlate: [2, 68, 75],
-  review: [3, 75, 78], save: [3, 78, 100], done: [4, 100, 100] };
-function progressView(job) {
+   PROG: step -> [which of the four, where the bar starts, where it ends]
+   fed: a team's page asks by itself and hands over what it hears (set); fed.stop is told of Cancel */
+const PROG = { start: [0, 0, 2], upload: [0, 0, 30], queued: [0, 0, 30], lost: [0, 0, 0], read: [0, 0, 52], merge: [0, 52, 57], classify: [1, 57, 68],
+  correlate: [2, 68, 75], review: [3, 75, 78], save: [3, 78, 100], done: [4, 100, 100] };
+function progressView(job, fed) {
   const acts = $("#actions"), t0 = Date.now(), n = (x) => (x ?? 0).toLocaleString();
-  const cards = $$(".steps .step"), locked = $$("#paths, #caseName, #s_drive");
+  const cards = $$(".steps .step"), locked = $$("#paths, #caseName, #s_drive"), drop = $("#teamDrop");
   const pulse = "M2 14h16l4-9 6 16 5-12 3 5h26";   // the logo's pulse, traced while it works
-  acts.hidden = true; locked.forEach((x) => (x.disabled = true));
+  acts.hidden = true; locked.forEach((x) => (x.disabled = true)); drop?.classList.add("off");
   acts.insertAdjacentHTML("afterend", `<div class="prog" id="prog">
     <div class="prog-h"><svg class="prog-pulse" viewBox="0 0 64 24" aria-hidden="true"><path class="bg" d="${pulse}"/><path class="fg" pathLength="100" d="${pulse}"/></svg>
       <div class="prog-t"><b id="progT" aria-live="polite">Starting</b><span id="progS"></span></div>
@@ -304,6 +311,9 @@ function progressView(job) {
   const found = (s) => (s.power_cycles != null ? `${plural(s.power_cycles, "power cycle")} · ${plural(s.sleeps, "sleep")}` : s.events ? plural(s.events, "event") : "");
   const words = (s) => ({
     start: ["Starting", ""],
+    upload: [`Sending ${s.file}`, `${s.n > 1 ? `log ${s.i + 1} of ${s.n} · ` : ""}${teamSize(s.sent || 0)} of ${teamSize(s.total || 0)}`],
+    queued: ["Waiting for its turn", s.place > 1 ? `${plural(s.place - 1, "analysis").replace("analysiss", "analyses")} before it` : "next in line"],
+    lost: ["The PC that runs LENS does not answer", "trying again"],
     read: [`Reading ${s.file}`, [s.n > 1 && `log ${s.i + 1} of ${s.n}`, s.events && plural(s.events, "event")].filter(Boolean).join(" · ")],
     merge: ["Merging the logs into one timeline", found(s)],
     classify: ["Rebuilding the power cycles", found(s)],
@@ -315,8 +325,8 @@ function progressView(job) {
   const paint = () => {
     if (!box.isConnected) return clearInterval(timer);
     const [k, a, b] = PROG[st.step] || PROG.start;
-    const f = st.step === "read" ? st.all : st.step === "save" ? st.frac : null;   // how far, where the step says
-    const moving = st.step === "save" ? st.frac > 0 : st.step === "read" && st.frac != null;
+    const f = st.step === "read" ? st.all : ["save", "upload"].includes(st.step) ? st.frac : null;   // how far, where the step says
+    const moving = st.step === "save" ? st.frac > 0 : st.step === "read" && st.frac != null || ["upload", "queued", "lost"].includes(st.step);
     /* a step that does not say how far creeps on towards its end, so the bar never stands still */
     pct = st.step === "done" ? 100 : Math.min(b, Math.max(pct, a + (b - a) * (f || 0), moving ? 0 : pct + (b - pct) * (st.step === "read" ? 0.02 : 0.08)));
     cards.forEach((el, i) => { el.classList.toggle("done", i < k); el.classList.toggle("run", i === k); });
@@ -333,16 +343,18 @@ function progressView(job) {
     catch { /* not started yet, or just finished */ }
     finally { asking = false; }
   };
-  timer = setInterval(() => { poll(); paint(); }, 250);
+  timer = setInterval(() => { if (!fed) poll(); paint(); }, 250);
   paint();
   stop.onclick = async () => {
-    stopping = true; stop.disabled = true; paint();
+    stopping = true; stop.disabled = true; paint(); fed?.stop?.();
     try { await api(`/api/progress/${encodeURIComponent(job)}/cancel`, { method: "POST" }); } catch { /* it finished meanwhile */ }
   };
   return {
+    set(s) { if (!final && s?.step) st = s; },
+    open: () => box.isConnected,
     async done(r) {
       final = true;
-      st = { step: "done", events: r.event_count, power_cycles: r.counts?.power_cycles, sleeps: (r.items?.length ?? 0) - (r.counts?.power_cycles ?? 0) };
+      st = r ? { step: "done", events: r.event_count, power_cycles: r.counts?.power_cycles, sleeps: (r.items?.length ?? 0) - (r.counts?.power_cycles ?? 0) } : { ...st, step: "done" };
       if (!box.isConnected) { clearInterval(timer); return false; }
       box.classList.add("done"); stop.hidden = true; paint();
       await new Promise((ok) => setTimeout(ok, 450));   // a moment on Done, so the four steps are seen to finish
@@ -352,7 +364,7 @@ function progressView(job) {
     close() {
       clearInterval(timer);
       if (!box.isConnected) return;
-      box.remove(); acts.hidden = false; locked.forEach((x) => (x.disabled = false));
+      box.remove(); acts.hidden = false; locked.forEach((x) => (x.disabled = false)); drop?.classList.remove("off");
       $(".steps")?.classList.remove("live"); cards.forEach((el) => el.classList.remove("run", "done"));
     },
   };
@@ -361,7 +373,7 @@ function progressView(job) {
 /* ------------------------------------------------------------------ case view */
 /* a case analysed before the renames reads as a new one would (lens/engine.py RENAMED, used for exports) */
 const RENAMED = { "Inferred: no stop events before boot": "Unexpected shutdown (no stop events)",
-  "Power lost during sleep (inferred)": "Power lost during sleep/hibernate",
+  "Power lost during sleep (inferred)": "Did not wake from sleep/hibernate", "Power lost during sleep/hibernate": "Did not wake from sleep/hibernate",
   "Inferred: log ends with no stop events and no 41/6008 on boot": "Judged from what is missing: the session ends with no stop events, and the boot logged no 41/6008",
   "Inferred: machine was asleep and next event is a fresh boot, with no stop or 41/6008 events": "Judged from what is missing: the machine was asleep and the next event is a fresh boot, with no stop events and no 41/6008" };
 /* and its trigger labels read as today's (lens/engine.py RELABEL): no questions, no "Can't tell" */
@@ -404,12 +416,12 @@ function renderCase() {
           <span>${ICON.pc}${esc(c.computer || "unknown host")}</span>
           <span>${ICON.cal}${fmt(c.coverage.start, false)} → ${fmt(c.coverage.end, false)} <span class="muted">(${tzLabel()})</span></span>
           <span>${ICON.list}${c.event_count.toLocaleString()} events · ${c.sources.length} file${c.sources.length === 1 ? "" : "s"}</span>
-          <span>${ICON.clock}analyzed ${fmt(c.generated, false)}</span>
+          <span>${ICON.clock}analyzed ${fmt(c.generated, false)}${c.owner?.name && Auth.team() ? ` by ${esc(c.owner.name)}` : ""}</span>
           <span id="words" role="status"></span>
         </div></div>
       <div class="row">
         <button class="btn" id="expBtn" title="PDF, HTML, Excel, CSV or JSON - all power cycles or the ones you choose">${ICON.dl} Export</button>
-        <button class="btn danger" id="delBtn" title="Delete case" aria-label="Delete case">${ICON.trash}</button>
+        ${teamMayDelete(c) ? `<button class="btn danger" id="delBtn" title="Delete case" aria-label="Delete case">${ICON.trash}</button>` : ""}
       </div>
     </div>
     <div class="tabs" role="tablist" aria-label="Case">${tabs.map(([k, l, b, w]) => `<button class="tab ${S.tab === k ? "active" : ""}" role="tab" id="tab-${k}" aria-controls="tabBody" aria-selected="${S.tab === k}" tabindex="${S.tab === k ? 0 : -1}" data-tab="${k}">${l}${b != null ? ` <span class="badge ${w ? "warn" : ""}">${b.toLocaleString()}</span>` : ""}</button>`).join("")}</div>
@@ -424,7 +436,7 @@ function renderCase() {
   drawWords();
   $("#expBtn").onclick = () => openExport();
   const del = $("#delBtn");
-  del.onclick = async () => {
+  if (del) del.onclick = async () => {
     if (!del.dataset.armed) { del.dataset.armed = "1"; del.innerHTML = `${ICON.trash} Confirm delete`; setTimeout(() => { if (del.isConnected) { delete del.dataset.armed; del.innerHTML = ICON.trash; } }, 3000); return; }
     await api(`/api/cases/${encodeURIComponent(c.id)}`, { method: "DELETE" }); toast("Case deleted"); renderHome();
   };
@@ -474,13 +486,16 @@ function drawBrief() {
     const a = e.target.closest("a.cyc"); if (a) openDetail(a.dataset.id);
   };
 }
-const oldCase = (c) => c.items.length > 0 && !c.items[0].confidence_why;   // from before Dec 2026: scores without their reasons
+/* an engineer answered, or named an issue: the bullets say so too */
+function briefAgain() { S.brief = null; if (OVS.st?.state === "done") OVS.st = null; if ($("#brf")) drawBrief(); }
+const oldCase = (c) => c.items.length > 0 && !c.issues;   // from before issues had names, and scores their reasons
 /* the same logs through today's rules, into the same case (its AI reviews and engineers' answers stay) */
 async function again(a, said) {
   const id = S.c.id, was = a.textContent;
   a.textContent = "Analysing…"; a.style.pointerEvents = "none";
   try {
-    await api(`/api/cases/${encodeURIComponent(id)}/reanalyze`, { method: "POST", body: JSON.stringify({ job: crypto.randomUUID?.() || `${Date.now().toString(36)}-again` }) });
+    const r = await api(`/api/cases/${encodeURIComponent(id)}/reanalyze`, { method: "POST", body: JSON.stringify({ job: crypto.randomUUID?.() || `${Date.now().toString(36)}-again` }) });
+    if (r.queued) await teamFollow(r.job, (s) => { if (s.step === "queued") a.textContent = "Waiting for its turn…"; else a.textContent = "Analysing…"; });
     toast(said); closeDrawer();
     if (S.c?.id === id) await openCase(id);
     return true;
@@ -505,7 +520,7 @@ function tabOverview() {
   $("#tabBody").innerHTML = `
     <div class="tiles">${tiles.map(([k, v, l]) => `
       <div class="card tile" data-f="${k}" style="--c:${TYPES[k].color}"><div class="v">${v.toLocaleString()}</div><div class="l">${l}</div></div>`).join("")}</div>
-    ${oldCase(c) ? `<div class="flagbox info oldc">${ICON.info}<span>An earlier LENS analysed this case. <a data-again="1">Analyse it again</a> for today's rules and the reason behind every score.</span></div>` : ""}
+    ${oldCase(c) ? `<div class="flagbox info oldc">${ICON.info}<span>An earlier LENS analysed this case. <a data-again="1">Analyse it again</a> for today's rules: every issue by its name, and the reason behind every score.</span></div>` : ""}
     <div class="card brf" id="brf" aria-label="Case summary"><div class="muted small">Reading the verdicts…</div></div>
     <div class="grid g2" id="ovMore">
       <div class="card"><div class="card-h"><h3>Hard shutdowns by kind</h3><span class="muted small">${n.hard} total</span></div>
@@ -769,6 +784,10 @@ function openDetail(id) {
         ${points(swSaid)}
         ${swWin(sw.before, true)}${swWin(sw.after, false)}`
         : '<div class="note">Re-run the analysis to see the app, update and service events for this case.</div>'}</div>`;
+  /* what else was logged as a warning or an error right before it, and not as often before normal stops: LENS has no rule for these */
+  const rest = (it.others || []).filter((x) => x.tells);
+  const restRow = (x, r) => evRow({ idx: x.idx, eid: x.eid, provider: x.provider, label: x.name, time: r?.time || it.time, offset_s: -x.ago_s, state: LEVEL_STATE[r?.level] || "" },
+    `${r?.text ? `<div class="wf">${esc(r.text)}</div>` : ""}<div class="muted small">${esc(x.counted || "")}</div>`, r ? stateChip(LEVEL_STATE[r.level]) : "");
   const anchor = (it.evidence_found[it.evidence_found.length - 1] || it.evidence_found[0])?.idx;
   openDrawer(`
     <div class="dr-h"><div style="flex:1;min-width:0">
@@ -784,6 +803,8 @@ function openDetail(id) {
       ${isSleep ? "" : '<div class="sec" id="aiSec"><div class="aib"><div class="aib-h"><span class="chip ai">AI</span><span class="muted small">Loading…</span></div></div></div>'}
       ${driveSec}
       ${swSec}
+      ${rest.length ? `<div class="sec"><h4>Other warnings before it</h4><div class="muted small" style="margin:-4px 0 8px">LENS has no rule for these. If you know one, name it in the AI card.</div>
+        <div class="win"><div class="wev" id="restBox">${rest.map((x) => restRow(x)).join("")}</div></div></div>` : ""}
       ${confSec(it)}
       ${it.flags.length ? `<div class="sec"><h4>Flags</h4>${it.flags.map((f) => `<div class="flagbox ${f.severity}">${f.severity === "warn" ? ICON.warn : ICON.info}<span>${esc(f.text)}</span></div>`).join("")}</div>` : ""}
       <div class="sec"><h4>Sequence of events</h4>${it.evidence_found.length ? it.evidence_found.map((e) => `
@@ -820,6 +841,9 @@ function openDetail(id) {
     w.loaded = true;
   };
   wins.forEach((_, i) => fill(i));
+  if (rest.length) api(`/api/cases/${encodeURIComponent(cid)}/rows?ids=${rest.map((x) => x.idx).join(",")}`).then((rows) => {      // what Windows wrote
+    const box = $("#restBox"); if (box) box.innerHTML = rest.map((x) => restRow(x, rows.find((r) => r.idx === x.idx))).join("");
+  }).catch(() => { /* the names stay */ });
   $("#drQ")?.addEventListener("input", debounce(async (ev) => {
     q = ev.target.value;
     if (matcher(q)) await Promise.all(wins.map((_, i) => loadAll(i).catch(() => { /* search what is loaded */ })));
@@ -1849,7 +1873,9 @@ async function init() {
   Auth.gate(async (u, how) => {
     try { S.settings = (await api("/api/config")).settings; } catch { /* defaults */ }
     if (typeof aiStatus === "function") aiStatus();   // the dot on the AI button
+    if (Auth.team()) T.mine = store.get("mine", false);
     renderHome();
+    teamPulse();
     if (how) toast(`Signed in as ${u.name || u.user}`);
   });
 }

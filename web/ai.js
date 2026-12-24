@@ -8,14 +8,14 @@
 "use strict";
 
 const AI = { st: null, view: null, steps: null, report: "", busy: null, form: null, setOpen: null, starting: false,
-  chats: {}, about: "case", cycle: "", audience: "technical", text: "", lib: null, learned: null };
+  chats: {}, about: "case", cycle: "", audience: "technical", text: "", lib: null, learned: null, named: null };
 const AI_CAUSE = { drive: ["The drive", "c-drive"], software: ["Software", "c-sw"], user: ["A person", "c-user"],
   power: ["Power", "c-power"], unknown: ["Can't tell", "c-unk"] };
 const aiJob = () => crypto.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 const aiOpen = () => $("#drawer").classList.contains("open") && !!$("#aiBody");
 const aiPct = (c) => (c == null ? "—" : `${Math.round(c * 100)}%`);
 const aiCauseWord = (c) => AI_CAUSE[c]?.[0] || c || "—";
-const aiCauseChip = (c, p) => (c ? `<span class="chip cause ${AI_CAUSE[c]?.[1] || "c-unk"}">${esc(aiCauseWord(c))}${p != null ? `<em>${aiPct(p)}</em>` : ""}</span>` : '<span class="muted small">—</span>');
+const aiCauseChip = (c, p, label) => (c ? `<span class="chip cause ${AI_CAUSE[c]?.[1] || "c-unk"}">${esc(label || aiCauseWord(c))}${p != null ? `<em>${aiPct(p)}</em>` : ""}</span>` : '<span class="muted small">—</span>');
 const aiAnyBusy = () => AI.busy || (typeof DEC !== "undefined" && DEC.busy);
 const aiUser = () => { const u = typeof Auth !== "undefined" ? Auth.user() : null; return u?.name || u?.user || ""; };
 function aiWhen(iso) {
@@ -174,7 +174,7 @@ async function openAI(o = {}) {
   if (o.cycle) { AI.about = "cycle"; AI.cycle = o.cycle; AI.view = o.view || "chat"; }
   openDrawer(`<div class="dr-h"><div style="flex:1;min-width:0">
       <div class="row" style="gap:6px"><span class="chip ai">${ICON.ai}AI</span><span class="muted small" id="aiRoad"></span></div>
-      <h2>AI assistant</h2><div class="muted small">CodeMate, through the proxy on this PC · LENS sends nothing anywhere else</div></div>
+      <h2>AI assistant</h2><div class="muted small">CodeMate, through the proxy on ${Auth.team() ? "the PC that runs LENS" : "this PC"} · LENS sends nothing anywhere else</div></div>
       <button class="icon-btn dr-close" aria-label="Close">${ICON.x}</button></div>
     <div class="ai-tabs" id="aiTabs"></div>
     <div class="dr-b" id="aiBody"><div class="loading"><div class="spin"></div></div></div>`);
@@ -239,7 +239,7 @@ function aiAskHtml() {
     <div class="chat-in"><textarea id="aiText" rows="2" placeholder="Ask about ${AI.about === "cycle" ? esc(AI.cycle) : caseData ? "this case" : "event logs"}…" aria-label="Your question" title="Enter sends, Shift+Enter starts a new line">${esc(AI.text)}</textarea>
       <div class="col"><button class="btn primary" id="aiSend" ${aiAnyBusy() ? "disabled" : ""}>${ICON.ai} Ask</button>
         ${turns.length ? '<button class="btn ghost small" id="aiClear" title="Start a new conversation">New chat</button>' : ""}</div></div>
-    ${st.log ? `<div class="muted small ai-foot">Every question and answer is logged on this PC: <span class="mono">${esc(st.log)}</span></div>` : ""}`;
+    ${!st.log ? "" : Auth.team() ? '<div class="muted small ai-foot">Every question and answer is logged on the PC that runs LENS, with who asked. This chat is yours: colleagues do not see it.</div>' : `<div class="muted small ai-foot">Every question and answer is logged on this PC: <span class="mono">${esc(st.log)}</span></div>`}`;
 }
 /* the chat's power cycle picker: one, any kind (sleeps too), kept while the case is open */
 function aiChatPicker() {
@@ -258,7 +258,7 @@ function aiTurnHtml(t) {
 }
 function aiWaitHtml() {
   return `<div class="msg ai wait"><span class="av">${ICON.ai}</span><div class="dots"><i></i><i></i><i></i></div>
-    <span class="muted small" id="aiClock">${fmtDur((Date.now() - AI.busy.t0) / 1000)}</span><button class="btn ghost small" id="aiStop">Cancel</button></div>`;
+    <span class="muted small ai-place"></span><span class="muted small" id="aiClock">${fmtDur((Date.now() - AI.busy.t0) / 1000)}</span><button class="btn ghost small" id="aiStop">Cancel</button></div>`;
 }
 function aiWireAsk() {
   const b = $("#aiBody");
@@ -324,7 +324,8 @@ async function aiCancel() {
 
 /* ------------------------------------------------------------------ Learning: the model, engineers' answers, learned types */
 async function aiLoadLearn() {
-  try { [AI.lib, AI.learned] = await Promise.all([api("/api/ai/library"), api("/api/ai/learned")]); } catch { AI.lib = AI.lib || []; AI.learned = AI.learned || []; }
+  try { [AI.lib, AI.learned, AI.named] = await Promise.all(["library", "learned", "issues"].map((x) => api(`/api/ai/${x}`))); }
+  catch { AI.lib = AI.lib || []; AI.learned = AI.learned || []; AI.named = AI.named || []; }
   if (aiOpen() && AI.view === "learn") drawAI();
 }
 function aiModelHtml(m, full = true) {
@@ -335,17 +336,20 @@ function aiModelHtml(m, full = true) {
     : `Checked on ${ck.on}: it got ${ck.new} of ${ck.n} right (v${ck.old_v}: ${ck.old}).`;
   return `<div class="mdl">
       <div class="mdl-h"><span class="mdl-v">v${cur.v}</span><div><b>ML model in use</b><div class="muted small">trained ${aiWhen(cur.time)} · ${cur.silver} rule verdicts + ${cur.gold} engineers' answers · ${cur.features} inputs</div></div>
-        <span class="spacer"></span><button class="btn small" data-train="1" ${aiAnyBusy() || AI.training ? "disabled" : ""}>${AI.training ? "Training…" : "Retrain"}${m.pending ? ` <span class="badge">${m.pending} new</span>` : ""}</button></div>
+        <span class="spacer"></span>${teamAdmin() ? `<button class="btn small" data-train="1" ${aiAnyBusy() || AI.training ? "disabled" : ""}>${AI.training ? "Training…" : "Retrain"}${m.pending ? ` <span class="badge">${m.pending} new</span>` : ""}</button>` : ""}</div>
       <div class="mdl-stats"><div><b>${aiPct(cur.agree_rules)}</b><span>agrees with the rules</span></div>${cur.unseen ? `<div title="Each case was judged by a model trained without that case's answers. The rules alone: ${cur.unseen.rules} of ${cur.unseen.n}"><b>${cur.unseen.model}/${cur.unseen.n}</b><span>right on cases it had not seen (rules: ${cur.unseen.rules})</span></div>` : `<div><b>${cur.gold ? `${cur.gold_right}/${cur.gold}` : "—"}</b><span>engineers' answers it gets right</span></div>`}<div><b>${m.learned}</b><span>learned events that count</span></div></div>
       ${check ? `<div class="muted small">${esc(check)}</div>` : ""}
-      ${full && m.versions?.length > 1 ? `<details class="ai-det"><summary>Versions · ${m.versions.length}</summary><ul class="vers">${m.versions.map((v) => `<li><b>v${v.v}</b><span class="chip ${v.status === "in use" ? "healthy" : v.status === "kept aside" ? "warning" : "nodata"}">${esc(v.status)}</span><span class="muted small">${esc(aiWhen(v.time))} · ${v.silver}+${v.gold} examples${v.check ? ` · ${v.check.share ? `${aiPct(v.check.new)} vs ${aiPct(v.check.old)}` : `${v.check.new}/${v.check.n} vs ${v.check.old}/${v.check.n}`}` : ""}</span>${v.status !== "in use" ? `<button class="lnk" data-use="${v.v}">Use this one</button>` : ""}</li>`).join("")}</ul></details>` : ""}
-      <div class="muted small">An answer that corrects it retrains it at once; ones that agree, after ${m.retrain_after}${m.pending ? ` (${m.pending} so far)` : ""}.</div></div>`;
+      ${full && m.versions?.length > 1 ? `<details class="ai-det"><summary>Versions · ${m.versions.length}</summary><ul class="vers">${m.versions.map((v) => `<li><b>v${v.v}</b><span class="chip ${v.status === "in use" ? "healthy" : v.status === "kept aside" ? "warning" : "nodata"}">${esc(v.status)}</span><span class="muted small">${esc(aiWhen(v.time))} · ${v.silver}+${v.gold} examples${v.check ? ` · ${v.check.share ? `${aiPct(v.check.new)} vs ${aiPct(v.check.old)}` : `${v.check.new}/${v.check.n} vs ${v.check.old}/${v.check.n}`}` : ""}</span>${v.status !== "in use" && teamAdmin() ? `<button class="lnk" data-use="${v.v}">Use this one</button>` : ""}</li>`).join("")}</ul></details>` : ""}
+      <div class="muted small">An answer that corrects it retrains it at once${Auth.team() ? ", in the background" : ""}; ones that agree, after ${m.retrain_after}${m.pending ? ` (${m.pending} so far)` : ""}.${Auth.team() ? " One model for the whole team: everybody's answers train it, and everybody gets the new version." : ""}</div></div>`;
 }
 function aiLearnHtml() {
   const m = AI.st?.model, lib = AI.lib, lrn = AI.learned;
   return `${typeof decTypesSecHtml === "function" ? decTypesSecHtml() : ""}
     <div class="sec"><h4>The model</h4>${aiModelHtml(m)}
       <div class="muted small" style="margin-top:8px">A new version is used only if it gets no fewer of the engineers' answers right than the one before.</div></div>
+    ${AI.named?.length ? `<div class="sec"><h4>Issues the team named · ${AI.named.length}</h4>
+      <div class="scrl lib">${AI.named.map((e) => `<div class="lib-r"><span class="lib-t"><b>${esc(e.name)}</b>${e.ticket ? ` <span class="mono">${esc(e.ticket)}</span>` : ""}
+        <div class="muted small">${esc([e.issue, e.seen && `before failures of ${e.seen.pcs} PC${e.seen.pcs > 1 ? "s" : ""}`, `${e.by || "an engineer"}, ${aiWhen(e.when)}`].filter(Boolean).join(" · "))}</div></span>${e.cause ? aiCauseChip(e.cause) : ""}<button class="lnk" data-unname="${esc(e.key)}">Remove</button></div>`).join("")}</div></div>` : ""}
     <div class="sec"><h4>Engineers' answers · ${lib ? lib.length : "…"}</h4>
       <div class="muted small" style="margin:-4px 0 8px">The model's training data, and the past cases the AI reviewer is shown.</div>
       ${!lib ? '<div class="loading"><div class="spin"></div></div>' : !lib.length ? '<div class="note">None yet. Open a power cycle: its AI card asks “Is this the cause?”</div>'
@@ -374,6 +378,13 @@ function aiWireLearn() {
     if (u) { try { const r = await api("/api/ai/model/use", { method: "POST", body: JSON.stringify({ v: +u.dataset.use }) }); AI.st.model = r.model; toast(`Model v${u.dataset.use} in use`); if (typeof decRefresh === "function") decRefresh(); } catch (er) { toast(er.message); } return drawAI(); }
     const l = e.target.closest("[data-learned]");
     if (l) { await aiSetLearned(JSON.parse(l.dataset.learned)); drawAI(); }
+    const n = e.target.closest("[data-unname]");
+    if (n) {
+      const it = AI.named.find((x) => x.key === n.dataset.unname);
+      try { AI.named = (await api("/api/ai/issues", { method: "POST", body: JSON.stringify({ key: it.key, name: null, by: aiUser(), seen: it.when }) })).issues; toast(`Removed: LENS shows it as “${it.issue}” again`); if (S.c) { decRefresh(); briefAgain(); } }
+      catch (er) { toast(er.message); if (er.data?.named) aiLoadLearn(); }
+      drawAI();
+    }
   };
 }
 async function aiSetLearned(body) {
@@ -390,7 +401,7 @@ async function aiTrain() {
   try {
     const r = await api("/api/ai/model/train", { method: "POST", body: JSON.stringify({ reason: "retrained by " + (aiUser() || "an engineer") }) });
     if (AI.st) AI.st.model = r.model;
-    toast(r.promoted ? `Model v${r.entry.v} promoted` : `v${r.entry.v} did worse: kept aside, v${r.model.current?.v} stays in use`);
+    toast(r.training ? "The model trains in the background: everybody gets the new version when it has passed" : r.promoted ? `Model v${r.entry.v} promoted` : `v${r.entry.v} did worse: kept aside, v${r.model.current?.v} stays in use`);
     if (typeof decRefresh === "function") decRefresh();
   } catch (e) { toast(e.message); }
   finally { AI.training = false; }
@@ -417,6 +428,7 @@ function aiConnHtml() {
   const f = AI.form || { backend: s.backend || "proxy", proxy_folder: s.proxy_folder || "", proxy_port: s.proxy_port || "", program: s.program || "", model: s.model || "", timeout_s: s.timeout_s ?? 180, mask: s.mask !== false };
   const models = [...new Set([...(st.models || []), f.model].filter(Boolean))];
   const open = AI.setOpen ?? (!cli && !p.folder);
+  if (!teamAdmin()) return `<div class="sec"><div class="conn ${cls}"><span class="chip ${cls}">${label}</span><div class="conn-t"><b>${cli ? "OpenCode program" : "CodeMate proxy"}</b><div class="muted small">${st.ready ? "Ready: ask away." : `${esc(st.why || line)}. An admin of this LENS connects it (your initials, top right · Team).`}</div></div></div></div>`;
   return `<div class="sec"><div class="conn ${cls}"><span class="chip ${cls}">${label}</span><div class="conn-t"><b>${cli ? "OpenCode program" : "CodeMate proxy"}</b><div class="muted small">${esc(line)}</div></div></div>
       <div class="row conn-b">${cli ? "" : `<button class="btn" id="aiStart" ${p.up || !p.can_start || AI.starting ? "disabled" : ""} title="${esc(p.can_start ? "start.ps1, in a hidden window" : p.start_why || "")}">${AI.starting === "start" ? '<span class="spin ai-sp"></span> Starting…' : `${ICON.play} Start`}</button>
         <button class="btn" id="aiStopPx" ${!p.up || !p.can_start || AI.starting ? "disabled" : ""} title="stop.ps1: ends the proxy and its OpenCode">${AI.starting === "stop" ? "Stopping…" : "Stop"}</button>`}
@@ -446,6 +458,7 @@ function aiStepsHtml() {
   return rows.join("");
 }
 function aiWireConn() {
+  if (!teamAdmin()) return;      // a line that says how it stands, and nothing to press
   $("#aiBackend").value = (AI.form || AI.st?.settings || {}).backend || "proxy";
   $("#aiBackend").onchange = () => { aiForm(); drawAI(); };
   $("#aiTest").onclick = aiTest;

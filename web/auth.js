@@ -1,10 +1,10 @@
-/* LENS sign-in: the SECDS username and password, checked by Samsung Jira through LENS's server on this PC
-   (lens/auth.py). LENS keeps no accounts and never stores the password: the server asks Jira once and keeps a 12-hour
+/* LENS sign-in: the SECDS username and password, checked by Samsung Jira through LENS's server (lens/auth.py). LENS keeps no accounts and never stores the password: the server asks Jira once and keeps a 12-hour
    session in an HttpOnly cookie, which no script here can read. When Jira cannot be reached, nobody gets in. */
 "use strict";
 
 const Auth = (() => {
-  let me = null, jira = "ssirjirasw.samsungds.net";
+  let me = null, jira = "ssirjirasw.samsungds.net", many = false, no = "";
+  const here = /^(127\.0\.0\.1|localhost|\[::1\])$/.test(location.hostname);      // LENS runs on this PC
   const h = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const initials = (name) => name.split(/[\s._-]+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("") || "?";
   const LOGO = `<svg viewBox="0 0 32 32" class="logo" aria-hidden="true"><defs><linearGradient id="authTile" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5c6ad0"/><stop offset="1" stop-color="#187682"/></linearGradient></defs><rect width="32" height="32" rx="8" fill="url(#authTile)"/><circle cx="13.5" cy="13.5" r="7.5"/><path class="h" d="M19 19l6 6"/><path class="p" d="M8.6 14h2.3l1.5-3.4 2.4 6.4 1.5-3h1.3"/></svg>`;
@@ -31,6 +31,7 @@ const Auth = (() => {
   }
 
   function user() { return me; }
+  const team = () => many;      // LENS serves a team (lens/teamserver.py): web/team.js
 
   /* the signed-in person in the top bar: initials, and a menu with their name, username and Sign out */
   function mount(u) {
@@ -40,6 +41,7 @@ const Auth = (() => {
     box.insertAdjacentHTML("beforeend", `<div class="menu" id="userMenu">
       <button class="avatar" title="${h(u.name)}" aria-label="Account">${h(initials(u.name || u.user))}</button>
       <div class="menu-pop um"><div class="um-h"><b>${h(u.name)}</b><span>${h(u.email || u.user)}</span></div>
+        ${many ? '<a id="teamOpen"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 5.2a3.5 3.5 0 0 1 0 5.6M18.5 14.6A6.5 6.5 0 0 1 21.5 20"/></svg>Team</a>' : ""}
         <a id="signOut"><svg viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>Sign out</a></div></div>`);
     const menu = document.getElementById("userMenu");
     menu.querySelector(".avatar").onclick = (e) => {
@@ -47,6 +49,7 @@ const Auth = (() => {
       if (menu.classList.toggle("open")) document.addEventListener("click", () => menu.classList.remove("open"), { once: true });
     };
     document.getElementById("signOut").onclick = signOut;
+    const t = document.getElementById("teamOpen"); if (t) t.onclick = () => openTeam();
   }
 
   async function signOut() {
@@ -96,24 +99,34 @@ const Auth = (() => {
         const j = await r.json().catch(() => ({}));
         if (!r.ok) throw Object.assign(new Error(j.error || `Sign-in failed (${r.status})`), { field: !!j.wrong });
         pw.value = "";
-        me = j.user; sec.remove(); mount(me); start(me, "in");
+        me = j.user;
+        if (many) await ask();      // and whether they are an admin
+        sec.remove(); mount(me); start(me, "in");
       } catch (ex) {
-        say(ex.message === "Failed to fetch" ? "LENS is not running on this PC: start it again." : ex.message, ex.field ? pw : null);
+        say(ex.message === "Failed to fetch" ? (here ? "LENS is not running on this PC: start it again." : `LENS does not answer at ${location.host}: the PC that runs it is off, or LENS was closed there.`) : ex.message, ex.field ? pw : null);
         if (ex.field) pw.select();
       } finally {
         if (go.isConnected) { go.disabled = false; go.textContent = "Sign in"; }
       }
     };
+    if (no) say(no);
     (name.value ? pw : name).focus();
+  }
+
+  async function ask() {
+    const r = await (await fetch("/api/auth/me")).json();
+    many = !!r.team; no = r.error || "";
+    if (r.jira) jira = r.jira;
+    if (r.user) me = r.user;
+    return r;
   }
 
   /* signed in already (a session that has not run out): straight to the app; otherwise the sign-in page first */
   async function gate(start) {
     let r = null;
-    try { r = await (await fetch("/api/auth/me")).json(); } catch { /* LENS not answering: the page says so on sign-in */ }
-    if (r?.jira) jira = r.jira;
-    if (r?.user) { me = r.user; mount(me); start(me, null); } else show(start);
+    try { r = await ask(); } catch { /* LENS not answering: the page says so on sign-in */ }
+    if (r?.user) { mount(me); start(me, null); } else show(start);
   }
 
-  return { gate, user, signOut };
+  return { gate, user, team, signOut };
 })();

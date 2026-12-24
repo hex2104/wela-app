@@ -1,4 +1,4 @@
-"""The case in a few bullets: what failed, what was logged right before it, the drive.
+"""The case in a few bullets: what it means for the claim, what failed, what was logged right before it, the drive.
 
 Worked out from the analysis alone - no AI, no guess: every bullet is counted from the case's own power cycles and names
 them ([T5]), so it can be checked with a click, and the same case always reads the same. The Overview shows it, the
@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections import Counter
 from typing import List, Optional
 
-from . import compare
+from . import compare, issues
 from .catalog import crash_code
 from .engine import NOT_A_CRASH, RENAMED, SW_FOUND, TRIGGER_LABELS
 
@@ -104,6 +104,33 @@ def _failures(hard: List[dict], sleeps: List[dict], cycles: List[dict]) -> List[
     return out
 
 
+def _claim(cycles: List[dict], hv: str) -> List[str]:
+    """What the failures mean for a claim against the drive (lens/issues.py: decide): which keep it in, which point away from it and
+    at what, which this log leaves open."""
+    out, judged = [], [x for x in cycles if x.get("claim")]
+
+    def those(to: str) -> List[dict]:
+        return [x for x in judged if x["claim"]["to"] == to]
+
+    if those("drive"):
+        out.append(f"**Keep the drive in the claim** {ids_text(those('drive'))}: the logs hold something against it.")
+    at: dict = {}
+    for x in those("away"):
+        first = next((i for i in x.get("issues") or [] if i["key"] == x["claim"].get("issue")), None)
+        what = "another drive had the trouble" if (x.get("drive") or {}).get("highlight") == "no" and _trouble(x) else \
+            issues.low(first["name"]) + (f", known as {issues.called(first)}" if issues.called(first) else "") if first else \
+            issues.IT_WAS.get(x["claim"].get("said"), "see its panel")
+        at.setdefault(what, []).append(x)
+    if at:
+        rest = len(at) - ROWS
+        out.append(f"**Points away from the {hv} drive:** " + "; ".join(f"{what} {ids_text(xs)}" for what, xs in list(at.items())[:ROWS])
+                   + (f"; and {rest:,} more" if rest > 0 else "") + ".")
+    if those("open"):
+        out.append(f"**Still open** {ids_text(those('open'))}: the logs do not settle {'it' if len(those('open')) == 1 else 'them'}. "
+                   "Each one's panel says what does.")
+    return out
+
+
 def _before_ok(cycles: List[dict]) -> tuple:
     """(orderly stops with drive warnings or errors right before them, orderly stops a log covers)"""
     ok = [x for x in cycles if x["type"] in ("shutdown", "restart")
@@ -148,6 +175,12 @@ def _logged_before(cycles: List[dict], hard: List[dict], hv: str) -> List[str]:
                   and any(g.get("highlight") for g in x["drive"]["before"].get("by_drive") or []) is named)
         if xs:
             out.append(f"**Hardware errors (WHEA)** {ids_text(xs)}: they name " + (f"the {hv} device." if named else f"no {hv} device."))
+    for kind in ("slowio", "inpage"):       # what the Application log has of the drive
+        xs = take(lambda x: (x["drive"].get("cause") == "possible") and _issue(x, kind))
+        if xs:
+            said = list(dict.fromkeys(_issue(x, kind)["facts"] for x in xs))
+            name = "Slow disk" if kind == "slowio" else "A file could not be read"
+            out.append(f"**{name}** {ids_text(xs)}: {said[0]}" + (f", and {n_of(len(said) - 1, 'other')}" if len(said) > 1 else "") + ".")
     storage = take(lambda x: x.get("bugcheck") and any(r.startswith("Crash code ") for r in x["drive"].get("reasons") or []))
     if storage:
         codes = sorted({x["bugcheck"] for x in storage})
@@ -163,14 +196,50 @@ def _logged_before(cycles: List[dict], hard: List[dict], hv: str) -> List[str]:
     for (trig, strength), xs in sorted(soft.items(), key=lambda kv: (rank[kv[0][1]], -len(kv[1]))):
         label = TRIGGER_LABELS.get(trig, trig)
         out.append(f"**{label}** {ids_text(xs)}: "
-                   + SOFT.get(trig, "logged right before the power went") + ".")
+                   + SOFT.get(trig, "logged right before the power went") + _whom(xs, trig) + ".")
+    odd: dict = {}
+    for x in take(lambda x: any(i.get("pattern") or i.get("team") for i in x.get("issues") or [])):
+        i = next(i for i in x["issues"] if i.get("pattern") or i.get("team"))
+        odd.setdefault(i["key"], (i, []))[1].append(x)
+    for i, xs in odd.values():
+        out.append(f"**{i['name']}** {ids_text(xs)}: logged {issues.counted(i)}.{issues.known_as(i)}")
     if left:
         out.append(f"**No drive or software problem logged** {ids_text(left)}. A PC or a drive that stops at once logs nothing.")
     return out
 
 
+def _issue(it: dict, kind: str) -> Optional[dict]:
+    """The issue of this kind before a power cycle (lens/issues.py)."""
+    return next((i for i in it.get("issues") or [] if i["kind"] == kind and i["tells"]), None)
+
+
+# a trigger -> the kind of issue that names whom it is about
+NAMED = {"memory": "memory", "leak": "leak", "hang": "hang", "crash": "crash", "critical": "critical", "driver": "driver", "kernel": "kernel",
+         "service": "reboot", "update_running": "running", "install_running": "running"}
+
+
+def _whom(xs: List[dict], trig: str) -> str:
+    """Which apps, services or updates these were: ": demo-editor.exe ×2, explorer.exe", and what else is known of them."""
+    kind, who, first = NAMED.get(trig), Counter(), None
+    for x in xs:
+        got = [i for i in x.get("issues") or [] if i["kind"] == kind]
+        first = first or (got[0] if got else None)
+        who.update(list(dict.fromkeys(i["name"].split(": ", 1)[1] for i in got if ": " in i["name"])))
+    top = who.most_common(3)
+    text = ", ".join(k + (f" ×{n}" if n > 1 else "") for k, n in top) + (f" and {len(who) - 3:,} more" if len(who) > 3 else "")
+    if trig == "memory" and text:
+        leaked = all(any(i["kind"] == "leak" and i["who"].lower() == (first["who"] or "").lower() for i in x.get("issues") or []) for x in xs)
+        text = f", most of it by {text}" + (", whose memory leak Windows had reported before" if leaked else "")
+    elif text:
+        text = f": {text}"
+    return text + (f". The team knows it as {issues.called(first)}" if issues.called(first) else "")
+
+
 # what a software trigger of a hard shutdown means, after its name
 SOFT = {
+    "memory": "memory and page file were nearly used up",
+    "leak": "Windows' leak detection (RADAR) had reported an app that keeps taking memory",
+    "kernel": "Windows had written a dump of a problem in its kernel, and gone on",
     "update_running": "an update was being installed when the PC went down",
     "install_running": "an installer was running when the PC went down",
     "hang": "apps or services had stopped responding",
@@ -286,6 +355,7 @@ def case(result: dict) -> dict:
             rows.append({"key": key, "title": title, "points": pts})
 
     if items:
+        row("claim", "For the claim", _claim(cycles, hv))
         row("failures", "Failures", _failures(hard, sleeps, cycles))
         row("before", "Logged before", _logged_before(cycles, hard, hv) if hard else None)
         row("drive", "The drive", _drive(result, items, hv))

@@ -131,8 +131,11 @@ DEFAULTS = {
             "critical_crash": 0.50,     # a system process (csrss, lsass, ...) crashed before a hard shutdown
             "critical_bugcheck": 0.20,  # ... and the crash code is the one Windows uses for that
             "work_in_progress": 0.40,   # an update / install was still running when it went down
+            "memory": 0.45,             # the PC had run low on memory (event 2004)
+            "leak": 0.30,               # Windows had reported a memory leak in an app (RADAR)
             "hang": 0.35,               # apps or services hung right before a hang / forced power-off
             "driver": 0.30,             # display driver stopped responding before it
+            "kernel": 0.30,             # Windows had written a dump of a problem in its kernel, and gone on
             "battery": 0.60,            # Windows logged a critically low battery, or that it was too hot, before it
                                         # went off
             "crash": 0.25,              # an ordinary app crashed before it
@@ -229,12 +232,13 @@ DEFAULTS = {
     # ---- software / application events: [provider, event id, label, group, kind]
     # group: app / update / install / service / system
     # kind:  crash, hang, report, done, start, end, fail, restart (waiting for a restart),
-    #        reboot (restarts the PC itself), driver, memory, power, battery, heat
-    # The engine refines some rows from their data: Windows Error Reporting 1001 by its event name
-    # (BlueScreen, APPCRASH, AppHangB1 ...), a crash of a critical_processes entry, and 7031 whose
-    # recovery action is "Restart the computer".
+    #        reboot (restarts the PC itself), driver, memory, power, battery, heat, slowio (a slow read or write)
+    # The engine refines some rows from their data: Windows Error Reporting 1001 by its event name (BlueScreen, APPCRASH,
+    # AppHangB1, LiveKernelEvent, RADAR_PRE_LEAK_64 ...), a crash of a critical_processes entry, one because the app's own
+    # file could not be read (0xC0000006), and 7031 whose recovery action is "Restart the computer".
     "software_events": [
         ["Application Error", 1000, "Application crashed", "app", "crash"],
+        ["Application Error", 1005, "App closed: its file could not be read", "app", "inpage"],
         ["Application Hang", 1002, "Application hung", "app", "hang"],
         [".NET Runtime", 1026, ".NET application crashed", "app", "crash"],
         ["Windows Error Reporting", 1001, "Error report", "app", "report"],
@@ -266,6 +270,13 @@ DEFAULTS = {
         ["Service Control Manager", 7011, "Service timed out", "service", "hang"],
         ["Display", 4101, "Display driver stopped responding", "system", "driver"],
         ["Microsoft-Windows-Resource-Exhaustion-Detector", 2004, "Low on memory", "system", "memory"],
+        ["Srv", 2019, "Kernel memory ran out", "system", "memory"],
+        ["Srv", 2020, "Kernel memory ran out", "system", "memory"],
+        ["ESENT", 507, "Slow disk", "system", "slowio"],
+        ["ESENT", 508, "Slow disk", "system", "slowio"],
+        ["ESENT", 509, "Slow disk", "system", "slowio"],
+        ["ESENT", 510, "Slow disk", "system", "slowio"],
+        ["ESENT", 533, "Slow disk", "system", "slowio"],
         ["Microsoft-Windows-Kernel-Power", 105, "Power source changed", "system", "power"],
         ["Microsoft-Windows-Kernel-Power", 524, "Battery critically low", "system", "battery"],
         ["Microsoft-Windows-Kernel-Power", 86, "Shut down: too hot", "system", "heat"],

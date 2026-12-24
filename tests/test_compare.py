@@ -120,7 +120,7 @@ class TestBrief(Case):
         self.assertTrue(any("16 warnings and errors can't be tied to a drive. The Partition log" in t for t in points(b, "drive")))
 
     def test_its_rows(self):
-        self.assertEqual([r["title"] for r in self.b["rows"]], ["Failures", "Logged before", "The drive", "Log quality"])   # what was found, no to-do list
+        self.assertEqual([r["title"] for r in self.b["rows"]], ["For the claim", "Failures", "Logged before", "The drive", "Log quality"])   # what was found, no to-do list
         self.assertNotIn("check next", " ".join(brief.lines(self.b)).lower())
         self.assertIn("37 records missing from the logs.", points(self.b, "quality"))
         self.assertTrue(any(t.startswith("[T10, T11] can't be judged") for t in points(self.b, "quality")))
@@ -254,8 +254,8 @@ class TestCompare(Case):
         first = server.compare_view("c", r)
         self.assertEqual(first["pair"], ["T8", "T4"])
         self.assertIn("The Samsung drive was in trouble before T8 and quiet before T4", first["view"]["answer"])
-        self.assertIn("before **2 of 5** hard shutdowns and **0 of 8** normal stops", first["view"]["pattern"])
-        self.assertEqual({"failed": 5, "passed": 8}, first["view"]["of"])
+        self.assertIn("before **2 of 6** hard shutdowns and **0 of 8** normal stops", first["view"]["pattern"])
+        self.assertEqual({"failed": 6, "passed": 8}, first["view"]["of"])
         for f in first["failed"]:
             self.check(r, events, server.compare_view("c", r, f)["view"])
         v = server.compare_view("c", r, "T5", "T2")["view"]                    # any other pair
@@ -360,7 +360,7 @@ class TestCompare(Case):
             except urllib.error.HTTPError as e:
                 return e.code, json.loads(e.read())
 
-        self.assertTrue(get("c/brief")[1]["headline"].startswith("5 of 16 power cycles"))
+        self.assertTrue(get("c/brief")[1]["headline"].startswith("6 of 17 power cycles"))
         self.assertEqual(get("c/compare")[1]["view"]["fail"]["id"], "T8")
         self.assertEqual(get("c/compare?fail=T5&pass=T3")[1]["view"]["pass"]["id"], "T3")
         self.assertEqual(get("c/compare?fail=T2&pass=T3"), (400, {"error": "T2 is not a failed power cycle of this case"}))

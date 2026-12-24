@@ -148,7 +148,7 @@ class TestScore(unittest.TestCase):
         for text in (html, csv):
             self.assertIn("Event 6006 (event log closed) is missing", text)
         self.assertIn("confidence —: Nothing was logged on either side", ai_tasks.summary(r)["prompt"])
-        self.assertIn("Self-check: the starts LENS found agree with Windows' own uptime counter (event 6013) in 16 of 16 readings",
+        self.assertIn("Self-check: the starts LENS found agree with Windows' own uptime counter (event 6013) in 17 of 17 readings",
                       report.to_html(r, 0, {"quality": True}).decode())
         old = {**r["items"][5]}          # a case analysed by an older LENS has the score only: said so, nothing made up
         for k in ("confidence_ok", "confidence_why", "confidence_short"):

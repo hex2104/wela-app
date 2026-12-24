@@ -349,7 +349,9 @@ class TestModel(Store):
         self.assertFalse(decision.corrects(r["id"], hard["id"]))
         decision.confirm(r["id"], r, hard["id"], "software")
         self.assertTrue(decision.corrects(r["id"], hard["id"]))
-        out = server.Handler._confirm(server.Handler, {"case": r["id"], "cycle": hard["id"], "cause": "software", "by": "Ana"})
+        h = server.Handler.__new__(server.Handler)      # a request nobody is signed in for: the page's own word on who it is
+        h.headers = {}
+        out = h._confirm({"case": r["id"], "cycle": hard["id"], "cause": "software", "by": "Ana"})
         self.assertTrue(out["trained"]["promoted"], out["trained"])
         self.assertFalse(decision.corrects(r["id"], hard["id"]))
 
@@ -363,7 +365,7 @@ class TestModel(Store):
 
     def test_the_demo_teaches_only_while_there_is_nothing_else(self):
         d = server.run_analysis(demo.build(os.path.join(store.ROOT, "_demo_logs")), "Demo case")
-        self.assertEqual(len(decision.dataset()[0]), 16)
+        self.assertEqual(len(decision.dataset()[0]), 17)
         decision.confirm(d["id"], d, "T5", "drive")
         r = self.case(1)
         silver, gold = decision.dataset()

@@ -5,15 +5,18 @@ hard shutdown, sleep / hibernate / Modern Standby), shows what the **SSD** was d
 (**Samsung** drives highlighted), and which app, update or service triggered it.
 
 - **No installs on Windows.** Pure Python standard library; `.evtx` is read with Windows' own `wevtutil`.
-- **Runs on your PC.** The page is served on `127.0.0.1` only. LENS makes two kinds of calls: to Samsung Jira for the
-  [sign-in](#sign-in-your-secds-account-checked-by-samsung-jira), and, once you connect it, to the
+- **Runs on your PC, or on one PC for the whole team.** For one person the page is served on `127.0.0.1` only.
+  [For a team](#lens-for-a-team) one PC runs LENS and the others open its address in Edge or Chrome. LENS makes two kinds of calls:
+  to Samsung Jira for the [sign-in](#sign-in-your-secds-account-checked-by-samsung-jira), and, once you connect it, to the
   [CodeMate proxy](#ai-codemate-through-the-proxy) on the same PC, with names and serial numbers masked.
+- **It names the issue and what it means for the claim,** not "a warning before a hard shutdown":
+  [issues by name](#issues-by-name-and-the-line-for-the-claim).
 - **Every verdict has its reason:** the events behind it, the events that should be there and are not, and a score that
   says [why it is what it is](#confidence-every-score-has-its-reason). What the log can't show is **Undetermined**, not guessed.
 
 | Tab | What it answers |
 |---|---|
-| **Overview** | the whole case in bullets: failures, what was logged right before them, the drive, log quality; then the AI's own summary |
+| **Overview** | the whole case in bullets: what it means for the claim, the failures, what was logged right before them, the drive, log quality; then the AI's own summary |
 | **Timeline** | what happened when; **Compare pass / fail** sets [a failed power cycle beside one that passed](#compare-a-failed-power-cycle-beside-one-that-passed) |
 | **Power cycles** | every one, with its confidence and why; a click opens everything around it |
 | **Drive** | every drive as a card: click one to see only its events, again for all; each event tied to its power cycle |
@@ -23,7 +26,8 @@ hard shutdown, sleep / hibernate / Modern Standby), shows what the **SSD** was d
 
 ## Run it
 
-Needs Python 3.9 or later (python.org installer, tick "Add to PATH"). Nothing else to install.
+Needs Python 3.9 or later (python.org installer, tick "Add to PATH"). Nothing else to install. This is LENS for one person; for
+several, see [LENS for a team](#lens-for-a-team).
 
 ```bash
 python run_lens.py
@@ -46,6 +50,9 @@ In **VS Code**: open this folder, then press **F5** and pick **LENS: start UI**.
 python -m lens analyze "D:\Claims\DELL-123\Logs" --out report.html --tz 330
 python -m lens analyze System.evtx Application.evtx --out report.xlsx
 python -m lens analyze System.evtx --out report.xlsx --names   # keep people's account names (hidden by default)
+python run_lens.py host --check                                # LENS for a team: what is there, what is missing
+python run_lens.py team add NAME                               # who may sign in to it (the app has the same list)
+python run_lens.py backup                                      # copy the answers, the model and the list (--all: the cases too)
 python -m unittest discover -s tests -v
 ```
 
@@ -62,6 +69,107 @@ wevtutil epl Setup Setup.evtx                                         (optional:
 
 Setup is not read from a folder: add it as a file of its own. Export whole logs, not a filtered view:
 a filter that leaves out events 41, 1074, 13 or 6006 takes away what the verdicts rest on (LENS says so when it sees it).
+
+## LENS for a team
+
+One PC runs LENS. Everybody else opens `https://<its address>:8765` in Edge or Chrome and installs nothing.
+
+### Start it (Windows)
+
+1. Put the whole LENS folder on that PC's own disk, with a short path, such as `C:\Users\<you>\LENS`. Not in OneDrive and not on a
+   network drive.
+2. Double-click **`host\start-lens.cmd`**. The first start asks for your SECDS username (you become the admin), whether LENS starts the
+   CodeMate proxy with it, and whether to let the other PCs in: one rule in Windows' firewall, for which Windows asks for an
+   administrator's permission.
+3. In LENS: your initials (top right) → **Team**. Add the others by their SECDS username; the same window shows the address they open.
+4. On each colleague's PC, once: the folder `host\for-the-team` holds LENS's address as an icon, its certificate, and
+   `trust-certificate.cmd`. After that Edge and Chrome open LENS without a warning.
+5. To run it without a window: **`host\setup.cmd`**, number 2 (Windows asks for an administrator's permission). LENS then starts
+   whenever that Windows user logs on, and again within a minute should it stop. Lock the PC, do not sign out; a laptop stays plugged
+   in, with its lid open. The same menu stops LENS and takes everything back.
+
+Number 5 of that menu, or `python run_lens.py host --check`, looks at all of it: the folder, the address, the firewall, the certificate,
+the list, Jira, the AI, the disk and the daily copy. On another system than Windows, `python run_lens.py host` does the same as step 2;
+letting the port through is yours to do. A guide to print is in `docs/src/LENS-for-a-team.html`.
+
+### Several people at the same time
+
+| | |
+|---|---|
+| **Sessions** | Everybody signs in with their own SECDS account, and every browser has a session of its own, for 12 hours. LENS takes the person from the session with every request, never from what the page says. Taken off the list, the next click is refused |
+| **Logs** | go from each one's own PC into a folder only their analysis can use. Of a folder, only the logs LENS needs are sent |
+| **Analyses** | each in a process of its own, two at a time. The others wait in one line, where whoever was served longest ago goes next, and the page says how many are before you. One that breaks or is stopped takes nobody with it |
+| **Cases** | are the team's: everybody sees and opens them (**Everyone** / **Mine**). Who analysed one, or an admin, can delete it |
+| **Two answers for one power cycle** | the second person is shown the first one's answer before anything is replaced, and the earlier ones are kept. The same goes for the name of an issue |
+| **The AI** | one line too: one question at a time, people before LENS's own summaries |
+| **What a colleague did** | is on every open page within 12 seconds, without a reload |
+
+### One model for everybody
+
+There is one model, on the PC that runs LENS. Nobody has a copy of their own, and nobody waits for a training.
+
+- Everybody's answers go into one library, each with its name. A correction starts a training at once; answers that agree, after five
+  of them or after 10 minutes; so does a quarter more power cycles in the saved cases.
+- A training runs in a process of its own, one at a time. What is answered meanwhile goes into the next one. Until it is done, everybody
+  goes on with the version in use.
+- The new version is used only if it gets no fewer of the engineers' answers right. Then it takes the old one's place between two
+  requests, for everybody at the same moment. Every version is kept, and an admin can go back to an earlier one.
+
+### Who may do what
+
+| Everybody on the list | An admin also |
+|---|---|
+| analyse, open every case, ask the AI, answer for the model, name issues, delete their own cases | delete other people's cases, change the AI connection, start and stop the proxy, train or go back to an earlier model, keep the list |
+
+### Settings: `lens_host.json`
+
+Made at the first start; LENS reads it when it starts.
+
+| Setting | At first | |
+|---|---|---|
+| `port` | 8765 | |
+| `names` | none | other names people reach this PC by, such as `"lens.example.com"`: LENS answers to them, and its certificate has them |
+| `certificate`, `key` | none | a certificate from the company (PEM files) in place of LENS's own |
+| `analyses_at_once` | 2 | each takes a processor core |
+| `questions_at_once` | 1 | to the AI. Whether the real proxy answers two at a time is not known here |
+| `largest_upload_gb` | 4 | the logs of one analysis |
+| `start_proxy` | as answered | start the CodeMate proxy with LENS, by its own `start.ps1`, and again should it stop |
+| `backup_to` | none | a second disk or a share for the daily copy |
+
+- **Daily copy:** the answers, the model and the list go into a zip in `cases/_backup` every day; 14 are kept. The cases and their logs are
+  not in it: `python run_lens.py backup --all`.
+- **An update:** `host\setup.cmd`, number 3 (stop); replace the program's files, but not `cases`, `lens_ai.json` and `lens_host.json`;
+  start again.
+- **Another PC,** such as a test PC: stop LENS, copy the whole folder with `cases` to it, and start `host\start-lens.cmd` there. LENS makes a
+  certificate for the new PC, so hand out `host\for-the-team` again. On the old PC: `host\setup.cmd`, number 4.
+
+### Why not Flask
+
+LENS answers the team with Python's own `http.server`, one thread per connection. Flask would change how the routes are written, not
+what makes several people work: the sessions, the fair line, the processes for the analyses and the one trainer would still be to
+write. Flask's own server is [not for production](https://flask.palletsprojects.com/en/stable/deploying/), so it would take a second package
+such as Waitress, which [does no HTTPS](https://docs.pylonsproject.org/projects/waitress/en/stable/reverse-proxy.html), and so a third
+program in front of it. LENS today needs nothing but Python.
+
+Python says of `http.server` too that it is [not recommended for production](https://docs.python.org/3/library/http.server.html): it only
+does basic checks. LENS adds what is missing for a team on the company's network: HTTPS, the list, limits on size, time and connections, and
+its own checks of every request (`tests/test_team.py`). It is **not for the internet**, nor for a whole department. For that, put the
+company's web server (IIS, nginx) in front of it.
+
+### Measured
+
+Six people at the same moment, each with the logs of another PC (117,075 to 128,535 events, 49 to 54 MB of XML), on a Mac laptop with 10
+cores and stand-ins for Jira and CodeMate:
+
+| | |
+|---|---|
+| an analysis | 2.4 to 3.0 s; two at a time, so the last of the six had its result 9.3 s after the start |
+| the results | the same as each log analysed alone |
+| a page's answer meanwhile | 8 ms in the middle, up to 80 ms for 95 of 100, 406 ms at most |
+| 24 engineers' answers written at once | all kept |
+| memory of LENS | 334 MB |
+
+Windows reads `.evtx` through `wevtutil`, which takes longer: [not measured](#speed).
 
 ## What LENS adds to an AI assistant
 
@@ -214,7 +322,7 @@ It has not learned from real claims yet.
 | 1074 (asked for) → 109 → 6006 → 13 (Windows stopped), and the next start reports nothing wrong | **Restart** or **shutdown**, as 1074 says. Without a 1074 the kernel's event 109 says it. Without either: back within a minute is a restart, off for over an hour a shutdown, both with 30 points off; in between LENS says **restart or shutdown (not logged which)** |
 | 42 with target state 6, or a start with Kernel-Boot 27 type 1 | Normal **shutdown with Fast Startup**: Windows saves its core and logs no 6006 or 13. It is not a sleep and not a failure |
 | The same, and the next start could not use what was saved (Kernel-Boot 29, or 41 with `SleepInProgress` 6 and a `BootAppStatus`) | Still a normal shutdown, **not a crash**: Windows started from scratch, and its 41 and 6008 are about the state it lost. Flagged, because that state is read back from the system drive. When the power button was pressed in the minute before that start, it can also have hung and been switched off: **Undetermined** |
-| 41 and / or 6008 after the start | **Hard shutdown**. Event 41 says how: a crash code → **crash**, with its name; no code, but Windows failed to write a crash dump (volmgr 161) → **crash, its code was not saved**; the power button held → **long-press**; asleep → **power lost during sleep**; none of these → power loss, hang or forced reset, which the log can't tell apart |
+| 41 and / or 6008 after the start | **Hard shutdown**. Event 41 says how: a crash code → **crash**, with its name; no code, but Windows failed to write a crash dump (volmgr 161) → **crash, its code was not saved**; the power button held → **long-press**; asleep → **did not wake from sleep / hibernate**; none of these → power loss, hang or forced reset, which the log can't tell apart |
 | Asked to stop (1074, 109), then 41 | **Hung** on the way down |
 | 6008 alone, after a complete stop (13 and 6006) | Normal stop, with points off: the two don't fit together |
 | Nothing at all on either side | **Undetermined**: nothing says how it ended |
@@ -275,6 +383,53 @@ It has not learned from real claims yet.
    If the drive *also* logged problems right before, the verdict says so: a stalling drive makes apps hang and crash too. The verdict reads only those minutes, but the lists next to it run from the
    **previous power cycle to this one** and from **this one to the next**, so a cause that started hours earlier is still
    there. The verdict never reads past the list, so a crash before T33 is not blamed on T34.
+
+## Issues by name, and the line for the claim
+
+Windows calls most of what matters a warning, or only information. `RADAR_PRE_LEAK_64`, its report that an app's memory keeps growing, is an
+*Information* event among thousands. So LENS does not judge an event by its level. It goes by its **signature**: its provider, its ID and
+the fields that name the issue (`lens/issues.py`). For example:
+
+> **For the claim: Points away from the drive.** demo-editor.exe: memory leak reported 35 min before, memory nearly full 9 min before
+> (33.6 GB of 34.3 GB in use, 27.9 GB of it by demo-editor.exe) and stopped responding 30 s before it went off. The drive logged nothing in
+> the last 60 s. Take it up with the makers of demo-editor.exe.
+
+| Issue | Read from |
+|---|---|
+| Memory leak, with the app | Windows Error Reporting 1001 `RADAR_PRE_LEAK_*` |
+| Low on memory, with what holds it | Resource-Exhaustion-Detector 2004: the three biggest processes and the kernel's pools; Srv 2019, 2020 |
+| Crash, with its code and what Microsoft says of its parameters | 41, 1001 `BlueScreen` |
+| System process or app crashed; its file could not be read | Application Error 1000, 1005; `0xC0000006` counts for the drive |
+| App or service stopped responding | Application Hang 1002, Service Control Manager 7011, 7043 |
+| Display driver timed out, other kernel problems | Display 4101, 1001 `LiveKernelEvent` with its code by name |
+| Slow disk, seen by an app | ESENT 507 to 510 and 533, with the seconds. Left out when the PC slept meanwhile |
+| Drive and hardware errors, empty battery, overheating, an update still installing | as [below](#how-power-cycles-are-identified) |
+| Any other warning or error | listed as **Also logged before it**; a pattern across the failures is said |
+
+**Each is counted over the case:** "Logged before 3 of 6 hard shutdowns and none of the 8 normal stops". Only stops that its log covers are
+counted. What comes before both explains nothing: it goes last, and no decision rests on it.
+
+**The line for the claim** is one of three, on the Overview, in every failed power cycle and in every report:
+
+| | When |
+|---|---|
+| **Keep the drive in the claim** | the log has something against it: its own errors, a crash whose Microsoft page names storage, a read that failed or took too long |
+| **Points away from the drive** | the drive logged nothing, and something was logged that takes a PC down or freezes it without the drive. It says whom to take it up with |
+| **Still open** | neither. It says what would settle it: the drive's SMART and error logs, the crash dump |
+
+Under it stands what the log cannot show. LENS says what was logged, never that it was the cause: once a system drive stops answering,
+nothing more is saved to the log.
+
+**The team's own names.** Under an issue, **Name this issue** takes what your engineers call it ("RADAR pre-leak"), its ticket, and whose
+problem it was. From then on that name is shown wherever the same issue was logged, in old and new cases, for everybody, with the number of
+other PCs that had it, and the line for the claim goes by it. The same leak in another app is shown as the same kind, not as the same issue.
+An event LENS has no rule for can be named too, and is an issue from then on.
+
+**Every question to the AI is about the decision too.** The summary and the chat get each issue by name, how it is counted, LENS's line for
+the claim and the team's names. The review of a power cycle is a second opinion: it gets the issues and the events, but not LENS's own
+line, and has to say which issue it was and what that means for the claim. What it says for the claim is shown only if that issue is one of
+this power cycle's, its reasons cite events that are there, that issue's among them, and it is no guess ("probably"). When it comes
+to another cause than LENS, LENS says so and asks the engineer.
 
 ## Confidence: every score has its reason
 
@@ -353,8 +508,12 @@ version still opens; LENS then offers to analyse it again, because its scores ha
 
 ## Security
 
-- **Only its own page:** the server listens on `127.0.0.1`, and answers nothing under `/api` to another site, another host name
-  or a form post. Without a session it answers only the sign-in.
+- **Only its own page:** for one person the server listens on `127.0.0.1`. It answers nothing under `/api` to another site, another
+  host name or a form post. Without a session it answers only the sign-in.
+- **For a team:** HTTPS only (TLS 1.2 or later), and a session cookie no script can read. Only people on the list come in, after Jira has
+  checked their password; 20 wrong sign-ins from one PC in five minutes and that PC waits. Nobody can name a path on the PC that runs LENS:
+  logs are uploaded, checked to be event logs, and limited in size. `cases/_log/lens.log` keeps who did what and when, never a
+  password or a session. What was asked of the AI, by whom, and its answer is in `cases/_ai/log.jsonl` on that PC.
 - **The page can only talk to LENS:** its Content-Security-Policy allows no script, style sheet, frame or call from or to
   anywhere else. Text from a log is always shown as text.
 - **Logs are not trusted:** XML with a document type or entities (an "entity bomb") is refused, a file name never becomes
@@ -363,7 +522,7 @@ version still opens; LENS then offers to analyse it again, because its scores ha
   keys and tokens in every file.
 - **Reports leave out people's account names** unless you tick them.
 
-`tests/test_security.py` tries each of these.
+`tests/test_security.py` and `tests/test_team.py` try each of these.
 
 ## Where the rules come from
 
@@ -385,6 +544,12 @@ is none. What is only inferred is marked.
 | 41 with code 0 is no proof that Windows did not crash; volmgr 46 means no crash dump was set up | [Microsoft: event ID 41](https://learn.microsoft.com/en-us/troubleshoot/windows-client/performance/event-id-41-restart), [event ID 46](https://learn.microsoft.com/en-us/troubleshoot/windows-server/performance/event-id-46-start-a-computer) |
 | **Inferred:** volmgr 161 (writing the dump failed) means Windows had crashed | its own text, and [Microsoft](https://learn.microsoft.com/en-us/troubleshoot/windows-server/performance/memory-dump-file-options) names a Stop error as the only reason to write a dump. No page explains 161 itself |
 | Disk 153: a request failed and was retried. 129: the drive did not answer and was reset | Microsoft's debugging team: [153](https://learn.microsoft.com/en-us/archive/blogs/ntdebugging/interpreting-event-153-errors), [129](https://learn.microsoft.com/en-us/archive/blogs/ntdebugging/understanding-storage-timeouts-and-event-129-errors) |
+| RADAR is Windows' own diagnosis of memory leaks: its Memory Leak Diagnoser "provides information about applications that are diagnosed as having memory leaks" | [Microsoft: Resource Exhaustion Detection and Resolution](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-server-2008-r2-and-2008/cc774661(v=ws.10)) |
+| **Not documented:** the event name `RADAR_PRE_LEAK_64` itself | [a user's log](https://learn.microsoft.com/en-us/answers/questions/3873924/radar-pre-leak-64) shows it as an Information event whose first field is the app. That a leak goes on until memory runs out is only said when event 2004 is there too |
+| 2004 names the three processes that hold the most memory; a PC whose memory is used up can freeze | Microsoft: [event 2004](https://learn.microsoft.com/en-us/troubleshoot/windows-server/performance/troubleshoot-application-service-memory-leaks), [page files and the commit limit](https://learn.microsoft.com/en-us/troubleshoot/windows-client/performance/introduction-to-the-page-file) |
+| ESENT 507 to 510 and 533: a read or write of a Windows database took too long | [Microsoft's community pages](https://techcommunity.microsoft.com/blog/exchange/windows-disk-timeouts-and-exchange-server-2010/602702). **Assumption:** one that waited across a sleep says nothing of the drive |
+| The codes of `LiveKernelEvent` | [Microsoft: kernel live dump codes](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/kernel-live-dump-code-reference) |
+| `0xC0000006`: a piece of a program's file could not be read | [Microsoft: The Old New Thing](https://devblogs.microsoft.com/oldnewthing/20081204-00/?p=19963) |
 | **Community sources only:** Kernel-Power 42, 107, 506 and 507, Kernel-Boot 20 and 29, WHEA-Logger's IDs, Storport 5xx | the providers' own message texts, and [Kernel-Power's fields](https://geoffchappell.com/studies/windows/km/ntoskrnl/events/microsoft-windows-kernel-power.htm). Microsoft has no page for them |
 | **Inferred:** a Fast Startup shutdown logs no 6006 or 13 | fits [Microsoft Q&A](https://learn.microsoft.com/en-us/answers/a/7562933); not documented |
 | **Unknown:** whether 107 or 27 comes first after a Fast Startup | no source found. The verdict does not depend on it: the simulated PCs log both orders |
@@ -416,8 +581,17 @@ Windows):
   their whole logs.
 - Microsoft's own examples of event 153's and 51's raw bytes, and each crash code's documented parameters.
 - Every number in the Overview's bullets and in a comparison is counted again from the events.
+- Issues and the line for the claim: every pair of signs with every kind of crash, and hundreds of random failures; the rules' verdict and the
+  line for the claim never say different things.
+- LENS for a team: [six people at the same moment](#measured), sign-ins, the list, uploads, the line, two answers at once, trainings while
+  answers come in, and every refusal, over real HTTPS connections on one PC (`tests/test_team.py`).
 
 **Not checked yet:**
+
+- **The scripts for Windows** (`host\*.cmd`, the firewall's rule, the start in the background, trusting the certificate). They follow Microsoft's
+  documentation, and their tests (`tests/test_pc.py`) use a stand-in for Windows' programs. The first start on a Windows PC is their
+  first real one: `python run_lens.py host --check` says what works.
+- **The real Jira and the real CodeMate with several people at once.** The tests use stand-ins for both.
 
 - **Real claim logs.** The simulation follows documented behaviour; a real PC can log something nobody has documented. Run LENS on
   20–30 closed claims with known answers, and on lab PCs where you trigger each kind of power cycle on purpose, then tune
@@ -430,7 +604,8 @@ choosing one.
 ## Project layout
 
 ```
-run_lens.py            start the UI
+run_lens.py            start the UI (for one person; host: for a team)
+host/                  for a team, on Windows: start-lens.cmd, setup.cmd (firewall, background), for-the-team/ (each colleague's PC, once)
 lens/
   parser.py            .evtx (wevtutil / PowerShell / python-evtx) and .xml -> events; which logs a folder gives
   prepare.py, models.py  the events as every later step reads them: one time zone, no duplicates, cleaned values
@@ -441,6 +616,8 @@ lens/
                        correlation, software trigger, the check against Windows' uptime counter
   codes.py             crash codes, their parameters and disk events' raw bytes, as Microsoft documents them
   confidence.py        why each score is what it is: the reasons, in words
+  issues.py            what went wrong, by name; how it lines up with the failures; the line for the claim
+  known.py             what the team knows of an issue: its name, its ticket, whose problem, on how many PCs
   brief.py             the case in bullets (Overview, reports), counted from the analysis, without an AI
   compare.py           a failed power cycle beside one that passed
   report.py, pdf.py    PDF / HTML / Excel / CSV / JSON export (no dependencies)
@@ -453,13 +630,20 @@ lens/
   auth.py              sign-in: the SECDS username and password checked by Samsung Jira; LENS's own 12-hour sessions
   seal.py              the sign-in page's username and password, encrypted in the browser for LENS's server alone
   server.py            local HTTP server + API (every route but health and sign-in needs a session)
-  store.py             cases saved under ./cases: events in compressed blocks + index, read a block at a time
+  host.py              LENS for a team: settings, certificate, daily copy, the proxy, --check
+  teamserver.py        ... its server: HTTPS, people, uploads, limits, log
+  team.py, turns.py    ... the list of people, and the fair line
+  work.py              an analysis from start to end; for a team, each in a process of its own, and the one trainer
+  certs.py             ... the certificate LENS makes for itself
+  pc.py                ... what LENS may change on the Windows PC that runs it (setup.cmd), and takes back
+  store.py, disk.py    cases saved under ./cases: events in compressed blocks + index, read a block at a time; whole files or none
   demo.py              synthetic demo logs with expected verdicts
-web/                   UI (vanilla HTML/CSS/JS, works offline): app.js, compare.js, ai.js, decisions.js, auth.js
+web/                   UI (vanilla HTML/CSS/JS, works offline): app.js, compare.js, ai.js, decisions.js, team.js, auth.js
 tests/                 unittest suite: rules (test_engine, test_accuracy, test_codes), scores (test_confidence), verdicts against the
                        truth (test_truth, with winsim.py), bullets and comparison (test_compare), reading and messages
                        (test_reading, with fake_wevtutil.py), security (test_security), the AI (test_ai, test_decisions,
-                       test_learning, with fake_proxy.py and fake_opencode.py) and the sign-in (test_auth, with fake_jira.py)
-docs/src/              source of the team walkthrough and the technical reference (HTML; print command at the top).
-                       Written for an earlier version: this README is the current description
+                       test_learning, with fake_proxy.py and fake_opencode.py), the sign-in (test_auth, with fake_jira.py), issues by
+                       name (test_issues) and LENS for a team (test_team, test_pc)
+docs/src/              LENS-for-a-team.html: the guide for whoever runs LENS for a team (HTML; print command at the top). The team
+                       walkthrough and the technical reference are from an earlier version: this README is the current description
 ```

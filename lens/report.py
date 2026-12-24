@@ -15,7 +15,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 from xml.sax.saxutils import escape
 
-from . import brief, engine
+from . import brief, engine, issues
 from .confidence import explain, percent
 from .engine import ACCOUNT_LABELS, account_kind
 
@@ -166,6 +166,9 @@ def rows(result: dict, offset_min: int = 0):
             "Requested by": " - ".join(x for x in (init.get("process"), init.get("reason"), init.get("reason_code")) if x),
             "Account": _account(init),
             "Software reasons": "; ".join(sw.get("reasons", [])),
+            "For the claim": (it.get("claim") or {}).get("lead", ""),
+            "Why, for the claim": _claim(it),
+            "Issues logged before it": "; ".join(_issue(x) for x in it.get("issues") or []),
             "Off / gap": it.get("gap") or it.get("duration") or "",
             "Boot type": it.get("boot_type") or "",
             "Wake source": it.get("wake_source") or "",
@@ -176,6 +179,18 @@ def rows(result: dict, offset_min: int = 0):
         if result.get("ai"):
             out[-1].update(_ai_cols(_ai_of(result, it["id"])))
     return out
+
+
+def _claim(it: dict) -> str:
+    """What the log means for the claim, and what it leaves open (lens/issues.py)."""
+    c = it.get("claim") or {}
+    return " ".join(x for x in (c.get("text"), c.get("open")) if x)
+
+
+def _issue(x: dict) -> str:
+    """An issue by the name the team uses for it, else by LENS's own, with how it lines up with the failures."""
+    known = issues.called(x)
+    return ", ".join(w for w in (f"{known} - {x['name']}" if known else x["name"], x.get("when"), x.get("counted")) if w)
 
 
 def _ai_of(result: dict, cycle: str):
@@ -193,12 +208,13 @@ def _ai_cols(a) -> dict:
                 "What the AI says": "", "Engineer": ""}
     d, m, c = a.get("decision") or {}, a.get("model"), a.get("confirmed")
     rv = a.get("reviewer")
-    return {"AI decision": AI_STATUS.get(d.get("status"), "") + (f": {_cause(d.get('cause'))}" if d.get("cause") else ""),
+    return {"AI decision": AI_STATUS.get(d.get("status"), "") + (f": {d.get('label') or _cause(d.get('cause'))}" if d.get("cause") else ""),
             "AI probability": round(d["probability"], 3) if d.get("probability") is not None else "",
             "Rules say": _cause(a.get("rules")), "Model says": f"{_cause(m[0])} ({round(m[1] * 100)}%)" if m else "",
             "AI reviewer says": "answer could not be checked" if rv == "unchecked" else _cause(rv) if rv else "not asked",
-            "What the AI says": (a.get("said") or {}).get("technical") or "",
-            "Engineer": f"{_cause(c['cause'])} - {c.get('by') or 'engineer'}" + (f": {c['note']}" if c.get("note") else "") if c else ""}
+            "What the AI says": " ".join(x for x in ((a.get("said") or {}).get("technical"), (a.get("said") or {}).get("claim")) if x),
+            "Engineer": f"{_cause(c['cause'])} - {c.get('by') or 'engineer'}" + (f" ({c['issue']['name']})" if c.get("issue") else "")
+                        + (f": {c['note']}" if c.get("note") else "") if c else ""}
 
 
 def _voices(a: dict, cols: dict) -> str:
@@ -385,7 +401,7 @@ def to_xlsx(result: dict, offset_min: int = 0, include=None) -> bytes:
         hdr = list(data[0].keys())
         col = hdr.index(f"{hv} drive?")
         sheets.append(("Power cycles", [hdr] + [[r[h] for h in hdr] for r in data],
-                       [6, 20, 16, 34, 11, 70, 12, 12, 16, 22, 22, 34, 70, 22, 18, 40, 30, 70, 12, 26, 14, 60, 50, 60]
+                       [6, 20, 16, 34, 11, 70, 12, 12, 16, 22, 22, 34, 70, 22, 18, 40, 30, 70, 28, 80, 60, 12, 26, 14, 60, 50, 60]
                        + ([30, 12, 14, 18, 22, 70, 40] if result.get("ai") else []),
                        lambda row: str(row[col]).startswith(f"{hv} drive")))
     if data and inc["details"]:
@@ -645,7 +661,7 @@ def _ai_block(a: dict) -> str:
     and the engineer's answer."""
     e, cols, d = html.escape, _ai_cols(a), a.get("decision") or {}
     cls = {"agree": "healthy", "partial": "restart", "confirmed": "healthy"}.get(d.get("status"), "info")
-    said = _plain((a.get("said") or {}).get("technical") or "")
+    said = _plain(cols["What the AI says"])
     tag = "" if d.get("status") == "review" else _chip(cls, cols["AI decision"]) + " "
     out = [f"<h4>AI review</h4><div>{tag}<span class='small'>{e(_voices(a, cols))}</span></div>",
            f"<div class='brief'>{e(said)}</div>" if said else "<div class='small'>Not read by the AI.</div>"]
@@ -664,7 +680,7 @@ def _list_title(w: dict, before: bool, off: str, on: str) -> str:
 
 
 def _detail_html(it: dict, result: dict, offset_min: int, tz: str) -> str:
-    """One power cycle with everything its panel shows: its times, the AI's review, the drive (the analysis, how LENS
+    """One power cycle with everything its panel shows: its times, what it means for the claim, the AI's review, the drive (the analysis, how LENS
     judged it, every event before power-off and after boot), apps, updates and services (the trigger, who asked for
     it, the analysis, every event before and after), the confidence, flags and the evidence."""
     e, hv = html.escape, _hv(result)
@@ -681,6 +697,12 @@ def _detail_html(it: dict, result: dict, offset_min: int, tz: str) -> str:
            "<div class='kv'>" + "".join(f"<span><i>{k}</i> {e(str(v))}</span>" for k, v in kv if v) + "</div>"]
     off, on = ("before sleep", "after wake") if sleep else ("before power-off", "after boot")
     a = _ai_of(result, it["id"])
+    if it.get("claim"):
+        out.append(f"<h4>For the claim</h4><div><b>{e(it['claim']['lead'])}.</b> {e(it['claim']['text'])}</div>"
+                   + (f"<div class='small'>{e(it['claim']['open'])}</div>" if it["claim"].get("open") else ""))
+        more = [x for x in it.get("issues") or [] if x["key"] != it["claim"].get("issue")]
+        if more:
+            out.append("<div class='small'>Logged as well: " + "; ".join(e(_issue(x)) for x in more) + ".</div>")
     if a and not sleep:
         out.append(_ai_block(a))
     # the drive: what it comes to, a line each, then every event in its windows

@@ -25,6 +25,7 @@ import sys
 import tempfile
 import threading
 import xml.etree.ElementTree as ET
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from typing import Iterable, Iterator, List, Tuple
 
@@ -52,6 +53,29 @@ def _local(tag: str) -> str:
     if name is None:
         name = _TAGS[tag] = sys.intern(tag.rsplit("}", 1)[-1])
     return name
+
+
+def _user_data(root: ET.Element) -> dict:
+    """The values under UserData by their element's name. A name that comes more than once is told apart by the elements around it:
+    Process_1.Name and Process_2.Name, PagedPoolInfo.Tag_1.Name and NonPagedPoolInfo.Tag_1.Name (event 2004)."""
+    leaves = []
+
+    def walk(x: ET.Element, path: tuple) -> None:
+        for child in x:
+            here = path + (_local(child.tag),)
+            if len(child):
+                walk(child, here)
+            else:
+                leaves.append((here, (child.text or "").strip()))
+    walk(root, ())
+    same = Counter(p for p, _ in leaves)      # the very same element again and again cannot be told apart: the last one counts
+    n, names = 1, [p[-1:] for p, _ in leaves]
+    while True:
+        twice = {x for x, k in Counter(x for x, (p, _) in zip(names, leaves) if same[p] == 1).items() if k > 1}
+        if not twice:
+            return {sys.intern(".".join(x)): text for x, (_, text) in zip(names, leaves) if text}
+        n += 1
+        names = [p[-n:] if x in twice and same[p] == 1 else x for x, (p, _) in zip(names, leaves)]
 
 
 def _message(text: str | None) -> str:
@@ -82,11 +106,7 @@ def _event_from_elem(ev: ET.Element, source: str) -> Event | None:
                     key = f"param{n}"
                 payload[sys.intern(key)] = (d.text or "").strip()
         elif name == "UserData":
-            for leaf in child.iter():
-                if len(leaf) == 0 and leaf is not child:
-                    txt = (leaf.text or "").strip()
-                    if txt:
-                        payload[_local(leaf.tag)] = txt
+            payload.update(_user_data(child))
         elif name == "RenderingInfo":     # RenderedXml / Event Viewer's "Save as XML": the message in words
             m = next((r for r in child if _local(r.tag) == "Message"), None)
             msg = _message(m.text if m is not None else "")

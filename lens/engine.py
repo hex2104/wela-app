@@ -20,8 +20,10 @@ Pipeline
   8. assess   - did the drive cause the transition, what was the effect on it,
                 which drive had the problems, and what triggered it on the
                 software side (1074 initiator, updates, installers, app crashes
-                and hangs, service failures). The app / update lists run from
-                the power cycle before to the one after.
+                and hangs, memory, service failures). The app / update lists run
+                from the power cycle before to the one after.
+  issues      - each of those by name, counted over the case, and what the log
+                means for the claim (lens/issues.py)
 """
 from __future__ import annotations
 
@@ -32,7 +34,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Tuple
 
-from . import __version__, codes, prepare, reference
+from . import __version__, codes, issues, prepare, reference
 from .catalog import DEFAULTS, crash_code
 from .confidence import Score
 from .models import Event, iso, no_gc, parse_time
@@ -56,7 +58,7 @@ GOING_TO = {2: "sleep S1", 3: "sleep S2", 4: "sleep S3", 5: "hibernate", 6: "shu
 BOOT_TYPE_NAMES = {0: "Cold boot", 1: "Hybrid boot (Fast Startup)", 2: "Resume from hibernate"}
 # a hard shutdown with nothing logged around it, named for what happened (until 2026-12-07 these read "Inferred ...")
 SILENT_END = "Unexpected shutdown (no stop events)"
-SILENT_SLEEP = "Power lost during sleep/hibernate"
+SILENT_SLEEP = "Did not wake from sleep/hibernate"       # a power cut, an empty battery and a failed wake look the same
 # a normal shutdown that the next start calls unclean (41, 6008), because it could not go on from the saved state
 NOT_A_CRASH = "Fast Startup shutdown, next start failed"
 NO_CODE = "Crash, its code was not saved"              # volmgr 161: writing the crash dump failed
@@ -65,6 +67,7 @@ SILENT_END_FLAG = "Judged from what is missing: the session ends with no stop ev
 SILENT_SLEEP_FLAG = ("Judged from what is missing: the machine was asleep and the next event is a fresh boot, "
                      "with no stop events and no 41/6008")
 RENAMED = {"Inferred: no stop events before boot": SILENT_END, "Power lost during sleep (inferred)": SILENT_SLEEP,
+           "Power lost during sleep/hibernate": SILENT_SLEEP,
            "Inferred: log ends with no stop events and no 41/6008 on boot": SILENT_END_FLAG,
            "Inferred: machine was asleep and next event is a fresh boot, with no stop or 41/6008 events": SILENT_SLEEP_FLAG}
 ENDS_UNLOGGED = "Shutdown started, end not logged"
@@ -113,7 +116,8 @@ TRIGGER_LABELS = {
     "script": "Command or script", "user": "User request", "app": "Application request", "system": "Windows",
     "hardware": "Hardware reason given", "power": "Power reason given", "unstable": "System unstable",
     "update_running": "Update was installing", "install_running": "Install was running",
-    "hang": "Apps / services hung", "crash": "App crashed", "driver": "Display driver timeout",
+    "memory": "Low on memory", "leak": "Memory leak reported",
+    "hang": "Apps / services hung", "crash": "App crashed", "driver": "Display driver timeout", "kernel": "Kernel problem reported",
     "battery": "Battery empty", "heat": "Too hot",
     "not_logged": "Request not logged", "none": "No trigger found", "unknown": "Undetermined", "n/a": "n/a",
 }
@@ -123,13 +127,13 @@ STRENGTH_LABELS = {"confirmed": "Confirmed", "likely": "Logged by Windows", "pos
 RELABEL = {"Likely": STRENGTH_LABELS["likely"], "Possibly": STRENGTH_LABELS["possible"], "Not logged": "Request not logged", "No software evidence": "No trigger found", "Can't tell": "Undetermined"}
 # Windows Error Reporting 1001 event names -> (kind, label)
 WER_KINDS = {"bluescreen": ("bluescreen", "Crash report: blue screen"),
-             "livekernelevent": ("kernel", "Kernel problem report (LiveKernelEvent)"),
+             "livekernelevent": ("kernel", "Kernel problem reported"),
              "appcrash": ("crash", "Crash report"), "bex": ("crash", "Crash report"), "bex64": ("crash", "Crash report"),
              "moappcrash": ("crash", "Crash report"), "clr20r3": ("crash", "Crash report (.NET)"),
              "apphangb1": ("hang", "Hang report"), "apphangxprocb1": ("hang", "Hang report"),
              "moapphang": ("hang", "Hang report")}
-SW_ERROR = {"crash", "critical", "bluescreen", "fail"}
-SW_WARN = {"hang", "kernel", "driver", "memory", "reboot", "battery", "heat"}
+SW_ERROR = {"crash", "critical", "bluescreen", "fail", "inpage"}
+SW_WARN = {"hang", "kernel", "driver", "memory", "leak", "slowio", "reboot", "battery", "heat"}
 SW_FOUND = ("confirmed", "likely", "possible")
 ACCOUNT_LABELS = {"user": "user account", "system": "Windows itself", "service": "a Windows service",
                   "computer": "the computer's own account"}
@@ -376,7 +380,7 @@ class Analyzer:
         hints = [h.lower() for h in self.cfg["storage_provider_hints"]]
         sw = {(prov.lower(), int(eid)): (label, group, kind)
               for prov, eid, label, group, kind in self.cfg.get("software_events", [])}
-        named = reference.titles(self.cfg)   # a storage event with no rule of its own is named by what its ID means
+        named = self.titles = reference.titles(self.cfg)   # a storage event with no rule of its own is named by what its ID means
         for e in self.events:
             p = e.provider.lower()
             e.signal = sig.get((p, e.eid))
@@ -415,25 +419,51 @@ class Analyzer:
         def v(*keys):
             return next((str(d[k]).strip() for k in keys if str(d.get(k) or "").strip()), "")
 
-        subject, detail = "", ""
-        if group == "app" and kind == "report":            # Windows Error Reporting 1001
+        subject, detail, more = "", "", {}
+        if group == "app" and kind == "report":            # Windows Error Reporting 1001: the event's name says what it is about
             name, p1 = v("EventName", "param3"), v("P1", "param6")
+            subject = p1
             if name.lower() in WER_KINDS:
                 kind, label = WER_KINDS[name.lower()]
+            elif name.lower().startswith("radar_pre_leak"):      # Windows' leak detection, RADAR: logged as Information
+                kind, label = "leak", "Memory leak reported"
+                detail = name + (f", version {v('P2', 'param7')}" if v("P2", "param7") else "")
             elif name:
-                label = f"Error report ({name[:40]})"
-            subject = (f"bug check {p1}" if kind == "bluescreen" else p1) if p1 else ""
+                label, more = f"Error report ({name[:40]})", {"code": name[:60]}
+            if kind in ("bluescreen", "kernel"):
+                code = issues.live_dump(p1)
+                if code is not None:
+                    more = {"code": f"0x{code:x}"}
+                    subject = crash_code(code) if kind == "bluescreen" else issues.live_name(code)
+                    if kind == "kernel" and code in issues.DISPLAY:
+                        kind, label = "driver", "Display driver stopped responding" if code in issues.DISPLAY_TIMEOUTS else "Display problem reported"
+                dump = re.search(r"([^\\/\s]+\.dmp)\b", v("AttachedFiles", "param16"), re.I)
+                detail = f"dump {dump.group(1)}" if dump else ""      # its name has the day and the time
+            elif kind == "crash" and _int("0x" + v("P7", "param12").lower().replace("0x", "")) == issues.READ_FAILED:
+                kind, label = "inpage", "App closed: its file could not be read"
         elif group == "app" and e.provider.lower() == ".net runtime":
             txt = v("param1")
             m = re.search(r"Application:\s*(\S+)", txt)
             subject = m.group(1) if m else txt.split("\n", 1)[0]
             m = re.search(r"Exception Info:\s*([^\r\n]+)", txt)
             detail = m.group(1) if m else ""
+        elif group == "app" and e.eid == 1005:              # Application Error 1005: the file, the program, the error, the disk's type
+            path, status, subject = issues.read_error(d)
+            why = codes.STATUS.get(status, ("",))[0]
+            detail = ", ".join(x for x in (f"error 0x{status:x}" if status else "", why, path) if x)
+            if path and not issues.on_a_drive(path):
+                kind, label = "crash", "Application crashed"
         elif group == "app":                                # Application Error 1000 / Application Hang 1002
             subject = v("AppName", "param1")
             if kind == "crash":
                 module, code = v("ModuleName", "param4"), v("ExceptionCode", "param7")
                 detail = ", ".join(x for x in (f"module {module}" if module else "", f"exception {code}" if code else "") if x)
+                if _int("0x" + code.lower().replace("0x", "")) == issues.READ_FAILED:
+                    paths = [x for x in (v("ModulePath", "param12"), v("AppPath", "param11")) if x]
+                    more = {"code": f"0x{issues.READ_FAILED:x}"}
+                    if not paths or issues.on_a_drive(paths[0]):      # not a file on a server: its reads never touch the drive
+                        kind, label = "inpage", "App closed: its file could not be read"
+                    detail = ", ".join(x for x in (f"exception {code}", paths[0] if paths else module) if x)
         elif group == "update":
             subject = v("updateTitle", "PackageIdentifier", "param1")
             detail = f"error {v('errorCode')}" if kind == "fail" and v("errorCode") else ""
@@ -450,13 +480,27 @@ class Analyzer:
                 detail = f"recovery action: {action}" if action else ""
         elif kind == "driver":
             subject = v("param1")
+        elif kind == "memory":
+            use = issues.memory_use(d)
+            if use["top"]:
+                subject = ", ".join(f"{name} ({issues.gb(n)}{', tag ' + tag if tag else ''})" for name, n, tag in use["top"][:3])
+                more = dict(zip(("holds", "held", "tag"), use["top"][0]))
+            elif label.startswith("Kernel memory"):       # Srv 2019 and 2020
+                more = {"holds": "Windows' " + ("nonpaged pool" if e.eid == 2019 else "paged pool")}
+            if use["used"] and use["limit"]:
+                detail = f"{issues.gb(use['used'])} of {issues.gb(use['limit'])} in use"
+        elif kind == "slowio":
+            secs, path, who = issues.disk_wait(d)
+            subject = ", ".join(x for x in (who, path) if x)
+            what = {507: "a read", 508: "a write", 509: "reads", 510: "writes"}.get(e.eid, "a read or write")
+            detail = "" if secs is None else f"{what} not finished after {secs:,} s" if e.eid == 533 else f"{what} took {secs:,} s"
         elif kind == "power":
             ac = v("AcOnline").lower()
             subject = "on battery" if ac in ("false", "0") else "on AC power" if ac in ("true", "1") else ""
             left, full = _int(v("RemainingCapacity")), _int(v("FullChargeCapacity"))
             if left is not None and full and 0 <= left <= full:
                 detail = f"{round(100 * left / full)}% charged"
-        if group == "app" and kind == "crash" and subject.lower() in self.critical:
+        if group == "app" and kind in ("crash", "inpage") and subject.lower() in self.critical:
             kind, label = "critical", "System process crashed"
         if kind == "learned":   # an event type the AI learned: its own level says how bad (never a trigger on its own)
             state = "error" if e.level in (1, 2) else "warning"
@@ -464,7 +508,7 @@ class Analyzer:
             state = ("error" if kind in SW_ERROR or (group == "service" and kind == "reboot")
                      else "warning" if kind in SW_WARN else "info")
         return {"label": label, "group": group, "kind": kind, "state": state,
-                "subject": subject[:160], "detail": detail[:200]}
+                "subject": subject[:160], "detail": detail[:200], **more}
 
     # ------------------------------------------------------------------ 2. integrity
     def integrity(self):
@@ -1397,7 +1441,7 @@ class Analyzer:
                 flags.append(_flag("warn", f"Windows could not resume from the hibernation file ({not_used}), so it started "
                                            "from scratch. That file is read back from the system drive"))
         elif asleep:
-            sub = "Power lost during sleep/hibernate"
+            sub = SILENT_SLEEP
         elif unsaved:
             sub = NO_CODE
             sc.off("crash_no_code")
@@ -1610,6 +1654,7 @@ class Analyzer:
         return codes.crash_says(code, it.get("bugcheck_params") or [])
 
     def assess(self):
+        self.finder = issues.Finder(self)
         for t in self.transitions:
             self._assess(t, sleep=False)
         for sl in self.sleeps:
@@ -1619,6 +1664,16 @@ class Analyzer:
             self._assess_software(t, sleep=False, bounds=spans[t["id"]])
         for sl in self.sleeps:
             self._assess_software(sl, sleep=True, bounds=spans[sl["id"]])
+        for t in self.transitions:
+            self.finder.fill(t)
+            t["claim"] = issues.decide(t, self.hl_vendor)
+
+    def _waits(self, t: dict) -> List[Tuple[float, Event]]:
+        """What the Application log has of the drive in the minutes before: a read or write that took too long (ESENT), a program's
+        file that could not be read (Application Error 1005, or 0xC0000006 in 1000). In time order."""
+        got = self.finder.near[t["id"]]
+        return sorted((x for key, evs in got.items() if self.finder.kinds[key]["kind"] in ("slowio", "inpage") and self.finder.tells(key)
+                       for x in evs), key=lambda x: x[0])
 
     @staticmethod
     def _highlight(*wins) -> str:
@@ -1711,11 +1766,17 @@ class Analyzer:
                 cause = "no_evidence"
             else:
                 cause = "unknown"
+            waits = self._waits(it) if cause in ("no_evidence", "unknown") else []
+            if waits:
+                cause = "possible"
+                for ts, e in waits[-3:]:
+                    notes.append(f"{e.software['label']} ({e.provider} {e.eid}, {_fmt_dur(max(0.0, it['off_ts'] - ts))} before {off})"
+                                 + "".join(f": {x}" for x in [", ".join(y for y in (e.software["subject"], e.software["detail"]) if y)] if x))
             if typ == "unknown":
                 cause = {"likely": "possible", "no_evidence": "unknown"}.get(cause, cause)
             if cause in ("likely", "possible") and ds not in (None, *quiet) and "long-press" in it["subtype"].lower():
                 notes.append("The power button was held right after these drive problems")
-            cause_label = before_label(d, cause)
+            cause_label = before_label(d, cause) if not waits else "Slow disk" if waits[-1][1].software["kind"] == "slowio" else "A file could not be read"
 
         if post is None or post["state"] == "no data":
             effect = "unknown"
@@ -1951,8 +2012,12 @@ class Analyzer:
             covered = app_covered or self._covered("system", t0, t_off)
             crit, svc, drv = has("app", "critical"), has("service", "reboot"), has("system", "driver")
             flat = has("system", "battery", "heat")
-            hangs = has("app", "hang") + has("service", "hang")
-            crashes = has("app", "crash") + has("service", "crash")
+            seen = [("memory", has("system", "memory")), ("running", [running] if running else []), ("leak", has("app", "leak")),
+                    ("hang", has("app", "hang") + has("service", "hang")), ("driver", drv + has("app", "driver")), ("kernel", has("app", "kernel")),
+                    ("crash", has("app", "crash") + has("service", "crash"))]
+            # of these, what also comes before the normal stops of this log goes last: it tells nothing (lens/issues.py)
+            seen = sorted((x for x in seen if x[1]), key=lambda x: not any(self.finder.tells_event(e) for e in x[1]))
+            sign, evs = seen[0] if seen else self.finder.earlier(it["id"])       # a leak lasts: it can be from earlier in the session
             if crit:
                 hit = bc is not None and any(_int(x) == bc for x in self.cfg.get("critical_bugchecks", []))
                 trigger, strength = "critical", "likely" if hit else "possible"
@@ -1967,19 +2032,26 @@ class Analyzer:
                 trigger, strength, conf = flat[-1].software["kind"], "likely", W["battery"]
                 reasons.append(f"{what(flat[-1])} ({ago(flat[-1])}, Kernel-Power {flat[-1].eid}) - "
                                + ("an empty battery cuts the power" if trigger == "battery" else "a PC that overheats switches itself off"))
-            elif running:
+            elif sign == "running":
                 trigger = "update_running" if running.software["group"] == "update" else "install_running"
                 strength, conf = "possible", W["work_in_progress"]
                 reasons.append(f"{what(running)} ({ago(running)}) and had not finished when the PC went down")
-            elif hangs:
-                trigger, strength, conf = "hang", "possible", W["hang"]
-                reasons.append(f"Stopped responding right before {off}: {names(hangs)}")
-            elif drv:
-                trigger, strength, conf = "driver", "possible", W["driver"]
-                reasons.append(f"{what(drv[-1])} ({ago(drv[-1])})")
-            elif crashes:
-                trigger, strength, conf = "crash", "possible", W["crash"]
-                reasons.append(f"Crashed right before {off}: {names(crashes)}. An app that crashes does not take Windows down by itself")
+            elif sign:
+                trigger, strength, conf = sign, "possible", W[sign]
+                last = evs[-1]
+                full = f": {last.software['detail']}" if last.software["detail"] else ""
+                reasons.append({
+                    "memory": f"{last.software['label']}{full} ({ago(last)}). The most is held by {last.software['subject'] or 'no process it names'}",
+                    "leak": f"Windows reported a memory leak in {names(evs)} ({last.software['detail'].split(',')[0]}, {ago(last)}): a diagnosis of its own, "
+                            "not a crash",
+                    "hang": f"Stopped responding right before {off}: {names(evs)}",
+                    "driver": f"{what(last)} ({ago(last)})",
+                    "kernel": f"{what(last)} ({ago(last)}). Windows wrote a dump of it and went on",
+                    "crash": f"Crashed right before {off}: {names(evs)}. An app that crashes does not take Windows down by itself",
+                }[sign])
+                rest = [k for k, _ in seen[1:] if k != "running"]
+                if rest:
+                    reasons.append("Also logged before it: " + _and([f"{TRIGGER_LABELS[k].lower()} ({names(x)})" for k, x in seen[1:] if k in rest]))
             elif covered and typ != "unknown":
                 trigger, strength = "none", "none"
             elif covered:
@@ -2001,7 +2073,7 @@ class Analyzer:
                 reasons.append(f"Finished after the {on}: {what(done[-1])}")
         # only real drive events count here, not a crash code that both verdicts already read
         drive = it.get("drive", {})
-        if strength in SW_FOUND and trigger in ("critical", "hang", "crash", "driver", "update_running", "install_running") \
+        if strength in SW_FOUND and trigger in ("critical", "memory", "leak", "hang", "crash", "driver", "kernel", "update_running", "install_running") \
                 and drive.get("cause") in ("likely", "possible") \
                 and (drive.get("before") or {}).get("drive_state") not in (None, "healthy", "no data"):
             conf -= W["drive_conflict"]
@@ -2182,6 +2254,8 @@ class Analyzer:
             "trigger_labels": TRIGGER_LABELS,
             "highlight_vendor": self.hl_vendor,
             "items": items,
+            "issues": self.finder.table(),       # by name, each with how often it came before a hard shutdown and before a normal stop
+            "issue_tally": self.finder.tally(),
             "sessions": self.sessions,
             # every storage and app / update / service event, normal activity too, in time order: no cap
             "storage_events": [{"idx": e.idx, "time": iso(e.time), "provider": e.provider, "eid": e.eid,
