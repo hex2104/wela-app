@@ -11,6 +11,8 @@ import copy
 import json
 import os
 
+from . import bugchecks
+
 DEFAULTS = {
     # ---- power signals: name -> list of [provider, event id] -----------------
     "signals": {
@@ -154,6 +156,10 @@ DEFAULTS = {
         ["disk", 153, "I/O retried", "slow"],
         ["disk", 154, "I/O failed (hardware error)", "error"],
         ["disk", 157, "Disk surprise removed", "missing"],
+        ["disk", 158, "Duplicate disk ID", "info"],      # two disks with the same identifiers: Microsoft says that it has no impact
+        ["disk", "*", "disk", "auto"],
+        ["Microsoft-Windows-Disk", "*", "Microsoft-Windows-Disk", "auto"],
+        ["Microsoft-Windows-DiskDiagnostic", 1, "Predicted failure (SMART)", "error"],
         ["stornvme", 11, "NVMe controller error", "error"],
         ["stornvme", 129, "Reset to device", "reset"],
         ["storahci", 129, "Reset to device", "reset"],
@@ -170,12 +176,26 @@ DEFAULTS = {
         ["Microsoft-Windows-WHEA-Logger", 19, "Corrected hardware error", "warning"],
         ["Microsoft-Windows-WHEA-Logger", 47, "Corrected memory error", "warning"],
         ["Microsoft-Windows-WHEA-Logger", 1, "WHEA hardware error", "error"],
+        ["Microsoft-Windows-WHEA-Logger", 16, "Fatal PCIe error", "error"],
+        ["Microsoft-Windows-WHEA-Logger", 46, "Fatal memory error", "error"],
+        ["Microsoft-Windows-WHEA-Logger", 48, "Fatal memory error", "error"],
+        ["Microsoft-Windows-WHEA-Logger", 49, "Corrected memory error", "warning"],
+        # its other numbers: Windows' text is "A fatal hardware error has occurred." or "A corrected hardware error has occurred."
+        *(["Microsoft-Windows-WHEA-Logger", eid, "Fatal hardware error", "error"] for eid in (20, 22, 24, 26, 29, 40, 42, 44)),
+        *(["Microsoft-Windows-WHEA-Logger", eid, "Corrected hardware error", "warning"] for eid in (2, 21, 23, 25, 27, 28, 41, 43, 45)),
         ["Microsoft-Windows-Partition", 1006, "Disk inventory", "info"],
         ["Microsoft-Windows-StorPort", "*", "Storport event", "auto"],
     ],
     # any other provider whose name contains one of these is treated as storage, at every level: its Information
-    # events are the drive's normal activity
-    "storage_provider_hints": ["stornvme", "storahci", "storport", "nvme", "iastor", "disk"],
+    # events are the drive's normal activity. Not "disk": Windows' Virtual Disk Service and others have it in their name too
+    "storage_provider_hints": ["stornvme", "storahci", "storport", "nvme", "iastor"],
+    # a driver that none of these names is a storage driver all the same where its warning or error is about a storage port: Windows
+    # puts the device first in a driver's own entry ("Reset to device, \Device\RaidPort0, was issued."). AMD's rcraid and amdsata and
+    # Intel's iaVROC log that way. Named here by Windows' general codes for such entries; any other ID goes by its number and its level
+    "storage_driver_events": [[7, "Bad block", "error"], [9, "Device did not respond", "error"], [11, "Controller error", "error"],
+                              [15, "Device not ready", "auto"], [129, "Reset to device", "reset"]],
+    # ... but not these: they drive USB drives, network drives and virtual disks, never the PC's own SSD
+    "storage_driver_others": ["uaspstor", "usbstor", "iscsiprt", "vhdmp", "storvsc", "spaceport"],
     # providers that describe the platform (CPU / PCIe / memory) rather than the drive itself:
     # on their own they are hardware errors before it, never drive errors
     "platform_provider_hints": ["whea"],
@@ -183,26 +203,8 @@ DEFAULTS = {
     # disk or the storage driver are in lens/codes.py
     "storage_bugchecks": {},
 
-    # Windows' own names for the common crash codes, as Microsoft lists them:
-    # https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/bug-check-code-reference2
-    "bugcheck_names": {
-        "0xA": "IRQL_NOT_LESS_OR_EQUAL", "0x23": "FAT_FILE_SYSTEM", "0xF0": "STORAGE_MINIPORT_ERROR",
-        "0x140": "STORAGE_DEVICE_ABNORMALITY_DETECTED", "0x19": "BAD_POOL_HEADER", "0x1A": "MEMORY_MANAGEMENT",
-        "0x1E": "KMODE_EXCEPTION_NOT_HANDLED", "0x24": "NTFS_FILE_SYSTEM", "0x3B": "SYSTEM_SERVICE_EXCEPTION",
-        "0x50": "PAGE_FAULT_IN_NONPAGED_AREA", "0x77": "KERNEL_STACK_INPAGE_ERROR", "0x7A": "KERNEL_DATA_INPAGE_ERROR",
-        "0x7B": "INACCESSIBLE_BOOT_DEVICE", "0x7E": "SYSTEM_THREAD_EXCEPTION_NOT_HANDLED", "0x7F": "UNEXPECTED_KERNEL_MODE_TRAP",
-        "0x80": "NMI_HARDWARE_FAILURE", "0x9C": "MACHINE_CHECK_EXCEPTION", "0x9F": "DRIVER_POWER_STATE_FAILURE",
-        "0xA0": "INTERNAL_POWER_ERROR", "0xC2": "BAD_POOL_CALLER", "0xC4": "DRIVER_VERIFIER_DETECTED_VIOLATION",
-        "0xC5": "DRIVER_CORRUPTED_EXPOOL", "0xD1": "DRIVER_IRQL_NOT_LESS_OR_EQUAL", "0xE2": "MANUALLY_INITIATED_CRASH",
-        "0xED": "UNMOUNTABLE_BOOT_VOLUME", "0xEF": "CRITICAL_PROCESS_DIED", "0xF4": "CRITICAL_OBJECT_TERMINATION",
-        "0xF7": "DRIVER_OVERRAN_STACK_BUFFER", "0xFE": "BUGCODE_USB_DRIVER", "0x101": "CLOCK_WATCHDOG_TIMEOUT",
-        "0x109": "CRITICAL_STRUCTURE_CORRUPTION", "0x10D": "WDF_VIOLATION", "0x116": "VIDEO_TDR_FAILURE",
-        "0x119": "VIDEO_SCHEDULER_INTERNAL_ERROR", "0x124": "WHEA_UNCORRECTABLE_ERROR", "0x12B": "FAULTY_HARDWARE_CORRUPTED_PAGE",
-        "0x133": "DPC_WATCHDOG_VIOLATION", "0x139": "KERNEL_SECURITY_CHECK_FAILURE", "0x13A": "KERNEL_MODE_HEAP_CORRUPTION",
-        "0x144": "BUGCODE_USB3_DRIVER", "0x14F": "PDC_WATCHDOG_TIMEOUT", "0x154": "UNEXPECTED_STORE_EXCEPTION",
-        "0x18B": "SECURE_KERNEL_ERROR", "0x1C8": "MANUALLY_INITIATED_POWER_BUTTON_HOLD", "0x1CA": "SYNTHETIC_WATCHDOG_TIMEOUT",
-        "0x1D3": "WFP_INVALID_OPERATION", "0xC000021A": "WINLOGON_FATAL_ERROR",
-    },
+    # Windows' own names for the crash codes (lens/bugchecks.py)
+    "bugcheck_names": {f"0x{code:X}": name for code, name in bugchecks.NAMES.items()},
 
     # ---- which drive an event belongs to -------------------------------------
     # Vendor rules, first match wins:
@@ -281,6 +283,7 @@ DEFAULTS = {
         ["Microsoft-Windows-Kernel-Power", 524, "Battery critically low", "system", "battery"],
         ["Microsoft-Windows-Kernel-Power", 86, "Shut down: too hot", "system", "heat"],
         ["Microsoft-Windows-Kernel-Power", 88, "Hibernated: too hot", "system", "heat"],
+        ["Microsoft-Windows-Kernel-Power", 142, "Reset by the hardware watchdog", "system", "watchdog"],
     ],
     # a crash of one of these makes Windows crash (0xEF / 0xF4) or restart
     "critical_processes": ["csrss.exe", "wininit.exe", "winlogon.exe", "lsass.exe", "smss.exe", "services.exe"],
@@ -328,6 +331,9 @@ DEFAULTS = {
         "shutdown_gap_s": 3600,       # ... off for at least this = a shutdown; in between it is said to be either
         "long_restart_gap_s": 1800,   # 1074 says restart but gap longer -> flag
         "drive_window_s": 60,         # drive window before power-off / sleep and after boot / wake
+        "stuck_io_s": 10,             # a request that took the drive this long was stuck: Storport's summaries count them (LENS's own limit)
+        "days_before": 7,             # what the drive logged in the days before a failure, and what was installed before the first one,
+                                      # is read this far back (LENS's own choice)
         "software_window_s": 900,     # "what triggered it?" reads app / update / service events this long before
         "software_after_s": 600,      # power-off / sleep, and this long after boot / wake
         "software_list_max": 100,     # app / update events stored per list (power cycle before -> this one -> the

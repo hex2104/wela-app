@@ -22,7 +22,7 @@ from collections import Counter
 from datetime import datetime
 from typing import Callable, Dict, List, Optional, Tuple
 
-from . import catalog, engine, issues, known, learning, ml, reference, store
+from . import catalog, engine, issues, known, learning, ml, people, reference, store
 from .disk import read_json as _read, write_json as _write
 from .learning import now as _now
 
@@ -197,7 +197,7 @@ def confirm(cid: str, result: dict, cycle: str, cause: str, note: str = "", by: 
              "rules": rule_cause(it), "sure": float(it.get("confidence") or 0), "model": v.get("model"), "reviewer": v.get("reviewer"),
              "note": str(note or "").strip()[:500], "by": str(by or "").strip()[:120], "user": user, "when": _now(),
              "features": ml.features(it), "fv": ml.FEATURES_V, "desc": describe(it), "demo": store._is_demo(result.get("input_paths")),
-             "issue": {"key": what["key"], "name": what["name"]} if what else None}
+             "issue": {"key": what["key"], "name": people.cleaner(result)(what["name"])} if what else None}      # it can go with a question about another case
     with _lock:
         lib = library()
         old = next((e for e in lib if e.get("case") == cid and e.get("cycle") == cycle), None)
@@ -246,7 +246,7 @@ def new_event_types(cid: str) -> List[dict]:
     out = []
     for s in store.event_ids(cid):
         k = (s["p"].lower(), int(s["e"]))
-        if reference.use_of(s["p"], s["e"], base, known):
+        if reference.use_of(s["p"], s["e"], base, known, s):
             continue
         r = got.get(k)
         out.append({"log": s["k"], "provider": s["p"], "eid": s["e"], "n": s["n"], "er": s["er"], "wa": s["wa"],
@@ -541,17 +541,24 @@ def version() -> Optional[int]:
 
 
 def mark(cid: str) -> Optional[str]:
-    """Another one once the AI, an engineer or the learning has said something new about this case; None when it was deleted."""
+    """Another one once the AI or an engineer has said something new about this case; None when it was deleted. Not what LENS learns
+    of unknown events (learned_mark): that comes every few seconds for minutes after an analysis, and changes nothing the case shows."""
     if not os.path.isfile(os.path.join(store._dir(cid), "result.json")):
         return None
-    out = []
-    for p in (os.path.join(store._dir(cid), "result.json"), os.path.join(store._dir(cid), "ai.json"),
-              os.path.join(_ai_dir(), "library.json"), known.path(), catalog.learned_path()):
-        try:
-            out.append(f"{os.stat(p).st_mtime_ns:x}")
-        except OSError:
-            out.append("0")
-    return "-".join(out + [str(version())])
+    return "-".join([_changed(p) for p in (os.path.join(store._dir(cid), "result.json"), os.path.join(store._dir(cid), "ai.json"),
+                                           os.path.join(_ai_dir(), "library.json"), known.path())] + [str(version())])
+
+
+def learned_mark() -> str:
+    """Another one once LENS learned something of an unknown event, or an engineer decided about one: the Learning tab shows it."""
+    return _changed(catalog.learned_path())
+
+
+def _changed(path: str) -> str:
+    try:
+        return f"{os.stat(path).st_mtime_ns:x}"
+    except OSError:
+        return "0"
 
 
 def model_card() -> dict:

@@ -19,11 +19,10 @@ from __future__ import annotations
 import re
 from typing import Dict, List, Optional
 
-from . import ai, brief, catalog, decision, issues, reference
+from . import ai, brief, catalog, decision, issues, people, reference
 from .confidence import explain as why_confidence
 from .confidence import percent
 from .engine import account_kind, last_sign
-from .report import _PROFILE
 
 VERDICTS = ("shutdown", "restart", "hard", "sleep", "unknown")
 CAUSES = ("drive", "software", "user", "power", "unknown")
@@ -41,7 +40,7 @@ STATUS_LINE = re.compile(r"\s*\([^()]*\)$")
 # ------------------------------------------------------------------ masking
 class Masker:
     """Replaces the PC's name, people's accounts and the drives' serial numbers with [PC-1], [USER-1], [SERIAL-1] ...,
-    and a profile folder (C:\\Users\\<name>) with C:\\Users\\[USER]."""
+    and a profile folder (C:\\Users\\<name>) with C:\\Users\\[USER]. Whose names those are: lens/people.py."""
 
     def __init__(self, result: dict, on: bool = True):
         self.on, self.pairs = bool(on), []
@@ -62,20 +61,28 @@ class Masker:
             u = ((it.get("software") or {}).get("initiator") or {}).get("user")
             if u and account_kind(u) == "user":
                 add(u, "USER")
+        host = str(result.get("computer") or "").split(".")[0]     # Windows logs it with its domain, the events' fields have it without
+        alone = [(host, "[PC-1]")] if len(host) >= 3 and host.lower() not in people.words() else []
+        pats = sorted(self.pairs + [x for x in alone if all(host.lower() != r.lower() for r, _ in self.pairs)], key=lambda p: -len(p[0]))
+        self.pats = [(re.compile(r"(?<![\w-])" + re.escape(r) + people.END, re.I), t) for r, t in pats]
+        for a in people.of(result):              # the other people the events name
+            add(a, "USER")
         self.pairs.sort(key=lambda p: -len(p[0]))
-        self.pats = [(re.compile(r"(?<![\w-])" + re.escape(r) + r"(?![\w-])", re.I), t) for r, t in self.pairs]
+        stands = {r.lower(): t for r, t in self.pairs}
+        self.names = people.Names([r for r, t in self.pairs if t.startswith("[USER-")], lambda who: stands.get((who or "").lower()) or "[USER]")
 
     def __call__(self, text: str) -> str:
         if not self.on:
             return text
+        text = self.names(text)
         for p, t in self.pats:
             text = p.sub(t, text)
-        return _PROFILE.sub(lambda m: m.group(1) + "[USER]", text) if "\\" in text else text
+        return people.PROFILE.sub(lambda m: m.group(1) + "[USER]", text)
 
     def legend(self, text: str) -> List[list]:
         """[token, what it stands for] for the tokens in a question - shown on this PC only, never sent."""
         out = [[t, r] for r, t in self.pairs if t in text]
-        return out + ([["[USER]", "a profile folder's name"]] if self.on and "\\[USER]" in text else [])
+        return out + ([["[USER]", "a person's account, SID, e-mail address or profile folder"]] if self.on and "[USER]" in text else [])
 
 
 # ------------------------------------------------------------------ helpers
@@ -256,11 +263,12 @@ def cycle_block(it: dict, rows: Dict[int, dict] = None):
     app_list(sw.get("before"), True)
     rest = sorted((x for x in issues.loose(it) if x.get("ago_s") is not None), key=lambda x: -x["ago_s"])
     if rest:
-        out.append(f"\nOTHER EVENTS before {off} - those that go with the failures, and warnings and errors LENS has no rule for (counted under ISSUES BY NAME)")
+        out.append(f"\nOTHER EVENTS before {off} - those that go with the failures, and warnings and errors LENS has no rule for (counted under ISSUES BY NAME)"
+                   + ("; and the last of each kind that the drive logged in the days before" if it.get("days") else ""))
         for x in rest:
             r = (rows or {}).get(x["idx"]) or {}
             line({"idx": x["idx"]}, [f"{-x['ago_s']:+.1f} s", _level(r) if r else "", f"{_prov(x['provider'])} {x['eid']}", x["name"],
-                                     _clip(r.get("msg") or r.get("text"))])
+                                     _clip(r.get("msg") or r.get("text")), next((issues.counted(y) for y in it.get("days") or [] if y["idx"] == x["idx"]), "")])
     app_list(sw.get("after"), False)
     return out, tags, by_idx
 
@@ -347,7 +355,7 @@ def check_review(answer: str, q: dict) -> dict:
 
 
 # ------------------------------------------------------------------ explain: the event learner
-def lens_knows(provider: str, eid: int, cfg: dict = None) -> dict:
+def lens_knows(provider: str, eid: int, cfg: dict = None, row: dict = None) -> dict:
     """What LENS's reference says of an event ID, and what LENS uses it for: never sent, shown beside the AI's answer."""
     cfg = cfg or catalog.load_config()
     p = (provider or "").lower()
@@ -356,7 +364,7 @@ def lens_knows(provider: str, eid: int, cfg: dict = None) -> dict:
         if p in provs.lower().split("|") and eid in reference._ids(ids):
             title, text = t, x
             break
-    return {"title": title, "text": text, "use": reference.use_of(provider, eid, cfg)}
+    return {"title": title, "text": text, "use": reference.use_of(provider, eid, cfg, row=row)}
 
 
 def explain(result: dict, row: dict, example: dict = None, mask: bool = True, again: bool = False) -> dict:
@@ -386,7 +394,7 @@ Go by what Windows says above and by what is documented for this provider. drive
 a storage drive, its driver, its link or its file system. If you do not know this event, say what its text shows and give a
 confidence below 0.5. Do not guess a problem.""" + (SECOND if again else ""))
     return {"prompt": prompt, "masked": m.legend(body), "event": {"log": row.get("k"), "provider": row["p"], "eid": row["e"]},
-            "lens": lens_knows(row["p"], int(row["e"]))}
+            "lens": lens_knows(row["p"], int(row["e"]), row=row)}
 
 
 # asked again: worded so that the answer is worked out afresh, not repeated

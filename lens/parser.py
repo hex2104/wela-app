@@ -160,10 +160,23 @@ def parse_xml_text(text: str, source: str, partial: bool = False, tick=None) -> 
     return _parse_pieces((text[i:i + _PIECE] for i in range(0, len(text), _PIECE)), source, partial, tick, len(text))
 
 
-def parse_xml_file(path: str, tick=None) -> List[Event]:
-    """Parse an XML log file a piece at a time: the whole file is never in memory."""
+def parse_xml_file(path: str, tick=None, into: List[Event] = None) -> List[Event]:
+    """Parse an XML log file a piece at a time: the whole file is never in memory. into: see _parse_pieces."""
     with open(path, "r", encoding="utf-8-sig", errors="replace") as fh:
-        return _parse_pieces(iter(lambda: fh.read(_PIECE), ""), path, tick=tick, total=os.path.getsize(path))
+        return _parse_pieces(iter(lambda: fh.read(_PIECE), ""), path, tick=tick, total=os.path.getsize(path), into=into)
+
+
+def _parse_xml(path: str, tick=None) -> Tuple[List[Event], str, str]:
+    """-> (events, reader, why it ends too early: "" for a whole file), as parse_evtx. An export that was cut short, or is damaged part
+    way, still gives everything before that place."""
+    events: List[Event] = []
+    try:
+        parse_xml_file(path, tick, into=events)
+    except ET.ParseError as exc:
+        if not events:                    # no log at all
+            raise
+        return events, "xml", f"its events can't be read past this point ({exc})"
+    return events, "xml", ""
 
 
 def _parse_pieces(pieces: Iterator[str], source: str, partial: bool = False, tick=None, total: int = 0,
@@ -458,12 +471,9 @@ def _load(paths: Iterable[str], progress=None) -> Tuple[List[Event], List[dict],
         xml = f.lower().endswith(".xml")
         read.tick(k, 0, 0.0 if xml else None)
         try:
-            if xml:
-                evs, info["reader"] = parse_xml_file(f, lambda n, frac: read.tick(k, n, frac)), "xml"
-            else:
-                evs, info["reader"], cut = parse_evtx(f, lambda n, frac: read.tick(k, n, frac))
-                if cut:                        # damaged: what could be read of it, up to when
-                    info.update(cut=cut, until=iso(max(evs, key=lambda e: e.ts).time))
+            evs, info["reader"], cut = (_parse_xml if xml else parse_evtx)(f, lambda n, frac: read.tick(k, n, frac))
+            if cut:                            # damaged: what could be read of it, up to when
+                info.update(cut=cut, until=iso(max(evs, key=lambda e: e.ts).time))
             info["events"] = len(evs)
             info["messages"] = sum(1 for e in evs if e.msg)
             info["channels"] = sorted({e.channel for e in evs})

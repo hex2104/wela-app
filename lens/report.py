@@ -15,7 +15,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 from xml.sax.saxutils import escape
 
-from . import brief, engine, issues
+from . import brief, engine, issues, people
 from .confidence import explain, percent
 from .engine import ACCOUNT_LABELS, account_kind
 
@@ -73,42 +73,17 @@ def scope_text(result: dict) -> str:
     return f"{len(ids):,} of {sel['of']:,} power cycles" + (f": {shown}" if ids else "")
 
 # ----------------------------------------------------------------- people's names stay on the PC
-HIDDEN = "[user account]"
-_PROFILE = re.compile(r"(?i)(\\users\\)[^\\/\s\"'()]+")
-
-
 def redact(result: dict) -> dict:
-    """A copy of the result for an export that leaves the PC: a user account named in a shutdown request becomes
-    "[user account]" wherever it appears, and so does a profile folder in a path (C:\\Users\\<name>\\...). A claim
-    needs to know that a user shut the PC down, not who. Windows' own accounts (SYSTEM, services) are no person: kept."""
-    names = set()
-    for it in result.get("items", []):
-        init = (it.get("software") or {}).get("initiator") or {}
-        u = (init.get("user") or "").strip()
-        if u and (init.get("account_kind") or account_kind(u)) == "user":
-            names.add(u)
-    pats = [(n, re.compile(r"(?<![\w.\\-])" + re.escape(n) + r"(?![\w.-])")) for n in sorted(names, key=len, reverse=True)]
-
-    def clean(v):
-        if isinstance(v, str):
-            for n, p in pats:
-                if n in v:
-                    v = p.sub(HIDDEN, v)
-            return _PROFILE.sub(lambda m: m.group(1) + HIDDEN, v) if "\\" in v else v
-        if isinstance(v, list):
-            return [clean(x) for x in v]
-        if isinstance(v, dict):
-            return {k: clean(x) for k, x in v.items()}
-        return v
-
-    out = clean(result)
+    """A copy of the result for an export that leaves the PC, without people's names (lens/people.py). A claim needs to know that a
+    user shut the PC down, not who."""
+    out = people.cleaner(result)(result)
     out["account_names"] = "hidden"
     return out
 
 
 def _account(init: dict) -> str:
     u = init.get("user") or ""
-    if not u or u == HIDDEN:
+    if not u or u == people.HIDDEN:
         return u
     label = init.get("account_label") or ACCOUNT_LABELS.get(account_kind(u), "")
     return f"{u} · {label}" if label else u
@@ -119,6 +94,11 @@ def _fmt(ts_iso, offset_min=0):
         return ""
     t = datetime.strptime(ts_iso[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
     return (t + timedelta(minutes=offset_min)).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _when(it: dict, offset_min: int = 0) -> str:
+    """The time a power cycle goes by, as in the app's list: when the PC was started (a sleep: when it went to sleep)."""
+    return _fmt(it.get("time"), offset_min) if it["type"] == "sleep" else _fmt(it.get("start_time"), offset_min) or "before the log begins"
 
 
 def _tz_label(offset_min):
@@ -616,7 +596,7 @@ def _cycles_html(result: dict, offset_min: int, tz: str) -> list:
         drive = (_chip(ds.replace(" ", ""), ds) + f" {sam}" + (f"<div class='small'>{e(cause)}</div>" if cause else "")
                  + (f"<div class='small'>{e(drv['effect_label'])}</div>" if drv.get("effect_label") else ""))
         swc = f"<b>{e(sw.get('label', ''))}</b><div class='small'>{e(sw.get('strength_label') or '')}</div>" if sw and not sleep else ""
-        rows_.append(f"<tr{_SAM if sam else ''}><td class='cid'>{it['id']}</td><td>{_fmt(it.get('time'), offset_min)}</td>"
+        rows_.append(f"<tr{_SAM if sam else ''}><td class='cid'>{it['id']}</td><td>{_when(it, offset_min)}</td>"
                      f"<td>{_chip(it['type'], TYPE_LABEL.get(it['type'], it['type']))} {e(it.get('subtype') or '')}"
                      f"<div class='small'>{e(off)}</div>{flags}</td><td>{drive}</td><td>{swc}</td>"
                      f"<td><b>{percent(it)}</b><div class='small'>{e(it.get('confidence_short') or '')}</div></td></tr>")
@@ -653,7 +633,7 @@ def _ai_html(result: dict, offset_min: int, tz: str, summary: bool = True) -> li
         cls = {"agree": "healthy", "partial": "restart", "confirmed": "healthy"}.get(d.get("status"), "info")
         tag = "" if d.get("status") == "review" else _chip(cls, cols["AI decision"])   # they differ: who said what
         said_by = f"{tag}<div class='small'>{e(_voices(a, cols))}</div>" if not a.get("sleep") else "<div class='small'>A sleep: no cause to decide</div>"
-        rows_.append(f"<tr><td class='cid'>{it['id']}</td><td>{_fmt(it.get('time'), offset_min)}</td>"
+        rows_.append(f"<tr><td class='cid'>{it['id']}</td><td>{_when(it, offset_min)}</td>"
                      f"<td>{said_by}</td>"
                      f"<td>{e(_plain(cols['What the AI says'])) or '<span class=small>Not read by the AI</span>'}</td><td>{e(cols['Engineer'])}</td></tr>")
     out.append(_table(["ID", f"When ({tz})", "Decision", "What the AI says", "Engineer"], rows_, [6, 15, 29, 34, 16])
@@ -699,10 +679,9 @@ def _detail_html(it: dict, result: dict, offset_min: int, tz: str) -> str:
         if sleep else
         [("Went off", f(seen) + (f" ({how})" if how else "") if seen else early), ("Clean stop logged", f(it.get("stop_time")) or "none"),
          ("Off for", "not in the log" if it.get("gap") == "?" else it.get("gap")),
-         ("Next start", f(it.get("boot_time")) + ("" if it.get("boot_logged", True) else " (the start itself is not logged)")),
          ("Boot type", it.get("boot_type") or "not logged")])
     out = [f"<div class='cy'><h3><span class='cid'>{it['id']}</span>{_chip(it['type'], TYPE_LABEL.get(it['type'], it['type']))}"
-           f"{e(it.get('subtype') or '')}<span class='small'>{f(it.get('time'))} {tz} &middot; {'no verdict' if it['type'] == 'unknown' else percent(it) + ' confidence'}</span></h3>",
+           f"{e(it.get('subtype') or '')}<span class='small'>{_when(it, offset_min)}{'' if not sleep and not it.get('start_time') else ' ' + tz} &middot; {'no verdict' if it['type'] == 'unknown' else percent(it) + ' confidence'}</span></h3>",
            "<div class='kv'>" + "".join(f"<span><i>{k}</i> {e(str(v))}</span>" for k, v in kv if v) + "</div>"]
     off, on = ("before sleep", "after wake") if sleep else ("before power-off", "after boot")
     a = _ai_of(result, it["id"])
@@ -854,7 +833,7 @@ def _quality_html(result: dict, offset_min: int) -> list:
     if integ.get("filtered"):
         notes.append(FILTERED_LOG)
     for x in integ.get("cut_files") or []:
-        notes.append(f"{x['file']} is damaged: Windows could read {x['events']:,} events of it, up to {_fmt(x.get('until'), offset_min)}. "
+        notes.append(f"{x['file']} is damaged or cut short: {x['events']:,} events of it could be read, up to {_fmt(x.get('until'), offset_min)}. "
                      "What came after that is missing")
     for x in integ.get("unreadable_files") or []:
         notes.append(f"{x['file']} could not be read: {x['error']}")

@@ -1066,6 +1066,25 @@ class ChosenExports(unittest.TestCase):
         out = pdf.html_to_pdf(report.to_html(report.select(self.r, ["T5"])))
         self.assertTrue(out.startswith(b"%PDF"))
 
+    def test_the_pdf_browser_is_kept_off_the_network(self):
+        """A browser asks its maker's servers for this and that whenever it starts: the one that prints a claim's report must not."""
+        from unittest import mock
+
+        from lens import pdf
+        asked = []
+
+        def run(args, **_):
+            asked.extend(args)
+            with open(next(a for a in args if a.startswith("--print-to-pdf=")).split("=", 1)[1], "wb") as fh:
+                fh.write(b"%PDF" + b" " * 100)
+        html = report.to_html(self.r)
+        with mock.patch.object(pdf, "browser", lambda: "a browser"), mock.patch.object(pdf.subprocess, "run", run):
+            self.assertTrue(pdf.html_to_pdf(html).startswith(b"%PDF"))
+        for switch in ("--host-resolver-rules=MAP * ~NOTFOUND", "--no-proxy-server", "--disable-background-networking", "--disable-component-update"):
+            self.assertIn(switch, asked)
+        self.assertTrue(asked[-1].startswith("file:"), asked[-1])
+        self.assertNotRegex(html.decode(), r"(?i)(?:src|href)=[\"']?https?:|url\([\"']?https?:|@import")       # and the report asks for nothing
+
     def test_export_over_the_local_api(self):
         import threading
         import urllib.error

@@ -86,24 +86,25 @@ function decWhyShort(x) {
    row of the case summary (briefHtml in app.js), what CodeMate makes of the counted rows above it.
    The server writes it once, in the background, as soon as the case is analysed (or first opened, if the AI was not
    connected then) and keeps it with the case: opening the case again only reads it. While it is being written the card
-   asks every 3 s. Write again asks for a new one. */
-const OVS = { for: null, st: null, poll: null };
+   asks every 3 s. Write again asks for a new one. ask: somebody said something of the case since (briefAgain), so the
+   server is asked once more, with the summary left standing meanwhile. */
+const OVS = { for: null, st: null, poll: null, ask: false };
 function ovSummary(again) {
   const cid = S.c?.id, key = `${cid}|${S.c?.generated}`; if (!$("#ovAI") || !cid) return;   // a new analysis: a new summary
   const kept = OVS.for === key && OVS.st;
-  if (kept) ovDraw(); else $("#ovAI").innerHTML = ovShell('<span class="muted small">Loading…</span>');
-  if (kept && OVS.st.state === "done" && !again) return;   // kept with the case: nothing to ask
+  if (kept) ovDraw(); else put($("#ovAI"), ovShell('<span class="muted small">Loading…</span>'));
+  if (kept && OVS.st.state === "done" && !again && !OVS.ask) return;   // kept with the case: nothing to ask
   clearTimeout(OVS.poll);
   const req = again ? api("/api/ai/summary/again", { method: "POST", body: JSON.stringify({ case: cid }) })
     : api(`/api/cases/${encodeURIComponent(cid)}/ai/summary`);
   req.then((st) => {
     if (S.c?.id !== cid) return;
     const was = OVS.for === key ? OVS.st?.state : null;
-    OVS.for = key; OVS.st = { ...st, t0: Date.now() - (st.seconds || 0) * 1000 };
+    OVS.for = key; OVS.ask = false; OVS.st = { ...st, t0: Date.now() - (st.seconds || 0) * 1000 };
     ovDraw();
     if (st.state === "writing") OVS.poll = setTimeout(() => { if ($("#ovAI") && S.c?.id === cid) ovSummary(); }, 3000);
     else if (was === "writing" && st.summary && DEC.for === cid && DEC.view) { DEC.view.summary = st.summary; decRedraw(); }
-  }).catch((e) => { if (S.c?.id === cid && $("#ovAI")) $("#ovAI").innerHTML = ovShell(`<span class="muted small">${esc(e.message)}</span>`); });
+  }).catch((e) => { if (S.c?.id === cid && $("#ovAI") && (again || !kept || OVS.st?.state !== "done")) put($("#ovAI"), ovShell(`<span class="muted small">${esc(e.message)}</span>`)); });
 }
 const ovShell = (body, side = "") => `<div class="ovai-b">${body}</div>${side ? `<div class="ovai-h">${side}</div>` : ""}`;
 function ovDraw() {
@@ -122,7 +123,7 @@ function ovDraw() {
   } else {
     body = `<span class="muted small" title="${esc(st.why || "")}">Not connected. Everything above is worked out without it.</span> ${teamAdmin() ? '<button class="lnk" data-ov="conn">Connect ›</button>' : ""}`;
   }
-  box.innerHTML = ovShell(body, side);
+  put(box, ovShell(body, side));
   box.classList.toggle("off", !text && st.state !== "writing");
   box.onclick = async (e) => {
     const b = e.target.closest("[data-ov]"); if (!b) return;
@@ -143,6 +144,7 @@ function ovDraw() {
 function aiCycleSec(it) {
   const box = $("#aiSec"); if (!box) return;
   box.dataset.id = it.id;
+  if (!AI.st?.ready) aiLook().then(() => { if (AI.st?.ready) refreshCycleSec(); });      // connected meanwhile
   decLoad().then(() => fillCycleSec(it.id))
     .catch((e) => { if (box.isConnected) box.innerHTML = `<div class="aib"><div class="muted small">${esc(e.message)}</div></div>`; });
 }
@@ -303,9 +305,9 @@ async function decAsk(cycle) {
   const tick = setInterval(() => { const c = $("#decClock2"); if (c && DEC.busy) c.textContent = fmtDur((Date.now() - DEC.busy.t0) / 1000); }, 500);
   try {
     const r = await api("/api/ai/ask", { method: "POST", body: JSON.stringify({ task: "review", case: cid, cycle, job }) });
-    if (!r.ok) toast(`AI: ${r.error || "no answer"}`);
+    if (!r.ok) { toast(`AI: ${r.error || "no answer"}`); aiLost(r.error || "no answer"); }
     else if (DEC.for === cid) decSet(r.row);
-  } catch (e) { toast(e.data?.cancelled ? "Stopped" : e.message); }
+  } catch (e) { toast(e.data?.cancelled ? "Stopped" : e.message); if (!e.data?.cancelled) aiLost(e.message); }
   finally { clearInterval(tick); DEC.busy = null; }
   decRedraw();
 }
@@ -325,6 +327,7 @@ async function decAskQ(id, text) {
       : { role: "assistant", content: "", error: r.error || "No answer" });
   } catch (e) { turns.push({ role: "assistant", content: "", error: e.data?.cancelled ? "Stopped" : e.message }); }
   finally { clearInterval(tick); DEC.busy = null; }
+  aiLost(turns[turns.length - 1].error);
   fillCycleSec(id);
 }
 async function decCancel() {
@@ -366,7 +369,8 @@ async function decNameIt(id) {
 /* the Summary's picker: the case's shutdowns (sleeps are not judged), many, kept while the case is open */
 function decSumPicker() {
   if (DEC.cp?.case !== S.c.id) DEC.cp = { case: S.c.id, key: "sum", multi: true, q: "", f: "all", sel: new Set() };
-  DEC.cp.items = DEC.view.items.map((x) => ({ id: x.id, type: x.type, time: x.time, subtype: x.subtype,
+  const by = new Map(S.c.items.map((x) => [x.id, x]));
+  DEC.cp.items = DEC.view.items.map((x) => ({ id: x.id, type: x.type, time: startOf(by.get(x.id) || x), subtype: x.subtype,
     extra: decMini(x.decision) }));
   return DEC.cp;
 }
@@ -428,7 +432,7 @@ function decSumResHtml() {
     ${res.summary ? `${aiMd(pick(res.summary), null, res.summary.masked)}${meta(res.summary)}` : ""}
     <div class="sum-cards">${rows.map((x) => {
       const t = decText(x.reviewer);
-      return `<div class="sum-c" data-id="${esc(x.id)}"><div class="sum-c-h"><b class="mono">${esc(x.id)}</b>${chip(x.type)}<span class="muted small">${fmt(x.time, false)}</span><span class="spacer"></span>${decChip(x.decision)}</div>
+      return `<div class="sum-c" data-id="${esc(x.id)}"><div class="sum-c-h"><b class="mono">${esc(x.id)}</b>${chip(x.type)}<span class="muted small">${fmt(startOf(S.c.items.find((i) => i.id === x.id) || x), false)}</span><span class="spacer"></span>${decChip(x.decision)}</div>
         ${t ? aiMd(t, decRefs(x.reviewer), x.reviewer.masked) : `<div class="muted small">${x.reviewer ? "The AI's answer could not be checked" : "Not read by the AI"}</div>`}
         <button class="lnk" data-open="${esc(x.id)}">Open ${esc(x.id)} ›</button></div>`;
     }).join("")}</div></div>`;

@@ -145,7 +145,7 @@ letting the port through is yours to do. A guide to print is in `docs/src/LENS-f
 | **Cases** | are the team's: everybody sees and opens them (**Everyone** / **Mine**). Who analysed one, or an admin, can delete it |
 | **Two answers for one power cycle** | the second person is shown the first one's answer before anything is replaced, and the earlier ones are kept. The same goes for the name of an issue |
 | **The AI** | one line too: one question at a time, people before LENS's own summaries |
-| **What a colleague did** | is on every open page within 12 seconds, without a reload |
+| **What a colleague did** | is on every open page within 12 seconds, without a reload: the page asks LENS one small question, "anything new?". The AI is not asked, and a case's AI parts are read again only when somebody said something new about it |
 
 ### One model for everybody
 
@@ -305,7 +305,9 @@ Below it come the drive, the apps and updates, and at the end the confidence wit
 
 - **No case data before the test.** The connection test asks the AI to read a file LENS puts in the proxy's empty
   `workdir/`; case data is sent only if it cannot, and the test runs again when the proxy changes.
-- **Masked:** the PC's name, people's accounts, drive serial numbers and profile folders become `[PC-1]`, `[USER-1]` ...
+- **Masked:** the PC's name, drive serial numbers and people become `[PC-1]`, `[SERIAL-1]`, `[USER-1]` ... People are found wherever an event
+  names one (`lens/people.py`): an account with its domain or without, a SID, an e-mail address, a profile folder. What you type into a
+  question yourself goes as you typed it.
 - **How a question travels:** an OpenAI chat request with LENS's instructions as the system message; tasks that must
   answer in JSON (review, event learner, summary, test) ask for JSON mode at temperature 0.2; headers `X-Lens-Task` and
   `X-Lens-Timeout-S` name the task and how long LENS waits (180 s); Cancel closes the connection and the proxy aborts.
@@ -356,7 +358,7 @@ It has not learned from real claims yet.
 ## How power cycles are identified
 
 1. **Merge** all logs into one UTC timeline. Check coverage per log, gaps in record IDs, cleared and filtered logs, damaged
-   files and clock changes.
+   files and clock changes. A log that was damaged or cut short, `.evtx` or `.xml`, is read up to that place, and LENS says where it ends.
 2. **Find every start.** Kernel-General 12, EventLog 6005 / 6009 and Kernel-Boot 27 that follow one another with no stop or
    sleep between them are one start, also when a slow PC writes them minutes apart. A start whose own events are lost is
    still found when Windows logs 41 or 6008 (which it only does right after one), or logs anything at all after it had
@@ -392,6 +394,10 @@ It has not learned from real claims yet.
    *healthy / slow / reset / error / missing*. Information events are its **normal activity**: listed, but they don't
    change the label. NTFS 98 logged as Information ("Volume C: is healthy", at every start) is normal activity; logged
    as an error it is "volume needs repair".
+   - **A driver LENS does not know by name**, such as AMD's `rcraid` or Intel's `iaVROC`, counts where its warning is about a storage port
+     (`\Device\RaidPort0`). Not those of USB drives, network drives and virtual disks.
+   - **Storport's own summaries** (504, 505, 506) are Information whatever they count, so LENS reads their counters: read and write errors,
+     timeouts, resets, and requests that took 10 s or longer count as a warning. When they happened is not in the summary, and LENS says so.
 7. **What was logged before it.** For hard shutdowns and undetermined power cycles LENS says what the drive logged in those 60 s, never
    that it was the cause: **Drive errors** (a reset, an error or a surprise removal, or a crash code whose Microsoft page names
    storage), **Hardware errors** (WHEA), slow I/O and warnings, or **No drive problem logged**. The last one is no proof that
@@ -402,6 +408,15 @@ It has not learned from real claims yet.
      name no storage.
    - **Disk events 153, 129, 51 and 11** hold the failed command and its status as raw bytes. LENS decodes them: *Write: no
      answer in time*.
+   - **What Windows can only log after the restart** is told with the failure before it: a fatal hardware error (WHEA), and the reset by the
+     PC's hardware watchdog (Kernel-Power 142). Some PCs log the same old hardware error at every start: that one tells nothing.
+   - **The 7 days before.** What the drive logged in those days stands beside the verdict, with how often it came in the rest of the log:
+     *I/O retried ×20, the last one 27 h before it went off*. What comes all the time is left out.
+   - **What was new before the first failure.** When a PC had worked and then began to fail, LENS names what was installed or updated in the 7
+     days before its first hard shutdown (`lens/changes.py`): the drive's firmware, Windows, drivers, updates, services, software. Virus
+     definitions, Store apps and whatever is installed again and again are left out.
+
+   The last two never change a verdict or its score, and LENS does not say that they were the cause.
 8. **Which drive?** Every storage event is tied to a physical drive, and how is shown next to it:
 
    | Basis | How | Shown as |
@@ -571,7 +586,7 @@ many seconds the analysis took and how many of them were reading.
 
 A saved case keeps its events in compressed blocks of 256 with a small index (`events.jsonl.gz` stays one ordinary gzip
 file): an open case holds only the index, and each request decodes just the blocks it needs. A case saved by an earlier
-version still opens; LENS then offers to analyse it again, because its scores have no reasons yet.
+version still opens as it was; where today's rules say more, LENS offers to analyse it again.
 
 ## Security
 
@@ -587,7 +602,8 @@ version still opens; LENS then offers to analyse it again, because its scores ha
   part of a command, and text that a spreadsheet would run as a formula is marked as text in the CSV export.
 - **No secrets in the code or its history.** Passwords are never stored or logged; sessions are kept as hashes. A test looks for
   keys and tokens in every file.
-- **Reports leave out people's account names** unless you tick them.
+- **Reports leave out people's account names** unless you tick them, wherever the log or the AI names them. Kept: the engineers who
+  answered. The browser that prints a PDF is kept off the network: it looks up no address, not even its maker's.
 
 `tests/test_security.py` and `tests/test_team.py` try each of these.
 
@@ -610,6 +626,10 @@ is none. What is only inferred is marked.
 | Which crash codes point at the drive, and what 0x7A's and 0x77's parameters say | each code's own page under [Microsoft: bug check codes](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/bug-check-code-reference2) |
 | 41 with code 0 is no proof that Windows did not crash; volmgr 46 means no crash dump was set up | [Microsoft: event ID 41](https://learn.microsoft.com/en-us/troubleshoot/windows-client/performance/event-id-41-restart), [event ID 46](https://learn.microsoft.com/en-us/troubleshoot/windows-server/performance/event-id-46-start-a-computer) |
 | **Inferred:** volmgr 161 (writing the dump failed) means Windows had crashed | its own text, and [Microsoft](https://learn.microsoft.com/en-us/troubleshoot/windows-server/performance/memory-dump-file-options) names a Stop error as the only reason to write a dump. No page explains 161 itself |
+| Disk 158, two disks with the same ID, has no impact. The Virtual Disk Service's event 1 can be ignored | Microsoft: [event 158](https://learn.microsoft.com/en-us/troubleshoot/windows-client/backup-and-storage/event-id-158-for-identical-disk-guids), [VDS event 1](https://learn.microsoft.com/en-us/previous-versions/troubleshoot/windows-server/vds-basic-provider-event-id-1) |
+| Windows logs a fatal hardware error after the restart: the hardware keeps its record until then | [Microsoft: error record persistence](https://learn.microsoft.com/en-us/windows-hardware/drivers/whea/error-record-persistence-mechanism). That Kernel-Power 142 is the watchdog's reset is its own message text |
+| What was installed: MsiInstaller 1033, 1036 and 11707, and which results mean that it worked. Windows Update 19, Servicing 2, UserPnp 20001, Service Control Manager 7045, Kernel-General 12 | Microsoft: [Windows Installer's events](https://learn.microsoft.com/en-us/windows/win32/msi/event-logging), [its results](https://learn.microsoft.com/en-us/windows/win32/msi/error-codes); the others by their own message texts |
+| **LENS's own limits, from no source:** 10 s for a stuck request, 7 days before a failure (`stuck_io_s`, `days_before` in `lens/catalog.py`) | chosen for LENS. Change them in `lens_config.json` |
 | Disk 153: a request failed and was retried. 129: the drive did not answer and was reset | Microsoft's debugging team: [153](https://learn.microsoft.com/en-us/archive/blogs/ntdebugging/interpreting-event-153-errors), [129](https://learn.microsoft.com/en-us/archive/blogs/ntdebugging/understanding-storage-timeouts-and-event-129-errors) |
 | RADAR is Windows' own diagnosis of memory leaks: its Memory Leak Diagnoser "provides information about applications that are diagnosed as having memory leaks" | [Microsoft: Resource Exhaustion Detection and Resolution](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-server-2008-r2-and-2008/cc774661(v=ws.10)) |
 | **Not documented:** the event name `RADAR_PRE_LEAK_64` itself | [a user's log](https://learn.microsoft.com/en-us/answers/questions/3873924/radar-pre-leak-64) shows it as an Information event whose first field is the app. That a leak goes on until memory runs out is only said when event 2004 is there too |
@@ -653,6 +673,9 @@ Windows):
 - Every number in the Overview's bullets and in a comparison is counted again from the events.
 - Issues: every pair of signs with every kind of crash, and hundreds of random failures; the rules' verdict and LENS's sentence never say
   different things.
+- Quiet and late signs, the days before, and what was new before the first failure (`tests/test_signs.py`, `tests/test_changes.py`), each also with
+  a log that has the event and must not count it.
+- No person's name in a question to the AI or in any export, also cut short, in Korean, or in what the AI answered (`tests/test_people.py`).
 - Events LENS has no rule for: 400 simulated PCs, each with about 170 kinds of event that mean nothing. LENS wrongly called one a sign on 3 of them.
   An event put before the hard shutdowns on purpose was found on all 320 that had enough failures to compare. The tests repeat this on 40 PCs.
 - LENS for a team: [six people at the same moment](#measured), sign-ins, the list, uploads, the line, two answers at once, trainings while
@@ -686,16 +709,19 @@ lens/
   reference.py         what each event ID means (References tab, a click on an ID)
   engine.py            timeline, integrity, starts, sessions, classification, sleep, drive identity +
                        correlation, software trigger, the check against Windows' uptime counter
-  codes.py             crash codes, their parameters and disk events' raw bytes, as Microsoft documents them
+  codes.py             crash codes, their parameters, disk events' raw bytes and Storport's summaries, as Microsoft documents them
+  bugchecks.py         Windows' own name for every crash code
   confidence.py        why each score is what it is: the reasons, in words
   issues.py            what went wrong, by name; how it lines up with the failures; what was logged, in a sentence
   update.py            update-lens.cmd: the newest version by Git, or the one before
   data.py              where the cases, the answers, the model and the settings are: LENS-data, outside the program
   patterns.py          any event that goes with the failures, whatever its level: what LENS has no rule for
+  changes.py           what was installed or updated in the days before the first failure
   known.py             what the team knows of an issue: its name, its ticket, whose problem, on how many PCs
   brief.py             the case in bullets (Overview, reports), counted from the analysis, without an AI
   compare.py           a failed power cycle beside one that passed
   report.py, pdf.py    PDF / HTML / Excel / CSV / JSON export (no dependencies)
+  people.py            whose names a case holds, to keep them out of the AI's questions and the exports
   ai.py                the AI connection: the CodeMate proxy (or OpenCode's program), the connection test, the log
   proxy.py             the CodeMate proxy's client: find it, its key, ask, cancel, start / stop
   ai_tasks.py          what LENS asks the AI and how each answer is checked (review, event learner, summary, chat)
@@ -718,7 +744,8 @@ tests/                 unittest suite: rules (test_engine, test_accuracy, test_c
                        truth (test_truth, with winsim.py), bullets and comparison (test_compare), reading and messages
                        (test_reading, with fake_wevtutil.py), security (test_security), the AI (test_ai, test_decisions,
                        test_learning, with fake_proxy.py and fake_opencode.py), the sign-in (test_auth, with fake_jira.py), issues by
-                       name (test_issues), events nobody told LENS about (test_patterns) and LENS for a team (test_team, test_pc)
+                       name (test_issues), events nobody told LENS about (test_patterns), quiet and late signs (test_signs), the days before
+                       (test_changes), people's names (test_people) and LENS for a team (test_team, test_pc)
 docs/src/              LENS-for-a-team.html: the guide for whoever runs LENS for a team (HTML; print command at the top). The team
                        walkthrough and the technical reference are from an earlier version: this README is the current description
 ```

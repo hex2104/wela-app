@@ -139,6 +139,9 @@ function fmtOff(s) {
 }
 /* when it went off (or to sleep) and when it came back; a case from before Dec 2026 has the last sign of life instead */
 const offOn = (x) => (x.type === "sleep" ? [x.start_ts, x.end_ts] : [x.off_ts ?? x.last_alive_ts, x.boot_ts]);
+/* the time a power cycle goes by in lists and under its title: when the PC was started (a sleep: when it went to sleep) */
+const startOf = (x) => (x.type === "sleep" ? x.time : x.start_time);
+const EARLY = "before the log begins";
 /* the power cycles around a moment: time since the boot / wake of the one before, to the power-off / sleep of the next */
 const bisect = (arr, before) => { let lo = 0, hi = arr.length; while (lo < hi) { const m = (lo + hi) >> 1; if (before(arr[m])) lo = m + 1; else hi = m; } return lo; };
 const cycLink = (x, label = `${x.id} ${TYPES[x.type].short}`) => `<a class="cyc" data-id="${esc(x.id)}" title="${esc(x.subtype)}">${esc(label)}</a>`;
@@ -396,7 +399,7 @@ function upgrade(c) {
 }
 async function openCase(id) {
   $("#main").innerHTML = '<div class="loading"><div class="spin"></div>Loading case…</div>';
-  try { S.c = upgrade(await api(`/api/cases/${encodeURIComponent(id)}`)); S.tab = "overview"; S.filter = "all"; S.v = {}; S.tl = null; renderCase(); loadCases(); watchWords(); }
+  try { await teamMark(id); S.c = upgrade(await api(`/api/cases/${encodeURIComponent(id)}`)); S.tab = "overview"; S.filter = "all"; S.v = {}; S.tl = null; renderCase(); loadCases(); watchWords(); }
   catch (e) { toast(e.message); renderHome(); }
 }
 function renderCase() {
@@ -480,15 +483,19 @@ function briefHtml(b) {
 }
 function drawBrief() {
   const box = $("#brf"), at = S.c.id;
-  loadBrief().then((b) => { if ($("#brf") === box && S.c?.id === at) { box.innerHTML = briefHtml(b); ovSummary(); } })
-    .catch((e) => { if ($("#brf") === box) box.innerHTML = `<div class="muted small">The summary could not be read: ${esc(e.message)}</div>`; });
+  loadBrief().then((b) => { if ($("#brf") === box && S.c?.id === at) { put(box, briefHtml(b)); ovSummary(); } })
+    .catch((e) => { if ($("#brf") === box) put(box, `<div class="muted small">The summary could not be read: ${esc(e.message)}</div>`); });
   box.onclick = (e) => {
     const a = e.target.closest("a.cyc"); if (a) openDetail(a.dataset.id);
   };
 }
-/* an engineer answered, or named an issue: the bullets say so too */
-function briefAgain() { S.brief = null; if (OVS.st?.state === "done") OVS.st = null; if ($("#brf")) drawBrief(); }
-const oldCase = (c) => c.items.length > 0 && !c.compared;   // from before every event was compared, issues had names, and scores their reasons
+/* an engineer answered, or named an issue: the bullets say so too. What is there stays until something else is to be said */
+function briefAgain() { S.brief = null; OVS.ask = true; if ($("#brf")) drawBrief(); }
+/* drawn only when it differs from what is there: no flicker, and a selection or a click under way stays */
+function put(box, html) { if (box.shows !== html) { box.innerHTML = html; box.shows = html; } }
+/* from before every event was compared, issues had names, and scores their reasons; or, where a power cycle failed, from before the days
+   ahead of a failure were read: the analysis notes its settings, and an earlier one had no days_before */
+const oldCase = (c) => c.items.length > 0 && (!c.compared || !("days_before" in (c.settings || {})) && c.items.some((x) => x.claim));
 /* the same logs through today's rules, into the same case (its AI reviews and engineers' answers stay) */
 async function again(a, said) {
   const id = S.c.id, was = a.textContent;
@@ -520,7 +527,7 @@ function tabOverview() {
   $("#tabBody").innerHTML = `
     <div class="tiles">${tiles.map(([k, v, l]) => `
       <div class="card tile" data-f="${k}" style="--c:${TYPES[k].color}"><div class="v">${v.toLocaleString()}</div><div class="l">${l}</div></div>`).join("")}</div>
-    ${oldCase(c) ? `<div class="flagbox info oldc">${ICON.info}<span>An earlier LENS analysed this case. <a data-again="1">Analyse it again</a> for today's rules: issues by name, any event that goes with the failures, and the reason behind every score.</span></div>` : ""}
+    ${oldCase(c) ? `<div class="flagbox info oldc">${ICON.info}<span>An earlier LENS analysed this case. <a data-again="1">Analyse it again</a> for today's rules: ${c.compared ? "they find more signs before a failure" : "issues by name, any event that goes with the failures, and the reason behind every score"}.</span></div>` : ""}
     <div class="card brf" id="brf" aria-label="Case summary"><div class="muted small">Reading the verdicts…</div></div>
     <div class="grid g2" id="ovMore">
       <div class="card"><div class="card-h"><h3>Hard shutdowns by kind</h3><span class="muted small">${n.hard} total</span></div>
@@ -637,8 +644,11 @@ const CY_SORT = [["latest", "Latest first"], ["earliest", "Earliest first"], ["o
 const cySort = () => { const v = store.get("cySort", "earliest"); return CY_SORT.some(([k]) => k === v) ? v : "earliest"; };
 /* how long it was off: a sleep's length, else last sign of life to the next boot - the Off for column */
 const offFor = (it) => (it.type === "sleep" ? it.duration_s : it.gap_s) ?? -1;
-/* the rows come in the order they happened; Longest off keeps that order among equals and puts the unknown last */
+/* the rows by their start, as the When column shows it: one from before the log begins is the first; Longest off keeps that order among
+   equals and puts the unknown last */
 function sortCycles(rows, by) {
+  const at = (it) => tsOf(startOf(it)) ?? (it.type === "sleep" ? it.time_ts : -Infinity);
+  rows.sort((a, b) => { const x = at(a), y = at(b); return x < y ? -1 : x > y ? 1 : 0; });
   if (by === "latest") return rows.reverse();
   if (by === "off") return rows.sort((a, b) => offFor(b) - offFor(a));
   return rows;
@@ -689,7 +699,7 @@ function cycleRow(it) {
   const what = whatText(it), note = it.software?.initiator?.comment;
   return `<tr class="click ${S.selected === it.id ? "sel" : ""} ${hlCycle(it) ? "samrow" : ""}" data-id="${it.id}">
     <td class="mono">${it.id}${warns.length ? `<span class="flagdot" title="${esc(warns.join("\n"))}">${ICON.warn}</span>` : ""}</td>
-    <td>${fmt(it.time)}</td>
+    <td>${startOf(it) || it.type === "sleep" ? fmt(startOf(it)) : `<span class="muted small">${EARLY}</span>`}</td>
     <td class="what" title="${esc(what + (note ? `\n${note}` : ""))}"><div class="cy-w">${chip(it.type)}<span>${esc(what)}</span></div></td>
     <td>${esc(it.type === "sleep" ? it.duration : it.gap)}</td>
     <td title="${esc(causeTip(it))}"><span class="chips">${causeCell(it)}</span></td>
@@ -701,7 +711,7 @@ function drawCycleRows() {
   const by = cySort(), rows = sortCycles(filtered(), by);
   const mark = (on, up) => (on ? `<i class="srt">${up ? "↑" : "↓"}</i>` : "");
   $("#cyN").textContent = matcher(S.v.cyQ) ? `${rows.length.toLocaleString()} found` : "";
-  pageRows($("#cyc"), `<thead><tr><th>ID</th><th data-sort="time" title="Sort by time">When (${tzLabel()})${mark(by !== "off", by === "earliest")}</th><th>What happened</th>
+  pageRows($("#cyc"), `<thead><tr><th>ID</th><th data-sort="time" title="When the PC was started, or went to sleep. Click to sort">When (${tzLabel()})${mark(by !== "off", by === "earliest")}</th><th>What happened</th>
     <th data-sort="off" title="Longest off first">Off for${mark(by === "off")}</th><th>Logged before it</th><th>Confidence, and why</th></tr></thead>`,
     rows, cycleRow, "Nothing matches this filter.");
 }
@@ -745,13 +755,13 @@ function openDetail(id) {
   const it = S.c.items.find((x) => x.id === id); if (!it) return;
   S.selected = id; $$("#cyc tr").forEach((r) => r.classList.toggle("sel", r.dataset.id === id));
   const isSleep = it.type === "sleep";
-  /* in the order it happened: the PC was started, it went off (or slept), and it was started again */
-  const early = "before the log begins", started = ["Started", it.start_time ? fmt(it.start_time) : early];
+  /* in the order it happened: the PC was started, and it went off (or slept) */
+  const started = ["Started", it.start_time ? fmt(it.start_time) : EARLY];
   const kv = isSleep
     ? [started, ["Asleep from", fmt(it.time)], ["Woke at", fmt(it.end)], ["Duration", it.duration], ["Wake source", it.wake_source || "—"], ["Kind", it.subtype]]
-    : [started, ["Went off", offOn(it)[0] == null ? early : fmt(it.time)],
+    : [started, ["Went off", offOn(it)[0] == null ? EARLY : fmt(it.time)],
        it.type === "hard" && it.off_basis && ["Time known from", it.off_basis === "heartbeat" ? "event 6008, the last time Windows noted it was running" : "the last event logged before it went off"],
-       ["Off for", it.gap === "?" ? "not in the log" : it.gap], ["Next start", fmt(it.boot_time)], ["Boot type", it.boot_type || "not logged"]].filter(Boolean);
+       ["Off for", it.gap === "?" ? "not in the log" : it.gap], ["Boot type", it.boot_type || "not logged"]].filter(Boolean);
   const failed = ["hard", "unknown"].includes(it.type) && offOn(it)[0] != null;
   const [offL, onL] = isSleep ? ["Before sleep", "After wake"] : ["Before power-off", "After boot"];
   /* before / after lists: scroll boxes that open at the end nearest the power cycle - "before" at the bottom, "after" at the top */
@@ -788,15 +798,18 @@ function openDetail(id) {
         ${swWin(sw.before, true)}${swWin(sw.after, false)}`
         : '<div class="note">Re-run the analysis to see the app, update and service events for this case.</div>'}</div>`;
   /* what LENS has no rule for: first any event that goes with the failures (lens/patterns.py), then the warnings and errors that do
-     not come as often before normal stops */
-  const rest = [...(it.issues || []).filter((x) => x.pattern && x.idx != null), ...(it.others || []).filter((x) => x.tells)];
+     not come as often before normal stops. And the last of each kind that the drive logged in the days before */
+  const days = it.days || [], rest = [...(it.issues || []).filter((x) => x.pattern && x.idx != null), ...(it.others || []).filter((x) => x.tells)];
+  rest.push(...days.filter((d) => !rest.some((x) => x.idx === d.idx)));
+  rest.push(...(it.changes || []));       /* and, for the first failure, what was installed before it */
+  const often = (x) => [...new Set([x.counted, days.find((d) => d.idx === x.idx)?.counted])].filter(Boolean).join(" · ");
   const restRow = (x, r) => evRow({ idx: x.idx, eid: x.eid, provider: x.provider, label: x.name, time: r?.time || it.time, offset_s: -x.ago_s, state: LEVEL_STATE[r?.level] || "" },
-    `${r?.text ? `<div class="wf">${esc(r.text)}</div>` : ""}<div class="muted small">${esc(x.counted || "")}</div>`, r ? stateChip(LEVEL_STATE[r.level] || "info") : "");
+    `${r?.text && !x.name.includes(r.text) ? `<div class="wf">${esc(r.text)}</div>` : ""}<div class="muted small">${esc(often(x))}</div>`, r ? stateChip(LEVEL_STATE[r.level] || "info") : "");
   const anchor = (it.evidence_found[it.evidence_found.length - 1] || it.evidence_found[0])?.idx;
   openDrawer(`
     <div class="dr-h"><div style="flex:1;min-width:0">
         <div class="row" style="gap:6px">${chip(it.type, TYPES[it.type].label)}<span class="muted small mono">${it.id}</span></div>
-        <h2>${esc(it.subtype)}</h2><div class="muted small">${fmt(it.time)} ${tzLabel()}</div></div>
+        <h2>${esc(it.subtype)}</h2><div class="muted small">${startOf(it) || isSleep ? `${fmt(startOf(it))} ${tzLabel()}` : EARLY}</div></div>
       ${wins.length ? searchBox("drQ", "dr-q") : ""}
       ${failed ? '<button class="btn small" id="drCmp" title="Set it beside a power cycle that passed">Compare</button>' : ""}
       <button class="icon-btn" id="drAI" title="What the AI makes of this ${isSleep ? "sleep" : "power cycle"}" aria-label="AI">${ICON.ai}</button>
@@ -807,7 +820,7 @@ function openDetail(id) {
       <div class="sec" id="aiSec"><div class="aib"><div class="aib-h"><span class="chip ai">AI</span><span class="muted small">Loading…</span></div></div></div>
       ${driveSec}
       ${swSec}
-      ${rest.length ? `<div class="sec"><h4>Other events before it</h4><div class="muted small" style="margin:-4px 0 8px">What goes with the failures, warnings LENS has no rule for, and the drive's from earlier. If you know one, name it in the AI card.</div>
+      ${rest.length ? `<div class="sec"><h4>Other events before it</h4><div class="muted small" style="margin:-4px 0 8px">What goes with the failures, warnings LENS has no rule for, and the drive's from earlier. ${it.changes ? "Then what was installed or updated before this first failure. " : ""}If you know one, name it in the AI card.</div>
         <div class="win"><div class="wev" id="restBox">${rest.map((x) => restRow(x)).join("")}</div></div></div>` : ""}
       ${confSec(it)}
       ${it.flags.length ? `<div class="sec"><h4>Flags</h4>${it.flags.map((f) => `<div class="flagbox ${f.severity}">${f.severity === "warn" ? ICON.warn : ICON.info}<span>${esc(f.text)}</span></div>`).join("")}</div>` : ""}
@@ -944,7 +957,7 @@ function openExport({ ids, inc, title, ai } = {}) {
       <div class="xp-note muted small" id="xpNote"></div>
       <div class="xp-row"><span class="xp-l">Power cycles</span><select id="xpSet">${sets.map(([k, l, list]) => `<option value="${k}">${esc(l)} · ${list.length.toLocaleString()}</option>`).join("")}<option value="pick">Choose…</option></select></div>
       <div class="xp-pick" id="xpPick"><div class="xp-pick-h"><span id="xpPickN"></span><span class="spacer"></span><a data-all="1">All</a>·<a data-all="0">None</a></div>
-        <div class="xp-list scrl">${c.items.map((it) => `<label class="xp-it"><input type="checkbox" value="${esc(it.id)}"><b class="mono">${esc(it.id)}</b>${chip(it.type)}<span class="xp-t">${fmt(it.time, false)}</span><span class="muted" title="${esc(it.subtype)}">${esc(it.subtype)}</span></label>`).join("")}</div></div>
+        <div class="xp-list scrl">${c.items.map((it) => `<label class="xp-it"><input type="checkbox" value="${esc(it.id)}"><b class="mono">${esc(it.id)}</b>${chip(it.type)}<span class="xp-t">${fmt(startOf(it), false)}</span><span class="muted" title="${esc(it.subtype)}">${esc(it.subtype)}</span></label>`).join("")}</div></div>
       <div class="xp-row top" id="xpPartsRow"><span class="xp-l">Include</span><div class="xp-parts">${EXP_PARTS.map(([k, l, s]) => `<label><input type="checkbox" data-part="${k}"><span>${l}${s ? `<small>${s}</small>` : ""}</span></label>`).join("")}</div></div>
       <label class="xp-names" title="The accounts of the people who shut the PC down. Left out by default: an export leaves this PC, and a claim needs to know that a user did it, not who. Windows' own accounts are always shown."><input type="checkbox" id="xpNames"> Include people's account names</label>
       <div class="err" id="xpErr"></div>
@@ -1005,7 +1018,7 @@ function exportOne(id) {
   const c = S.c, it = c?.items.find((x) => x.id === id); if (!it) return;
   const last = store.get("expOne", "pdf"), X = { fmt: EXP_ONE.some(([k]) => k === last) ? last : "pdf", names: store.get("expNames", false) };
   const d = $("#dlg");
-  d.innerHTML = `<div class="dlg-h"><h2>Download ${esc(id)}</h2><span class="muted small">${esc(TYPES[it.type].label)} · ${fmt(it.time)}</span><button class="icon-btn" id="xpX" aria-label="Close">${ICON.x}</button></div>
+  d.innerHTML = `<div class="dlg-h"><h2>Download ${esc(id)}</h2><span class="muted small">${esc(TYPES[it.type].label)} · ${startOf(it) || it.type === "sleep" ? fmt(startOf(it)) : EARLY}</span><button class="icon-btn" id="xpX" aria-label="Close">${ICON.x}</button></div>
     <div class="dlg-b">
       <div class="xp-row"><span class="xp-l">Format</span><div class="seg">${EXP_ONE.map(([k, l]) => `<button data-fmt="${k}">${l}</button>`).join("")}</div></div>
       <div class="xp-note muted small">Everything in ${esc(id)}'s panel: the AI review, the drive's analysis and every drive event before and after, the trigger and every app, update and service event before and after, the confidence, flags and evidence.</div>
@@ -1793,7 +1806,7 @@ function tabQuality() {
   checks.push(g.time_changes.length ? ["warn", `System clock changed ${g.time_changes.length} time(s)`, g.time_changes.map((x) => `${fmt(x.time)}: ${esc(x.delta)} ${x.process ? "by " + esc(x.process.split("\\").pop()) : ""}`).join("<br>")]
     : ["ok", "No significant clock changes", ""]);
   if (g.clock_backwards.length) checks.push(["warn", `Time goes backwards ${g.clock_backwards.length} time(s) in record order`, "Check timestamps around these records."]);
-  checks.push(g.unexplained_gaps.length ? ["info", `${g.unexplained_gaps.length} long quiet period(s) inside a boot session`, g.unexplained_gaps.slice(0, 8).map((x) => `${fmt(x.start)} → ${fmt(x.end)} (${esc(x.duration)})`).join("<br>") + "<br>Possibly an unlogged sleep — or simply an idle machine."]
+  checks.push(g.unexplained_gaps.length ? ["info", `${g.unexplained_gaps.length} long quiet period(s) inside a boot session`, g.unexplained_gaps.slice(0, 8).map((x) => `${fmt(x.start)} → ${fmt(x.end)} (${esc(x.duration)})`).join("<br>") + "<br>Nothing was logged there, no sleep either: the log does not show whether the PC was idle or asleep."]
     : ["ok", "No unexplained quiet periods", ""]);
   $("#tabBody").innerHTML = `
     <div class="grid g2">

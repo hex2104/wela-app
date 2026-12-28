@@ -61,7 +61,7 @@ class Case(unittest.TestCase):
     def case(self, events, cid="c", sources=None):
         events.sort(key=lambda e: e.ts)
         r = engine.analyze(events, catalog.load_config(), sources)
-        r["case_name"], r["input_paths"] = cid, []
+        r["id"], r["case_name"], r["input_paths"] = cid, cid, []
         store.save(cid, r, events)
         server._bases.clear()
         return r
@@ -85,6 +85,8 @@ class TestBrief(Case):
         for t in fail:
             self.assertEqual(int(re.match(r"\*\*(\d+) ×\*\*", t).group(1)), len(ids(t)), t)
         why = points(self.b, "before")
+        new = why.pop(next(i for i, t in enumerate(why) if t.startswith("**Installed or updated")))      # what was new before the first one: a line of its own
+        self.assertEqual(new, "**Installed or updated in the 2 days before the first failure** [T5]: 2026-09 Cumulative Update for Windows 11 (KB5099001) DEMO (19 h before).")
         self.assertEqual(sorted(i for t in why for i in ids(t)), sorted(hard + ["T16"]))     # and what came before it, once; T16: a restart nobody asked for
         self.assertIn("**Samsung drive warnings or errors** [T5, T8]", why[0])
         self.assertIn("None of the 8 normal stops had any.", why[0])

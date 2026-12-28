@@ -148,6 +148,10 @@ def _logged_before(cycles: List[dict], hard: List[dict], hv: str, compared: dict
                   and any(g.get("highlight") for g in x["drive"]["before"].get("by_drive") or []) is named)
         if xs:
             out.append(f"**Hardware errors (WHEA)** {ids_text(xs)}: they name " + (f"the {hv} device." if named else f"no {hv} device."))
+    for ours in (True, False):      # the fatal ones that Windows could only log after the restart
+        xs = take(lambda x: issues.kept(x) and (issues.kept(x)[0]["cause"] == "drive") is ours)
+        if xs:
+            out.append(f"**Fatal hardware error (WHEA)** {ids_text(xs)}: Windows logged it after the restart. It names " + (f"the {hv} device." if ours else f"no {hv} device."))
     for kind in ("slowio", "inpage"):       # what the Application log has of the drive
         xs = take(lambda x: (x["drive"].get("cause") == "possible") and _issue(x, kind))
         if xs:
@@ -185,6 +189,14 @@ def _logged_before(cycles: List[dict], hard: List[dict], hv: str, compared: dict
     for i, xs in early.values():
         out.append(f"**Earlier in the session: {issues.named(i)}** {ids_text(xs)}: "
                    + ", and ".join(([issues.when(i)] if len(xs) == 1 else []) + (["in no session with a normal stop"] if i["ok"][1] or len(xs) > 1 else [])) + ".")
+    days = take(lambda x: x.get("days"))
+    if days:
+        kinds = list(dict.fromkeys(issues.named(i) for x in days for i in x["days"]))
+        out.append(f"**Drive warnings or errors {issues.since(days[0]['days']) if len(days) == 1 else 'in the days before'}** {ids_text(days)}: "
+                   + (issues.over_days(days[0]) if len(days) == 1 else f"{and_(kinds[:3])}.") + " No drive or software problem was logged right before.")
+    reset = take(lambda x: any(i["kind"] == "watchdog" for i in x.get("issues") or []))
+    if reset:
+        out.append(f"**Reset by the hardware watchdog** {ids_text(reset)}: the PC had stopped responding. No drive or software problem was logged right before.")
     if left:
         out.append(f"**No drive or software problem logged right before** {ids_text(left)}. A PC or a drive that stops at once logs nothing.")
         if compared and compared["kinds"] and not compared["found"]:        # what LENS has no rule for (lens/patterns.py)
@@ -192,6 +204,11 @@ def _logged_before(cycles: List[dict], hard: List[dict], hv: str, compared: dict
                        "the normal stops." if compared["enough"] else
                        "**Too few to compare:** these logs hold too few hard shutdowns or normal stops to tell which other events go with the failures.")
     return out
+
+
+def _changed(hard: List[dict]) -> List[str]:
+    """What was installed in the days before the first failure (lens/changes.py)."""
+    return [f"**Installed or updated {issues.since(x['changes'])} the first failure** {ids_text([x])}: {issues.installed(x)}." for x in hard if x.get("changes")]
 
 
 def _by_itself(cycles: List[dict]) -> List[str]:
@@ -364,7 +381,7 @@ def case(result: dict) -> dict:
 
     if items:
         row("failures", "Failures", _failures(hard, sleeps, cycles))
-        before = (_logged_before(cycles, hard, hv, result.get("compared")) if hard else []) + _by_itself(cycles)
+        before = (_logged_before(cycles, hard, hv, result.get("compared")) + _changed(hard) if hard else []) + _by_itself(cycles)
         row("before", "Logged before", before + _team_names(cycles, " ".join(before)))
         row("drive", "The drive", _drive(result, items, hv))
     row("quality", "Log quality", _quality(result, cycles))

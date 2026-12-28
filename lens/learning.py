@@ -132,7 +132,7 @@ def observe(cid: str, result: dict = None) -> Optional[dict]:
     known = reference.uses(base)
     types: Dict[str, dict] = {}
     for s in store.event_ids(cid):
-        if s["er"] + s["wa"] > 0 and not reference.use_of(s["p"], s["e"], base, known):
+        if s["er"] + s["wa"] > 0 and not reference.use_of(s["p"], s["e"], base, known, s):
             t = types.setdefault(key_of(s["p"], s["e"]), {"provider": s["p"], "eid": int(s["e"]), "n": 0, "near": [], "far": []})
             t["n"] += s["er"] + s["wa"]
     units = []
@@ -434,7 +434,7 @@ def _open_types(cid: str, goes: set = frozenset()) -> List[tuple]:
     out, seen = [], set()
     for s in store.event_ids(cid):
         k = key_of(s["p"], s["e"])
-        if s["er"] + s["wa"] == 0 and k not in goes or k in seen or tries.get(k, 0) >= TRIES or reference.use_of(s["p"], s["e"], base, known):
+        if s["er"] + s["wa"] == 0 and k not in goes or k in seen or tries.get(k, 0) >= TRIES or reference.use_of(s["p"], s["e"], base, known, s):
             continue
         r = got.get(k) or {}
         votes = len(r.get("votes") or []) or (1 if r.get("title") else 0)
@@ -463,7 +463,7 @@ def take(q: dict, out: dict) -> Optional[dict]:
     from . import ai_tasks
     checked = ai_tasks.check("explain", out["answer"], q) if out.get("ok") else None
     row, base = q["row"], catalog.load_config(learned=False)
-    if not checked or not checked.get("json") or checked.get("problems") or reference.use_of(row["p"], row["e"], base):
+    if not checked or not checked.get("json") or checked.get("problems") or reference.use_of(row["p"], row["e"], base, row=row):
         if out.get("ok"):
             with _lock:
                 tries = _state().get("tries") or {}

@@ -17,6 +17,9 @@ STORAGE_CRASHES = {
     0x23: "the FAT driver failed; Microsoft names disk corruption and bad sectors as its cause",
     0xF0: "the storage driver never finished a request",
     0x140: "the storage stack stopped answering in time",
+    0xEB: "Windows could not write its changed memory out; Microsoft names a storage driver or a drive that does not answer as a cause",
+    0x6B: "Windows failed to start; Microsoft names the drive, its connection or a missing system file as its cause",
+    0xC0000221: "a system file was damaged; Microsoft names a disk error, faulty memory (RAM) or a damaged page file as its cause",
 }
 # 0xA0 is a power failure in Windows, unless parameter 1 says that the hibernation file was the trouble
 HIBERNATION = {0x108: "the drive failed to write part of the hibernation file",
@@ -113,3 +116,36 @@ def io_says(eid: int, binary: str) -> str:
         if eid == 51 and srb & 0x80:      # the drive's own reason came with it: sense key at 0x3E, its detail at 0x3D
             why = SRB[0x0E] if raw[0x3D] == 0x29 else SENSE.get(raw[0x3E], why)
     return f"{COMMAND.get(command, 'Request')}: {why}" if why else ""
+
+
+# ---- Storport 504, 505 and 506: the storage driver's own summaries. Windows logs them as Information whatever they count, so their
+# counters are read here. Only those that stand for trouble: 504's total also counts every command that a drive does not know
+SUMMARIES = {504: "Errors in the Storport summary", 505: "Slow I/O in the Storport summary", 506: "Timeouts in the Storport summary"}
+_COUNTERS = {504: (("TotalReadWriteErrors", "read/write error{s}"), ("TotalImpendingDeviceFailureErrors", "warning{s} of a failing drive"),
+                   ("TotalDeviceFailureErrors", "drive failure{s}"), ("TimeoutsInMiniport", "timeout{s}"), ("HierarchicalResetSuccessCount", "reset{s}")),
+             505: (("DeviceQueueIoWaitExceededTimeoutCount", "request{s} that waited past the timeout"),),
+             506: (("UnitQueueTimeoutCount", "timeout{s} in the drive's queue"), ("AdapterQueueTimeoutCount", "timeout{s} in the adapter's queue"),
+                   ("HwQueueTimeoutCount", "hardware timeout{s}"))}
+_STEP = re.compile(r"(\d+)(\+?)(us|ms|s)")
+
+
+def _slow(d: dict, limit_s: float) -> Tuple[int, float]:
+    """505: (how many requests took limit_s or longer, how long they took at least). The event names its own time steps, which differ from
+    one Windows to the next: "..., 6000ms, 10000ms, 20000ms, 20000+ms". Steps that cannot be read count for nothing."""
+    steps = [_STEP.fullmatch(x.strip()) for x in str(d.get("IoLatencyBuckets") or "").split(",")]
+    if not all(steps):
+        return 0, 0.0
+    ends = [int(m[1]) * {"us": 1e-6, "ms": 1e-3, "s": 1.0}[m[3]] for m in steps]
+    least = [end if m[2] else ends[i - 1] if i else 0.0 for i, (m, end) in enumerate(zip(steps, ends))]
+    got = [(s, sum(number(d.get(f"BucketIo{how}{i}")) or 0 for how in ("Success", "Failed"))) for i, s in enumerate(least, 1) if s >= limit_s]
+    return sum(n for _, n in got), min((s for s, n in got if n), default=0.0)
+
+
+def summary_says(eid: int, d: dict, limit_s: float) -> str:
+    """The trouble that a Storport summary counts: "12 read/write errors, 4 timeouts"; "" when it counts none, as most do. limit_s: a
+    request that took this long was stuck. When they happened is not in it: how far back a summary goes is not documented."""
+    out = [(number(d.get(key)) or 0, words) for key, words in _COUNTERS.get(eid, ())]
+    n, least = _slow(d, limit_s) if eid == 505 else (0, 0.0)
+    if eid == 506 and (number(d.get("QosGuaranteeThreshold_s")) or 0) >= limit_s:
+        n, least = number(d.get("QosGuaranteeFailures")) or 0, number(d.get("QosGuaranteeThreshold_s"))
+    return ", ".join(f"{n:,} {words.format(s='' if n == 1 else 's')}" for n, words in [*out, (n, f"request{{s}} that took over {least:g} s")] if n > 0)

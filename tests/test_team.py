@@ -651,6 +651,22 @@ class TestOneModel(TeamCase):
         self.assertEqual(self.b.ask("POST", "/api/ai/issues", {"key": leak["key"], "name": None})[1]["issues"], [])
         self.assertNotIn("The team knows it", row(self.a)["claim"]["text"])
 
+    def test_what_lens_learns_in_the_background_is_no_news_of_the_case(self):
+        """It saves an answer every few seconds for minutes after an analysis: the pages with a case open asked for its AI parts again
+        and drew its summary anew each time."""
+        def pulse():
+            return self.b.ask("GET", f"/api/pulse?case={self.cid}")[1]
+        first = pulse()
+        for i in range(3):
+            learning.add_answer({"log": "s", "provider": "Contoso-Part", "eid": 700 + i}, {"title": "T", "meaning": "M", "category": "storage",
+                                "severity": "error", "drive_related": True, "confidence": 0.8}, "test", "Contoso-Part disk")
+        learning.settle()
+        then = pulse()
+        self.assertEqual((then["case"], then["model"], then["cases"]), (first["case"], first["model"], first["cases"]))
+        self.assertNotEqual(then["learned"], first["learned"])                          # the Learning tab hears of it
+        decision.save_review(self.cid, self.items[0]["id"], {"cause": "drive", "verdict": "hard"})
+        self.assertNotEqual(pulse()["case"], first["case"])                             # what the AI said of this case is news
+
     def test_a_training_that_hangs_is_stopped_and_the_next_one_learns(self):
         def hangs(job):
             q = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], stdout=subprocess.PIPE, start_new_session=True)

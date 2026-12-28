@@ -18,7 +18,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import (__version__, ai, ai_tasks, auth, brief, catalog, compare, data, decision, demo, engine, issues, known, learning, messages, ml, pdf, reference,
+from . import (__version__, ai, ai_tasks, auth, brief, catalog, compare, data, decision, demo, engine, issues, known, learning, messages, ml, pdf, people, reference,
                report, seal, store)
 from .work import Cancelled, Job, run_analysis
 
@@ -832,7 +832,7 @@ class Handler(BaseHTTPRequestHandler):
             old = next((e for e in known.book() if e["key"] == key), None)
             if not what and not old:
                 raise ValueError("Choose the issue first")
-            known.name(key, what["name"] if what else old["issue"], str(body.get("name") or ""), str(body.get("ticket") or ""), str(body.get("cause") or ""),
+            known.name(key, people.cleaner(r)(what["name"]) if what else old["issue"], str(body.get("name") or ""), str(body.get("ticket") or ""), str(body.get("cause") or ""),
                        by, user=user, seen=seen,
                        source={"case": cid, "case_name": r.get("case_name"), "cycle": it.get("id")} if what else (old or {}).get("from"))
         return "an issue was named" if (known.causes().get(key.strip().lower()) or "") != (before or "") else ""
@@ -884,7 +884,7 @@ class Handler(BaseHTTPRequestHandler):
         """The event IDs in a case, each with what LENS uses it for."""
         cfg = catalog.load_config()
         known = reference.uses(cfg)
-        self._json([{**s, "u": reference.use_of(s["p"], s["e"], cfg, known)} for s in store.event_ids(cid)])
+        self._json([{**s, "u": reference.use_of(s["p"], s["e"], cfg, known, s)} for s in store.event_ids(cid)])
 
     def _kept(self) -> str:
         """The folder the answers and the model are in, for whoever looks after them; "" when it is the program's own."""
@@ -941,6 +941,7 @@ class Handler(BaseHTTPRequestHandler):
         inc = report.include_of(include, every=fmt in ("xlsx", "json"))
         if inc["details"] or fmt == "json":   # each power cycle in full: every app event of its lists, as its panel loads them
             self._full_lists(cid, r, ids)
+        hide = (lambda x: x) if names else people.cleaner(r)
         if not names:   # a report leaves the PC: people's account names stay behind unless asked for
             r = report.redact(r)
         if inc["ai"]:
@@ -949,6 +950,7 @@ class Handler(BaseHTTPRequestHandler):
                 sm = ai_summary if isinstance(ai_summary, dict) else {}
                 r["ai"]["summary"] = {"technical": str(sm.get("technical") or "")[:8000], "simple": str(sm.get("simple") or "")[:8000],
                                       "scope": str(ai_label)[:120]} if sm else None
+            r["ai"] = hide(r["ai"])
         r = report.select(r, ids)
         sel = r.get("selection")
         name = f"LENS_{cid}" + ("" if not sel else f"_{sel['ids'][0]}" if len(sel["ids"]) == 1

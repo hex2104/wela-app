@@ -220,9 +220,18 @@ async function teamPulse() {
         await teamCaught(cid);
       }
     }
+    if (p.learned !== was.learned && aiOpen() && AI.view === "learn" && !teamTyping()) decRefresh();      // nothing else shows it
     T.pulse = p;
   } catch (e) { if (e.status) T.pulse = null; /* LENS is away for a moment: asked again */ }
   T.timer = setTimeout(teamPulse, T.jobs.length ? 4000 : 12000);
+}
+/* what had been said of a case before the page reads it: an answer that comes while it opens, or a moment later, is news at the next pulse */
+async function teamMark(id) {
+  T.told = null;
+  if (!Auth.team()) return;
+  DEC.p = DEC.view = S.brief = null; OVS.ask = true;              // the same case opened again: what the page has of it is from before
+  try { const p = await api(`/api/pulse?case=${encodeURIComponent(id)}`); T.told = { id, case: p.case, model: p.model }; }
+  catch { /* the next pulse says how it stands */ }
 }
 /* somebody did something with the case that is open: analysed it again, or answered, or the model learned */
 async function teamCaught(cid) {
@@ -233,9 +242,11 @@ async function teamCaught(cid) {
     S.c = c; DEC.p = null; S.brief = null; closeDrawer(); renderCase();
     return toast("This case was analysed again: this is the new result");
   }
-  OVS.st = OVS.st?.state === "writing" ? OVS.st : null;
-  await decLoad(true).catch(() => { /* asked again when it is opened */ });
-  decRedraw();
+  if (DEC.for === cid && (DEC.p || DEC.view)) {                    // not read yet: read when it is opened
+    const had = JSON.stringify(DEC.view);
+    await decLoad(true).catch(() => { /* asked again when it is opened */ });
+    if (JSON.stringify(DEC.view) !== had) decRedraw();
+  }
   briefAgain();                                                   // (the AI's bullets with it)
 }
 document.addEventListener("visibilitychange", () => { if (!document.hidden) teamPulse(); });

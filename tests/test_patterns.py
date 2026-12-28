@@ -311,15 +311,22 @@ class Card(unittest.TestCase):
                          [(t["T2"]["boot_time"], "2026-01-02T12:00:00", "2026-01-03T08:00:00")])
         self.assertEqual((t["T1"]["start_time"], t["T1"]["off_ts"], t["T2"]["start_time"]), (None, None, t["T1"]["boot_time"]))
         rows = lambda k: re.findall(r"<span><i>([^<]+)</i> ([^<]*)</span>", report._detail_html(t[k], r, 0, "UTC"))     # noqa: E731
-        self.assertEqual(rows("T3")[:5], [("Started", "2026-01-02 08:00:00"), ("Went off", "2026-01-02 12:00:00"), ("Clean stop logged", "none"),
-                                          ("Off for", t["T3"]["gap"]), ("Next start", "2026-01-03 08:00:00")])
+        self.assertEqual(rows("T3")[:4], [("Started", "2026-01-02 08:00:00"), ("Went off", "2026-01-02 12:00:00"), ("Clean stop logged", "none"),
+                                          ("Off for", t["T3"]["gap"])])
+        self.assertNotIn("Next start", dict(rows("T3")))
         self.assertEqual(rows("T1")[:4], [("Started", "before the log begins"), ("Went off", "before the log begins"), ("Clean stop logged", "none"),
                                           ("Off for", "not in the log")])
+        self.assertIn("2026-01-02 08:00:00 UTC &middot;", report._detail_html(t["T3"], r, 0, "UTC"))        # under its title: the start
+        self.assertIn("before the log begins &middot;", report._detail_html(t["T1"], r, 0, "UTC"))
+        page = "".join(report._cycles_html(r, 60, "UTC+01:00"))                # and in the list
+        self.assertIn("<td class='cid'>T3</td><td>2026-01-02 09:00:00</td>", page)
+        self.assertIn("<td class='cid'>T1</td><td>before the log begins</td>", page)
 
     def test_a_sleep_too(self):
         r = run(sorted(hard_cycle([ev("2026-01-01T09:00:00Z", KP, 42, TargetState=4), ev("2026-01-01T09:30:00Z", KP, 107)]), key=lambda e: e.ts))
         s = next(x for x in r["items"] if x["type"] == "sleep")
         self.assertEqual(s["start_time"], next(x for x in transitions(r))["boot_time"])
+        self.assertEqual(report._when(s), "2026-01-01 09:00:00")         # its own start: when it went to sleep
 
     def test_a_case_from_before_gets_them_when_it_is_opened(self):
         r = run(history("nhn"))

@@ -317,6 +317,13 @@ def _lines(case: _Case) -> Iterable[dict]:
                 yield json.loads(line)
 
 
+def every(case_id: str) -> Iterable[dict]:
+    """Every event of a case, one at a time."""
+    with _gate(case_id):
+        case = _case(case_id)
+    return _lines(case)
+
+
 def add_messages(case_id: str, words: dict, tick=None) -> int:
     """Write Windows' words (keyed as in messages) into a case's events. The page goes on reading the case meanwhile; the new
     files take the place of the old ones at the end, unless the case was analysed again or deleted. tick(events written) may
@@ -368,6 +375,8 @@ def _count(ids: dict, k: str, r: dict) -> None:
     elif rank == 1:
         s["wa"] += 1
     s["l"], s["lt"] = r["idx"], r["time"]
+    if (r.get("storage") or {}).get("port"):      # a storage driver known only by the port it logs about (engine.tag)
+        s["port"] = 1
     msg = r.get("msg")
     if msg and rank < s["r"]:   # what the worst of them says
         s["m"], s["r"] = msg[:400], rank

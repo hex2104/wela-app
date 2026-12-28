@@ -34,7 +34,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Tuple
 
-from . import __version__, codes, issues, prepare, reference
+from . import __version__, changes, codes, issues, prepare, reference
 from .catalog import DEFAULTS, crash_code
 from .confidence import Score
 from .models import Event, iso, no_gc, parse_time
@@ -97,6 +97,7 @@ HL_LABELS = {"yes": "{v} drive", "probably": "{v} drive (the only one)", "no": "
              "unknown": "Drive not identified", "none": "No drive problems"}
 GENERIC_VENDOR_IDS = {"NVME", "ATA", "SCSI", "STANDARD", "(STANDARD DISK DRIVES)", "GENERIC"}
 _HARDDISK = re.compile(r"(?<![A-Za-z])Harddisk(\d+)(?![0-9A-Za-z])", re.I)   # \Device\Harddisk0\DR0, not HarddiskVolume3
+_PORT = re.compile(r"\\Device\\RaidPort\d+", re.I)                             # the device a storage adapter's driver logs about
 _PCI_VEN = re.compile(r"VEN_([0-9A-F]{4})", re.I)
 _EUI64 = re.compile(r"([0-9A-F]{4}_){3}[0-9A-F]{4}\.?", re.I)                 # NVMe serial as some Windows builds report it
 
@@ -134,7 +135,7 @@ WER_KINDS = {"bluescreen": ("bluescreen", "Crash report: blue screen"),
              "moapphang": ("hang", "Hang report")}
 # what Windows' inventory event says of a drive's adapter and its firmware slots: nothing a claim asks for, so no drive's card has it
 NOT_ASKED = {"adapterserialnumber", "firmwareslotcount", "firmwaresupportsupgrade"}
-SW_ERROR = {"crash", "critical", "bluescreen", "fail", "inpage"}
+SW_ERROR = {"crash", "critical", "bluescreen", "fail", "inpage", "watchdog"}
 SW_WARN = {"hang", "kernel", "driver", "memory", "leak", "slowio", "reboot", "battery", "heat"}
 SW_FOUND = ("confirmed", "likely", "possible")
 ACCOUNT_LABELS = {"user": "user account", "system": "Windows itself", "service": "a Windows service",
@@ -393,9 +394,19 @@ class Analyzer:
                 if info:    # the same ID logged as Information: normal activity (Ntfs 98 "Volume C: is healthy")
                     normal[(prov.lower(), int(eid))] = (info[0], "info")
         hints = [h.lower() for h in self.cfg["storage_provider_hints"]]
+        ports = {int(eid): (label, state) for eid, label, state in self.cfg.get("storage_driver_events", [])}
+        others = {x.lower() for x in self.cfg.get("storage_driver_others", [])}
         sw = {(prov.lower(), int(eid)): (label, group, kind)
               for prov, eid, label, group, kind in self.cfg.get("software_events", [])}
         named = self.titles = reference.titles(self.cfg)   # a storage event with no rule of its own is named by what its ID means
+
+        def at_port(e: Event, p: str) -> Optional[tuple]:
+            """A warning or an error of a storage driver that no row names: the device it logs about is its port."""
+            if e.level not in (1, 2, 3) or p in others or not _PORT.fullmatch(str(e.data.get("param1") or "").strip()):
+                return None
+            name, state = ports.get(e.eid) or ("", "auto")
+            return (f"{name} ({e.provider})" if name else f"{e.provider} {e.eid}", state)
+
         for e in self.events:
             p = e.provider.lower()
             e.signal = sig.get((p, e.eid))
@@ -404,21 +415,29 @@ class Analyzer:
             # an event type the AI learned counts only when Windows logged it as a warning or an error
             if (p, e.eid) in sw and (sw[(p, e.eid)][2] != "learned" or e.level in (1, 2, 3)):
                 e.software = self._software_tag(e, *sw[(p, e.eid)])
-            hit = (e.level in (0, 4) and normal.get((p, e.eid))) or exact.get((p, e.eid))
+            hit, port = (e.level in (0, 4) and normal.get((p, e.eid))) or exact.get((p, e.eid)), None
             if hit is None and p in wild:
                 hit = (named.get((p, e.eid)) or f"{wild[p][0]} {e.eid}", wild[p][1])
             if hit is None and channel_kind(e.channel) == "storport":
                 hit = (named.get((p, e.eid)) or f"Storport event {e.eid}", "auto")
             if hit is None and any(h in p for h in hints):
-                hit = (named.get((p, e.eid)) or f"{e.provider} {e.eid}", "auto")
+                hit = (named[(p, e.eid)], "auto") if (p, e.eid) in named else at_port(e, p) or (f"{e.provider} {e.eid}", "auto")
+            elif e.level in (1, 2, 3) and (hit is None or hit[1] == "learned"):
+                port = at_port(e, p)
+                hit = port or hit
             if hit:
                 label, state = hit
+                summed = ""
                 if state == "auto":
                     state = "error" if e.level in (1, 2) else "warning" if e.level == 3 else "info"
+                    if e.eid in codes.SUMMARIES and p == "microsoft-windows-storport":      # Information, whatever it counts
+                        summed = codes.summary_says(e.eid, e.data, self.s["stuck_io_s"])
+                    if summed:
+                        label, state = codes.SUMMARIES[e.eid], "warning" if state == "info" else state
                 elif state == "learned":   # an event type the AI learned: a warning at most, and only when logged as one
                     state = "warning" if e.level in (1, 2, 3) else None
                 if state:
-                    e.storage = {"label": label, "state": state}
+                    e.storage = {"label": label, "state": state, **({"port": True} if port else {}), **({"summed": summed} if summed else {})}
                     says = codes.io_says(e.eid, e.data.get("Binary")) if p == "disk" else ""
                     if says:
                         e.storage["says"] = says
@@ -486,6 +505,9 @@ class Analyzer:
             subject = v("param1")
             m = re.match(r"Product:\s*(.+?)\s+--", subject)
             subject = m.group(1) if m else subject
+        elif group == "service" and e.eid == 7011:         # its first value is how long Windows waited, in milliseconds
+            subject, waited = v("param2"), _int(v("param1"))
+            detail = f"no answer within {round(waited / 1000):,} s" if waited else ""
         elif group == "service":
             subject = v("param1")
             if e.eid == 7031:
@@ -787,6 +809,7 @@ class Analyzer:
             return None, ""
         blob = "\n".join(vals)
         pci = {m.upper() for m in _PCI_VEN.findall(blob)}
+        pci |= {f"{n:04X}" for k, v in data.items() if str(k).lower() == "vendorid" for n in (codes.number(v),) if n is not None}
         models = [str(v) for k, v in data.items() if any(h in str(k).lower() for h in ("model", "product", "friendly"))]
         for name, names, ids, mrx in self.vendors:
             if any(rx.search(blob) for rx in names):
@@ -805,8 +828,8 @@ class Analyzer:
             return next((lk[k] for k in keys if k in lk), "")
 
         model, maker = pick("model", "modelnumber", "productid", "product", "friendlyname"), pick("vendorid", "manufacturer", "vendor")
-        if maker.upper() in GENERIC_VENDOR_IDS:
-            maker = ""
+        if maker.upper() in GENERIC_VENDOR_IDS or codes.number(maker) is not None:      # a number: the PCI vendor of a hardware error,
+            maker = ""                                                                  # mostly Intel's or AMD's own port, and no drive's name
         if model and maker and maker.lower() not in model.lower():
             model = f"{maker} {model}"
         serial = pick("serialnumber", "serial")
@@ -1615,6 +1638,7 @@ class Analyzer:
             g["probable"] += 1 if dev.get("hl") and not dev.get("sure") else 0
             g["bases"][dev.get("basis") or "not identified"] += 1
         says = Counter(e.storage["says"] for e in bad if e.storage.get("says"))
+        summed = list(dict.fromkeys(e.storage["summed"] for e in bad if e.storage.get("summed")))
         by_drive = [dict(g, counts=dict(g["counts"]), bases=dict(g["bases"]))
                     for g in sorted(by.values(), key=lambda g: (not g["highlight"], not g["identified"], -g["total"]))]
 
@@ -1624,7 +1648,7 @@ class Analyzer:
                 "to": iso(datetime.fromtimestamp(t1, timezone.utc)),
                 "anchor": iso(datetime.fromtimestamp(anchor, timezone.utc)),
                 "storport_covered": self._covered("storport", t0, t1),
-                "counts": dict(Counter(e.storage["label"] for e in bad)), "says": dict(says),
+                "counts": dict(Counter(e.storage["label"] for e in bad)), "says": dict(says), **({"summed": summed} if summed else {}),
                 "platform_counts": dict(Counter(e.storage["label"] for e in bad if self._is_platform(e))),
                 "first_issue_s": round(bad[0].ts - anchor, 1) if bad else None,
                 "last_issue_s": round(bad[-1].ts - anchor, 1) if bad else None,
@@ -1632,7 +1656,8 @@ class Analyzer:
                 "events": [{"idx": e.idx, "time": iso(e.time), "offset_s": round(e.ts - anchor, 1),
                             "provider": e.provider, "eid": e.eid, "channel": e.channel,
                             "label": e.storage["label"], "state": e.storage["state"], "level": e.level,
-                            "fields": "  ".join(x for x in (e.storage.get("says"), _fields({k: v for k, v in e.data.items() if k != "Binary"})) if x),
+                            "fields": "  ".join(x for x in (e.storage.get("says") or e.storage.get("summed"),
+                                                            _fields({k: v for k, v in e.data.items() if k != "Binary"})) if x),
                             **self._dev_fields(e)} for e in evs]}   # every one: no cap
 
     @staticmethod
@@ -1679,6 +1704,9 @@ class Analyzer:
             self._assess_software(t, sleep=False, bounds=spans[t["id"]])
         for sl in self.sleeps:
             self._assess_software(sl, sleep=True, bounds=spans[sl["id"]])
+        first, new = changes.before_first(self, self.s["days_before"])
+        if new:
+            first["changes"] = new
         for t in self.transitions:
             self.finder.fill(t)
             t["claim"] = issues.decide(t, self.hl_vendor)
@@ -1787,6 +1815,9 @@ class Analyzer:
                 for ts, e in waits[-3:]:
                     notes.append(f"{e.software['label']} ({e.provider} {e.eid}, {_fmt_dur(max(0.0, it['off_ts'] - ts))} before {off})"
                                  + "".join(f": {x}" for x in [", ".join(y for y in (e.software["subject"], e.software["detail"]) if y)] if x))
+            if self.finder.kept(it["id"]):
+                cause = "possible" if cause in ("no_evidence", "unknown") else cause
+                notes.append("Windows logs a fatal hardware error after the restart: the one after boot tells of the failure before it")
             if typ == "unknown":
                 cause = {"likely": "possible", "no_evidence": "unknown"}.get(cause, cause)
             if cause in ("likely", "possible") and ds not in (None, *quiet) and "long-press" in it["subtype"].lower():
@@ -1803,6 +1834,8 @@ class Analyzer:
         for win, when in ((pre, f"before {off}"), (post, f"after {on}")):
             if win and win["says"]:
                 lines.append(f"What Windows recorded of the failed I/O {when}: {_counts_text(win['says'])}")
+            if win and win.get("summed"):
+                lines.append(f"The Storport summary logged {when} counts {', '.join(win['summed'])}: when they happened is not in it")
         d.update(cause=cause, cause_label=cause_label, effect=effect, effect_label=EFFECT_LABELS[effect].format(on=on), highlight=hl,
                  highlight_label=HL_LABELS[hl].format(v=v), reasons=before + after + lines + notes)
         d["points"] = drive_points(it, v, w) + [x.rstrip(".") + "." for x in lines + notes]

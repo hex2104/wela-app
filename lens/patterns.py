@@ -49,6 +49,11 @@ class Span(NamedTuple):
     after: bool       # it began after a hard shutdown
 
 
+def warned(e) -> bool:
+    """Logged as a warning or an error, or read as one: Storport's summaries are Information whatever they count (codes.summary_says)."""
+    return e.level in (1, 2, 3) or bool(e.storage) and "summed" in e.storage
+
+
 def last_moment(t: dict) -> float:
     """Up to when an event before this power cycle counts. When a PC dies, the time it went off is often only that of its last event:
     picked for being the last, not for being a sign. Count it, and whatever a PC logs most seems to come before failures. Windows' own
@@ -109,9 +114,9 @@ class Search:
             key = x["key"]
             got = self.seen[key].get(i)
             if got:
-                got[0], got[1], got[2], got[3] = e.ts, e, got[2] + 1, got[3] or e.level in (1, 2, 3)
+                got[0], got[1], got[2], got[3] = e.ts, e, got[2] + 1, got[3] or warned(e)
             else:
-                self.seen[key][i] = [e.ts, e, 1, e.level in (1, 2, 3)]
+                self.seen[key][i] = [e.ts, e, 1, warned(e)]
                 self.kinds.setdefault(key, x)
                 self.log.setdefault(key, e.channel)
 

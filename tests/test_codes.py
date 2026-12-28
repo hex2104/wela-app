@@ -1,13 +1,14 @@
 """The numbers inside Windows' events, read as Microsoft documents them: Microsoft's own examples, and what a verdict does
 with each (lens/codes.py)."""
 import os
+import re
 import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from lens import catalog, codes, decision, engine, ml   # noqa: E402
+from lens import bugchecks, catalog, codes, decision, engine, ml   # noqa: E402
 from test_engine import KP, ev, hard_cycle, run, transitions   # noqa: E402
 
 
@@ -27,7 +28,7 @@ def crash(code, *params, **more):
 
 class CrashCodes(unittest.TestCase):
     def test_only_codes_whose_page_names_storage_point_at_the_drive(self):
-        for code in (0x7A, 0x77, 0x7B, 0xED, 0x24, 0x23, 0xF0, 0x140):
+        for code in (0x7A, 0x77, 0x7B, 0xED, 0x24, 0x23, 0xF0, 0x140, 0xEB, 0x6B, 0xC0000221):
             self.assertTrue(codes.crash_says(code, [])[0], hex(code))
         for code in (0xF4, 0xEF, 0x9F, 0x133, 0x154, 0xA0, 0x124, 0xD1, 0x50, 0x1E, 0x3B, 0x1A, None, 0):
             self.assertIsNone(codes.crash_says(code, []), code)
@@ -64,6 +65,16 @@ class CrashCodes(unittest.TestCase):
         self.assertEqual(codes.bugcheck_params({}, text), [0xFFFFF6FC40001230, 0xFFFFFFFFC000009C, 0, 1])
         self.assertEqual(codes.bugcheck_params({"BugcheckParameter1": "0x3", "BugcheckParameter2": "10"}, text), [3, 10, 0, 0])
         self.assertEqual(codes.bugcheck_params({}, "0x7a, no brackets"), [])
+
+    def test_every_crash_has_its_name(self):
+        """Windows' own names, as Microsoft lists them; a code that is on no list has none."""
+        for code, name in ((0x6B, "PROCESS1_INITIALIZATION_FAILED"), (0xEB, "DIRTY_MAPPED_PAGES_CONGESTION"), (0x7A, "KERNEL_DATA_INPAGE_ERROR"),
+                           (0xEF, "CRITICAL_PROCESS_DIED"), (0x1C8, "MANUALLY_INITIATED_POWER_BUTTON_HOLD")):
+            self.assertEqual(catalog.crash_code(code), f"0x{code:X} {name}")
+        self.assertIn("Crash code 0x6B PROCESS1_INITIALIZATION_FAILED: Windows failed to start", " ".join(crash(0x6B)["drive"]["points"]))
+        self.assertGreater(len(bugchecks.NAMES), 350)
+        self.assertEqual([k for k, v in bugchecks.NAMES.items() if not re.fullmatch(r"[A-Z][A-Z0-9_]+", v)], [])
+        self.assertEqual(catalog.crash_code(0xDEADBEE), "0xDEADBEE")
 
     def test_the_team_can_add_a_code(self):
         cfg = catalog.load_config()

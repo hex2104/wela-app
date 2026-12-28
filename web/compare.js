@@ -46,7 +46,7 @@ function cmpDraw() {
       : "No power cycle in this case passed (no orderly stop, and no sleep that woke), so there is nothing to set the failure beside."}</div>`;
     return;
   }
-  const opt = (id) => { const x = by.get(id); return `<option value="${esc(id)}">${esc(`${id} · ${fmt(x.time, false).slice(5)} · ${x.subtype}`)}</option>`; };
+  const opt = (id) => { const x = by.get(id); return `<option value="${esc(id)}">${esc([id, startOf(x) && fmt(startOf(x), false).slice(5), x.subtype].filter(Boolean).join(" · "))}</option>`; };
   const group = (label, ids, type) => { const l = ids.filter((i) => by.get(i)?.type === type); return l.length ? `<optgroup label="${label}">${l.map(opt).join("")}</optgroup>` : ""; };
   const F = v.fail.id, P = v.pass.id, mins = cmpMins(v.window_s);
   const head = (id, cls, word, sel, options) => `<th scope="col" class="${cls}"><div>${cycLink(by.get(id), id)} <b>${word}</b></div><select id="${sel}" aria-label="${word} power cycle">${options}</select></th>`;

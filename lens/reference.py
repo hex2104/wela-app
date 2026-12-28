@@ -131,13 +131,18 @@ REFERENCE = [
      "connection trouble."],
     ["s", "disk", 52, "Predicted failure (SMART)",
      "The drive's own SMART monitoring predicts it will fail. Back up immediately."],
+    ["s", "Microsoft-Windows-DiskDiagnostic", 1, "Predicted failure (SMART)",
+     "Windows found a SMART fault on the drive it names: the drive itself predicts that it will fail. Back up immediately."],
+    ["s", "Virtual Disk Service|VDS Basic Provider", 1, "Virtual Disk Service error",
+     "Windows' disk management service met an unexpected failure. Microsoft says that this event can be ignored: it is no fault of a drive."],
     ["s", "disk", 153, "I/O retried",
      "Windows had to retry an I/O to the disk: it timed out or failed once, then worked. A few are harmless; many in a "
      "row point at a slow or failing drive or link."],
     ["s", "disk", 154, "I/O failed (hardware error)", "An I/O to the disk failed because of a hardware error."],
     ["s", "disk", 157, "Disk surprise removed",
      "The disk disappeared without warning: unplugged, lost power or dropped off the bus."],
-    ["s", "disk", 158, "Duplicate disk ID", "Two disks have the same identifiers (one is a clone). Not a hardware fault."],
+    ["s", "disk", 158, "Duplicate disk ID",
+     "Two disks have the same identifiers (one is a clone). Not a hardware fault: Microsoft says that it has no impact."],
     ["s", "stornvme|storahci|iaStorAC|iaStorA|iaStorVD", 129, "Reset to device",
      "The storage driver reset the drive after a request got no answer in time (usually 30-60 s). Repeated resets point "
      "at a drive, firmware or link problem."],
@@ -184,13 +189,20 @@ REFERENCE = [
     ["s", "Microsoft-Windows-WHEA-Logger", 46, "Fatal memory error", "A fatal memory error."],
     ["s", "Microsoft-Windows-WHEA-Logger", 47, "Corrected memory error",
      "A memory error that the hardware corrected (ECC)."],
+    ["s", "Microsoft-Windows-WHEA-Logger", 48, "Fatal memory error", "A fatal memory error."],
+    ["s", "Microsoft-Windows-WHEA-Logger", 49, "Corrected memory error", "A memory error that the hardware corrected."],
+    *(["s", "Microsoft-Windows-WHEA-Logger", eid, "Fatal hardware error",
+       "A fatal hardware error. The hardware keeps its record, and Windows logs it after the restart."] for eid in (20, 22, 24, 26, 29, 40, 42, 44)),
+    *(["s", "Microsoft-Windows-WHEA-Logger", eid, "Corrected hardware error",
+       "A hardware error that the hardware corrected."] for eid in (2, 21, 23, 25, 27, 28, 41, 43, 45)),
     # ---------------------------------------------------------------- System: services, drivers, updates
     ["s", "Service Control Manager", 7000, "Service failed to start", "A service could not start; the error is given."],
     ["s", "Service Control Manager", 7001, "Service dependency failed",
      "A service could not start because a service it depends on failed."],
     ["s", "Service Control Manager", 7009, "Service start timed out",
      "A service did not connect within the timeout (usually 30 s) while starting."],
-    ["s", "Service Control Manager", 7011, "Service did not answer", "A service took too long to answer a request."],
+    ["s", "Service Control Manager", 7011, "Service did not answer",
+     "A service took too long to answer a request: the event gives the milliseconds and the service."],
     ["s", "Service Control Manager", 7022, "Service hung on start", "A service hung while starting."],
     ["s", "Service Control Manager", 7023, "Service stopped with an error", "A service stopped with the error given."],
     ["s", "Service Control Manager", 7024, "Service stopped with its own error",
@@ -323,12 +335,13 @@ REFERENCE = [
     ["p", "Microsoft-Windows-StorPort", 503, "Drive responsive again", "Storport marked the drive responsive again."],
     ["p", "Microsoft-Windows-StorPort", 504, "Error summary",
      "A periodic summary: errors and timeouts since the last one, and the last error's command (opcode), status and "
-     "sense code. Zero errors is normal activity."],
+     "sense code. Its total also counts commands the drive does not know, which is normal. LENS counts read and write errors, timeouts "
+     "and resets as a warning."],
     ["p", "Microsoft-Windows-StorPort", 505, "Performance summary",
      "A periodic summary of I/O counts and how long they took, by latency bucket, with bytes read and written. Normal "
-     "activity; many I/Os in the slow buckets point at a slow drive."],
+     "activity; LENS counts I/Os that took over 10 s, or waited past their timeout, as a warning."],
     ["p", "Microsoft-Windows-StorPort", 506, "QoS summary",
-     "Requests slower than the threshold, and software and hardware timeouts, in the period."],
+     "Requests slower than the threshold, and software and hardware timeouts, in the period. Zero is normal activity."],
     ["p", "Microsoft-Windows-StorPort", 507, "Request stuck after reset",
      "The driver did not complete a request even after the drive was reset: a driver bug or a hung drive."],
     ["p", "Microsoft-Windows-StorPort", 508, "Request stuck after abort",
@@ -449,13 +462,15 @@ def uses(cfg: dict) -> Dict[Tuple[str, int], str]:
     return out
 
 
-def use_of(provider: str, eid: int, cfg: dict, known: Dict[Tuple[str, int], str] = None) -> str:
+def use_of(provider: str, eid: int, cfg: dict, known: Dict[Tuple[str, int], str] = None, row: dict = None) -> str:
     """What LENS does with this event: its catalogue rule, or - for any other storage provider - a drive event at
-    its level."""
+    its level. row: the event type in a case (store.event_ids), which tells a storage driver by the port it logs about."""
     p = (provider or "").lower()
     u = (known if known is not None else uses(cfg)).get((p, int(eid)))
     if u:
         return u
+    if (row or {}).get("port"):
+        return "Drive: a warning or an error of the storage driver"
     wild = {prov.lower() for prov, e, *_ in cfg["storage_events"] if e == "*"}
     if p in wild or any(h.lower() in p for h in cfg["storage_provider_hints"]):
         return "Drive: its level sets the state (Information = normal activity)"

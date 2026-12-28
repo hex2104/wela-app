@@ -475,10 +475,10 @@ class TeamHandler(server.Handler):
         return {"queued": True, "job": jid}
 
     def _pulse(self, cid, me):
-        """What has changed since the page last asked, in marks it compares: the list of cases, the model, and what the AI and the
-        engineers have said of the case it shows. And this person's analyses under way."""
+        """What has changed since the page last asked, in marks it compares: the list of cases, the model, what the AI and the
+        engineers have said of the case it shows, and what LENS learned of unknown events. And this person's analyses under way."""
         return {"version": __version__, "cases": store.changes(), "model": decision.version(), "training": self.app.trainer.training,
-                "case": decision.mark(cid) if cid else None, "jobs": self.app.analyses.mine(me["user"]), "admin": me["admin"],
+                "case": decision.mark(cid) if cid else None, "learned": decision.learned_mark(), "jobs": self.app.analyses.mine(me["user"]), "admin": me["admin"],
                 "largest": self.app.largest}
 
 

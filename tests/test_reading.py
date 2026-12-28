@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
 import winsim  # noqa: E402
-from lens import auth, messages, parser, server, store  # noqa: E402
+from lens import auth, brief, messages, parser, report, server, store  # noqa: E402
 
 auth.ENABLED = False
 
@@ -126,6 +126,47 @@ class Reading(unittest.TestCase):
             with self.assertRaises(ValueError) as why:
                 server.run_analysis(self.paths[:1], "claim")
         self.assertIn("The event log file is corrupted", str(why.exception))
+
+    def cut(self, at, tail="", name="System.xml"):
+        """An XML export of the System log that ends (or is damaged) inside its event number `at`."""
+        with open(os.path.join(self.folder, "System.xml"), encoding="utf-8") as fh:
+            whole = fh.read()
+        i = -1
+        for _ in range(at + 1):
+            i = whole.index("<Event ", i + 1)
+        path = os.path.join(tempfile.mkdtemp(), name)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(whole[:i + 60] + (tail + whole[i + 60:] if tail else ""))
+        return path
+
+    def test_an_xml_export_that_was_cut_short(self):
+        """A copy that stopped part way, or a damaged one: everything before that place is read, and the report says so."""
+        whole = server.run_analysis([os.path.join(self.folder, "System.xml")], "whole")
+        for name, tail in (("cut short", ""), ("damaged part way", "<<")):
+            with self.subTest(name):
+                r = server.run_analysis([self.cut(400, tail)], "claim")
+                self.assertEqual(r["event_count"], 400)
+                cut = r["integrity"]["cut_files"][0]
+                self.assertEqual((cut["file"], cut["events"], cut["until"][:19]), ("System.xml", 400, winsim.z(self.system[399].ts)[:19]))
+                self.assertEqual(r["integrity"]["unreadable_files"], [])
+                n = len(r["items"]) - 2                        # what came before is judged as in the whole log
+                self.assertGreater(n, 3)
+                self.assertEqual(verdicts(r)[:n], verdicts(whole)[:n])
+                self.assertIn("System.xml is damaged or cut short: 400 events of it could be read, up to ", report.to_html(r).decode())
+                self.assertIn("Could not be read in full: System.xml", str(brief.case(r)))
+        self.assertFalse(whole["integrity"]["cut_files"])
+
+    def test_an_xml_file_that_is_no_log(self):
+        for name, text in (("cut inside its first event", self.cut(0)), ("another file", "<html><p>no log"), ("empty", ""), ("not XML", "PK\x03\x04 zip")):
+            with self.subTest(name):
+                path = text
+                if name[:3] != "cut":
+                    path = os.path.join(tempfile.mkdtemp(), "System.xml")
+                    with open(path, "w", encoding="utf-8") as fh:
+                        fh.write(text)
+                with self.assertRaises(ValueError):
+                    server.run_analysis([path], "claim")
+        self.assertEqual(store.list_cases(), [])
 
     def test_words_go_on_after_one_windows_does_not_have(self):
         cid, bad = server.run_analysis(self.paths, "claim")["id"], self.system[300]

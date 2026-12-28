@@ -182,8 +182,10 @@ async function openAI(o = {}) {
   await aiStatus();
   if (!AI.view) AI.view = !AI.st?.ready ? "conn" : S.c ? "summary" : "chat";
   drawAI();
+  if (AI.view === "learn") decRefresh();
 }
 async function aiStatus() {
+  AI.at = Date.now();
   try { AI.st = await api("/api/ai"); } catch (e) { AI.st = { error: e.message }; }
   aiDot();
   return AI.st;
@@ -194,7 +196,7 @@ function drawAI() {
   $("#aiRoad").textContent = st.uses === "cli" ? "OpenCode program" : "CodeMate proxy";
   const tabs = [["summary", "Summary"], ["chat", "Chat"], ["learn", "Learning"], ["conn", "Connection"]];
   $("#aiTabs").innerHTML = `<div class="seg">${tabs.map(([k, l]) => `<button data-v="${k}" class="${AI.view === k ? "on" : ""}">${l}${k === "conn" ? `<i class="ai-dot ${aiDotCls()}"></i>` : ""}</button>`).join("")}</div>`;
-  $$("#aiTabs button").forEach((x) => (x.onclick = () => { AI.view = x.dataset.v; drawAI(); }));
+  $$("#aiTabs button").forEach((x) => (x.onclick = () => { AI.view = x.dataset.v; drawAI(); if (AI.view === "learn") decRefresh(); }));   // (Learning: as it stands now)
   if (AI.view === "conn") { b.innerHTML = aiConnHtml(); aiWireConn(); }
   else if (AI.view === "learn") { b.innerHTML = aiLearnHtml(); aiWireLearn(); if (!AI.lib) aiLoadLearn(); }
   else if (AI.view === "summary" && typeof decSummaryHtml === "function") { b.innerHTML = decSummaryHtml(); decWireSummary(); }
@@ -244,7 +246,7 @@ function aiAskHtml() {
 /* the chat's power cycle picker: one, any kind (sleeps too), kept while the case is open */
 function aiChatPicker() {
   if (AI.cp?.case !== S.c.id) AI.cp = { case: S.c.id, key: "chat", multi: false, q: "", f: "all", sel: null };
-  AI.cp.items = S.c.items.map((x) => ({ id: x.id, type: x.type, time: x.time, subtype: x.subtype }));
+  AI.cp.items = S.c.items.map((x) => ({ id: x.id, type: x.type, time: startOf(x), subtype: x.subtype }));
   AI.cp.sel = AI.about === "cycle" ? AI.cycle : null;
   return AI.cp;
 }
@@ -315,6 +317,7 @@ async function aiSend(q) {
   } catch (e) {
     (AI.chats[key] = AI.chats[key] || []).push({ role: "assistant", content: "", error: e.data?.cancelled ? "Stopped" : e.message });
   } finally { clearInterval(tick); AI.busy = null; }
+  aiLost(AI.chats[key].slice(-1)[0].error);
   if (aiOpen()) { drawAI(); $("#aiSaid").textContent = "The AI answered"; } else toast("The AI answered · open the AI panel to see it");
 }
 async function aiCancel() {
@@ -517,7 +520,16 @@ function aiReportText() {
 }
 
 $("#aiBtn")?.addEventListener("click", () => openAI());
-setInterval(() => {   // the dot on the AI button; the Connection view too, unless something in the panel is being typed into
-  if (document.hidden || aiAnyBusy() || !Auth.user()) return;   // (first asked once signed in: app.js init)
-  aiStatus().then(() => { if (aiOpen() && AI.view === "conn" && !AI.starting && !$("#aiBody").contains(document.activeElement)) drawAI(); });
-}, 30000);
+/* the dot on the AI button. How the connection stands is not asked at regular intervals, but when it can matter: on coming back to the
+   page, on opening the AI or a power cycle while it was away (aiCycleSec), after an answer that did not come. Only the Connection view,
+   while it is open, follows it */
+async function aiLook() {
+  if (document.hidden || aiAnyBusy() || !Auth.user() || Date.now() - (AI.at || 0) < 5000) return;   // (first asked once signed in: app.js init)
+  await aiStatus();
+  if (aiOpen() && AI.view === "conn" && !AI.starting && !$("#aiBody").contains(document.activeElement)) drawAI();   // unless something in the panel is being typed into
+}
+window.addEventListener("focus", aiLook);
+document.addEventListener("visibilitychange", aiLook);
+setInterval(() => { if (aiOpen() && AI.view === "conn") aiLook(); }, 30000);
+/* why: the error of an answer, if any. A moment later, for the server remembers for 4 s that the proxy was there */
+function aiLost(why) { if (why && why !== "Stopped") setTimeout(aiLook, 5200); }
