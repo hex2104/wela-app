@@ -15,7 +15,7 @@ hard shutdown, sleep / hibernate / Modern Standby), shows what the **SSD** was d
 
 | Tab | What it answers |
 |---|---|
-| **Overview** | the whole case in bullets: the failures, what was logged right before them, the drive, log quality; then the AI's own summary. The pencil beside the case's name changes it (a case analysed without one has its PC's); **Analyse again** puts the same logs through today's rules |
+| **Overview** | the whole case in bullets: the failures, what was logged right before them, the drive, log quality; then the AI's own summary. The pencil beside the case's name changes it (a case analysed without one has its PC's); **Analyse again** puts the same logs through today's rules, with LENS's lens over the page and every step in it, or in the background |
 | **Timeline** | what happened when; **Compare pass / fail** sets [a failed power cycle beside one that passed](#compare-a-failed-power-cycle-beside-one-that-passed) |
 | **Power cycles** | every one, with its confidence and why; a click opens everything around it |
 | **Drive** | every drive as a card: click one to see only its events, again for all; each event tied to its power cycle |

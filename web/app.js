@@ -301,8 +301,30 @@ async function analyze(demo) {
    fed: a team's page asks by itself and hands over what it hears (set); fed.stop is told of Cancel */
 const PROG = { start: [0, 0, 2], upload: [0, 0, 30], queued: [0, 0, 30], lost: [0, 0, 0], read: [0, 0, 52], merge: [0, 52, 57], classify: [1, 57, 68],
   correlate: [2, 68, 75], review: [3, 75, 78], save: [3, 78, 100], done: [4, 100, 100] };
+const progFound = (s) => (s.power_cycles != null ? `${plural(s.power_cycles, "power cycle")} · ${plural(s.sleeps, "sleep")}` : s.events ? plural(s.events, "event") : "");
+const progWords = (s) => ({
+  start: ["Starting", ""],
+  upload: [`Sending ${s.file}`, `${s.n > 1 ? `log ${s.i + 1} of ${s.n} · ` : ""}${teamSize(s.sent || 0)} of ${teamSize(s.total || 0)}`],
+  queued: ["Waiting for its turn", s.place > 1 ? `${plural(s.place - 1, "analysis").replace("analysiss", "analyses")} before it` : "next in line"],
+  lost: ["The PC that runs LENS does not answer", "trying again"],
+  read: [`Reading ${s.file}`, [s.n > 1 && `log ${s.i + 1} of ${s.n}`, s.events && plural(s.events, "event")].filter(Boolean).join(" · ")],
+  merge: ["Merging the logs into one timeline", progFound(s)],
+  classify: ["Rebuilding the power cycles", progFound(s)],
+  correlate: ["Checking the drive and the apps around each one", progFound(s)],
+  review: ["Scoring each verdict", progFound(s)],
+  save: ["Saving the case", progFound(s)],
+  done: ["Done", progFound(s)],
+})[s.step] || [String(s.step), ""];
+/* how far it is, in percent, from how far it was */
+function progPct(st, pct) {
+  const [, a, b] = PROG[st.step] || PROG.start;
+  const f = st.step === "read" ? st.all : ["save", "upload"].includes(st.step) ? st.frac : null;   // how far, where the step says
+  const moving = st.step === "save" ? st.frac > 0 : st.step === "read" && st.frac != null || ["upload", "queued", "lost"].includes(st.step);
+  /* a step that does not say how far creeps on towards its end, so the bar never stands still */
+  return st.step === "done" ? 100 : Math.min(b, Math.max(pct, a + (b - a) * (f || 0), moving ? 0 : pct + (b - pct) * (st.step === "read" ? 0.02 : 0.08)));
+}
 function progressView(job, fed) {
-  const acts = $("#actions"), t0 = Date.now(), n = (x) => (x ?? 0).toLocaleString();
+  const acts = $("#actions"), t0 = Date.now();
   const cards = $$(".steps .step"), locked = $$("#paths, #caseName, #s_drive"), drop = $("#teamDrop");
   const pulse = "M2 14h16l4-9 6 16 5-12 3 5h26";   // the logo's pulse, traced while it works
   acts.hidden = true; locked.forEach((x) => (x.disabled = true)); drop?.classList.add("off");
@@ -314,30 +336,12 @@ function progressView(job, fed) {
   $(".steps")?.classList.add("live");
   const box = $("#prog"), stop = $("#progX");
   let st = { step: "start" }, pct = 0, asking = false, stopping = false, final = false, timer = null;
-  const plural = (v, w) => `${n(v)} ${w}${v === 1 ? "" : "s"}`;
-  const found = (s) => (s.power_cycles != null ? `${plural(s.power_cycles, "power cycle")} · ${plural(s.sleeps, "sleep")}` : s.events ? plural(s.events, "event") : "");
-  const words = (s) => ({
-    start: ["Starting", ""],
-    upload: [`Sending ${s.file}`, `${s.n > 1 ? `log ${s.i + 1} of ${s.n} · ` : ""}${teamSize(s.sent || 0)} of ${teamSize(s.total || 0)}`],
-    queued: ["Waiting for its turn", s.place > 1 ? `${plural(s.place - 1, "analysis").replace("analysiss", "analyses")} before it` : "next in line"],
-    lost: ["The PC that runs LENS does not answer", "trying again"],
-    read: [`Reading ${s.file}`, [s.n > 1 && `log ${s.i + 1} of ${s.n}`, s.events && plural(s.events, "event")].filter(Boolean).join(" · ")],
-    merge: ["Merging the logs into one timeline", found(s)],
-    classify: ["Rebuilding the power cycles", found(s)],
-    correlate: ["Checking the drive and the apps around each one", found(s)],
-    review: ["Scoring each verdict", found(s)],
-    save: ["Saving the case", found(s)],
-    done: ["Done", found(s)],
-  })[s.step] || [String(s.step), ""];
   const paint = () => {
     if (!box.isConnected) return clearInterval(timer);
-    const [k, a, b] = PROG[st.step] || PROG.start;
-    const f = st.step === "read" ? st.all : ["save", "upload"].includes(st.step) ? st.frac : null;   // how far, where the step says
-    const moving = st.step === "save" ? st.frac > 0 : st.step === "read" && st.frac != null || ["upload", "queued", "lost"].includes(st.step);
-    /* a step that does not say how far creeps on towards its end, so the bar never stands still */
-    pct = st.step === "done" ? 100 : Math.min(b, Math.max(pct, a + (b - a) * (f || 0), moving ? 0 : pct + (b - pct) * (st.step === "read" ? 0.02 : 0.08)));
+    const [k] = PROG[st.step] || PROG.start;
+    pct = progPct(st, pct);
     cards.forEach((el, i) => { el.classList.toggle("done", i < k); el.classList.toggle("run", i === k); });
-    const [t, sub] = stopping && !final ? ["Stopping", "at the next check"] : words(st);
+    const [t, sub] = stopping && !final ? ["Stopping", "at the next check"] : progWords(st);
     if ($("#progT").textContent !== t) $("#progT").textContent = t;
     $("#progS").textContent = sub;
     $("#progC").textContent = fmtDur((Date.now() - t0) / 1000);
@@ -547,22 +551,63 @@ function againShow() {
   b.disabled = !!now;
   b.innerHTML = now ? `<i class="spin ai-sp"></i><span>${esc(now)}</span>` : `${ICON.redo}<span>Analyse again</span>`;
 }
+/* LENS's own lens over the case while it is analysed again: the pulse runs in it, its rim fills as the analysis goes on, and below is what
+   a new analysis says of each step. It only shows what LENS notes anyway, and waits for nothing: it goes with the answer, the new result
+   already under it. job: asked how far it is (LENS for one person); without one it is told (set). stop: Cancel was clicked */
+function againView({ job, stop }) {
+  const v = document.createElement("div"), t0 = Date.now(), pulse = "M46 138H92l16 -34 l24 74 l18 -54 l12 14H218";
+  let st = { step: "start" }, pct = 0, asking = false, stopping = false;
+  v.className = "ag"; v.tabIndex = -1;
+  v.setAttribute("role", "dialog"); v.setAttribute("aria-modal", "true"); v.setAttribute("aria-label", "The case is being analysed again");
+  v.innerHTML = `<svg class="ag-lens" viewBox="0 0 300 300" aria-hidden="true"><defs><linearGradient id="agInk" gradientUnits="userSpaceOnUse" x1="30" y1="30" x2="260" y2="270"><stop offset="0" stop-color="#5c6ad0"/><stop offset="1" stop-color="#1f93a1"/></linearGradient></defs>
+      <path class="hn" d="M210 210l52 52"/><circle class="gl" cx="132" cy="132" r="104"/><circle class="rg" cx="132" cy="132" r="104"/><circle class="ar" pathLength="100" cx="132" cy="132" r="104" transform="rotate(-90 132 132)"/>
+      <path class="bg" d="${pulse}"/><path class="fg" pathLength="100" d="${pulse}"/></svg>
+    <b class="ag-t" aria-live="polite"></b><span class="ag-s"></span>
+    <div class="ag-st">${["Merge", "Classify", "Correlate", "Score"].map((x, i) => `<span><i><em>${i + 1}</em>${ICON.check}</i>${x}</span>`).join("<u></u>")}</div>
+    <div class="row ag-f"><span class="ag-c"></span><button class="btn ghost" data-bg>Continue in the background</button><button class="btn" data-stop>Cancel</button></div>`;
+  const steps = $$(".ag-st span", v), title = $(".ag-t", v), sub = $(".ag-s", v), clock = $(".ag-c", v), arc = $(".ar", v), no = $("[data-stop]", v);
+  const paint = () => {
+    const [k] = PROG[st.step] || PROG.start, [t, s] = stopping && st.step !== "done" ? ["Stopping", "at the next check"] : progWords(st);
+    pct = progPct(st, pct);
+    steps.forEach((el, i) => { el.classList.toggle("done", i < k); el.classList.toggle("run", i === k); });
+    if (title.textContent !== t) title.textContent = t;
+    sub.textContent = s; clock.textContent = fmtDur((Date.now() - t0) / 1000); arc.style.strokeDasharray = `${pct.toFixed(1)} 100`;
+  };
+  const poll = async () => {
+    if (asking || !job) return;
+    asking = true;
+    try { const s = await api(`/api/progress/${encodeURIComponent(job)}`); if (s?.step && st.step !== "done") st = s; } catch { /* not started yet, or just finished */ } finally { asking = false; }
+  };
+  const timer = setInterval(() => { poll(); paint(); }, 250);
+  const close = () => {
+    if (!v.classList.contains("on")) return;
+    clearInterval(timer); v.classList.remove("on"); document.body.classList.remove("again"); layer(v, false); setTimeout(() => v.remove(), 220);
+  };
+  $("[data-bg]", v).onclick = close;                     // the analysis goes on: the header's button says so
+  no.onclick = () => { stopping = true; no.disabled = true; paint(); stop(); };
+  v.onkeydown = (e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); } };
+  document.body.append(v); document.body.classList.add("again"); paint(); void v.offsetWidth; v.classList.add("on"); layer(v, true); v.focus({ preventScroll: true });
+  return { set(s) { if (s?.step) { st = s; paint(); } }, open: () => v.classList.contains("on"), close };
+}
 async function again(a, said) {
   const { id, case_name: name, settings } = S.c, link = a.id !== "againBtn", was = a.textContent, w = settings?.drive_window_s;
   if (AGAIN.has(id)) { toast("This case is being analysed again already"); return false; }
   const say = (t) => { AGAIN.set(id, t); againShow(); if (link) { a.textContent = t; a.style.pointerEvents = "none"; } };
   const end = () => { AGAIN.delete(id); againShow(); if (link) { a.textContent = was; a.style.pointerEvents = ""; } };
+  const job = crypto.randomUUID?.() || `${Date.now().toString(36)}-again`;
   say("Analysing…");
+  const asked = api(`/api/cases/${encodeURIComponent(id)}/reanalyze`, { method: "POST", body: JSON.stringify({ job, settings: w ? { drive_window_s: w } : {} }) });      // first the work, then the picture
+  const view = againView({ job: Auth.team() ? null : job, stop: () => api(`/api/progress/${encodeURIComponent(job)}/cancel`, { method: "POST" }).catch(() => { /* it finished meanwhile */ }) });
   try {
-    const r = await api(`/api/cases/${encodeURIComponent(id)}/reanalyze`, { method: "POST", body: JSON.stringify({ job: crypto.randomUUID?.() || `${Date.now().toString(36)}-again`, settings: w ? { drive_window_s: w } : {} }) });
-    if (r.queued) await teamFollow(r.job, (s) => say(s.step === "queued" ? "Waiting for its turn…" : "Analysing…"));
-    end();
+    const r = await asked;
+    if (r.queued) await teamFollow(r.job, (s) => { say(s.step === "queued" ? "Waiting for its turn…" : "Analysing…"); view.set(s); }, () => (view.open() ? 250 : 600));
+    end(); view.set({ step: "done", events: r.event_count, power_cycles: r.counts?.power_cycles, sleeps: (r.items?.length ?? 0) - (r.counts?.power_cycles ?? 0) });
     if (S.c?.id !== id) { loadCases(); toast(`${name}: ${said[0].toLowerCase()}${said.slice(1)}`); return true; }
     const typed = $("#cnIn")?.value;                    // a name being typed meanwhile is not lost
-    toast(said); closeDrawer(); await openCase(id);
+    toast(said); closeDrawer(); await openCase(id); view.close();
     if (typed != null && S.c?.id === id) nameEdit(typed);
     return true;
-  } catch (e) { end(); toast(e.message); return false; }
+  } catch (e) { end(); toast(e.message); return false; } finally { view.close(); }
 }
 function tabOverview() {
   const c = S.c, n = c.counts;

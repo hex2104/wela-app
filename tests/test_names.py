@@ -145,6 +145,20 @@ class TestAgain(NameCase):
         self.assertEqual((st, r["id"], r["case_name"], r["settings"]["drive_window_s"]), (200, self.cid, "Claim 4711", 300))
         self.assertEqual(self.line()["name"], "Claim 4711")
 
+    def test_stopped_half_way_it_is_as_it_was(self):
+        was, listed = open(self.file, "rb").read(), self.line()
+        for at in ("read", "classify", "review"):
+            job = server.Job()
+
+            def step(name, **info):
+                if name == at:
+                    job.cancel()                                                # Cancel, on the lens over the page
+                job(name, **info)
+            with self.assertRaises(server.Cancelled):
+                server.run_analysis(self.logs, self.r["case_name"], None, step, case_id=self.cid)
+            self.assertEqual((open(self.file, "rb").read(), self.line()), (was, listed), at)
+            self.assertEqual(store.event_rows(self.cid, 0, 5)[0]["idx"], 0)
+
     def test_a_name_given_while_it_is_analysed(self):
         def step(name, **info):
             if name == "review":                                                # done, and not saved yet

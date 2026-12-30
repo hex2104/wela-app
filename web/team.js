@@ -211,7 +211,7 @@ async function teamPulse() {
     T.jobs = p.jobs;
     if (p.version !== was.version) toast("LENS was updated: reload this page");
     if (p.cases !== was.cases || jobs) await loadCases();
-    if (cid && S.c?.id === cid && !S.busy) {
+    if (cid && S.c?.id === cid && !S.busy && !AGAIN.has(cid)) {      // (analysed again from here: this page opens the new result itself)
       const same = T.told?.id === cid;
       if (p.case == null) { toast("This case was deleted"); T.told = null; renderHome(); }
       else if (!same) T.told = { id: cid, case: p.case, model: p.model };

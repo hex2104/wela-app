@@ -152,6 +152,29 @@ h2{font-size:17px;margin:0}
 .step.done .n i{display:none}.step.done .n svg{display:block}
 @media (prefers-reduced-motion:reduce){.prog-pulse .fg,.prog-bar b::after,.step.run .n{animation:none}.prog-pulse .fg{stroke-dasharray:none}}
 
+/* a case analysed again: the lens over the page, which stays where it is behind a veil; calm in the middle, where the words are */
+.ag{--veil:rgba(243,245,251,.74);--calm:rgba(245,246,251,.94);--glass:rgba(255,255,255,.82);position:fixed;inset:0;z-index:58;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:16px;outline:none;opacity:0;pointer-events:none;transition:opacity .2s;
+  background:radial-gradient(ellipse 560px 400px at 50% 50%,var(--calm) 45%,transparent 100%),var(--veil)}
+/* the page is blurred once, not the veil: a backdrop-filter is worked out again with every frame of the pulse, and cost the analysis 0.1 s */
+body.again .topbar,body.again .layout,body.again .drawer{filter:blur(3px)}
+:root[data-theme="dark"] .ag{--veil:rgba(15,18,29,.76);--calm:rgba(17,20,31,.92);--glass:rgba(24,28,42,.84)}
+.ag.on{opacity:1;pointer-events:auto;transition-duration:.16s}
+.ag-lens{width:min(300px,38vh);height:min(300px,38vh);overflow:visible;flex:none;will-change:transform}
+.ag-lens .gl{fill:var(--glass);stroke:none}.ag-lens .rg{stroke:var(--line);stroke-width:11}.ag-lens .bg{stroke:var(--line);stroke-width:4}
+.ag-lens .ar,.ag-lens .hn,.ag-lens .fg{stroke:url(#agInk)}.ag-lens .hn{stroke-width:21}
+.ag-lens .ar{stroke-width:11;stroke-dasharray:0 100;transition:stroke-dasharray .5s linear}
+.ag-lens .fg{stroke-width:5;stroke-dasharray:30 70;animation:trace 1.5s linear infinite}
+.ag-t{font-size:22px;letter-spacing:-.01em;line-height:1.3;margin-top:12px;text-align:center}
+.ag-s{color:var(--muted);font-size:14.5px;margin-top:2px;min-height:22px;font-variant-numeric:tabular-nums;text-align:center}
+.ag-st{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:20px;font-size:12.5px;font-weight:600;color:var(--muted)}
+.ag-st span{display:flex;align-items:center;gap:7px;transition:color .2s}.ag-st u{width:26px;height:1.5px;background:var(--line);align-self:center}
+.ag-st i{width:20px;height:20px;border-radius:50%;display:grid;place-items:center;font-style:normal;font-size:11px;font-weight:700;background:var(--panel);border:1.5px solid var(--line);transition:border-color .2s,box-shadow .2s}
+.ag-st em{font-style:normal}.ag-st svg{display:none;width:11px;height:11px;stroke-width:3.4}
+.ag-st .run{color:var(--ink)}.ag-st .run i{border-color:var(--accent);color:var(--accent);box-shadow:0 0 0 4px var(--accent-soft)}
+.ag-st .done{color:var(--ink-2)}.ag-st .done i{background:var(--ok-soft);border-color:transparent;color:var(--ok)}.ag-st .done em{display:none}.ag-st .done svg{display:block}
+.ag-f{margin-top:20px;justify-content:center}.ag-c{color:var(--muted);font-size:12.5px;font-variant-numeric:tabular-nums;min-width:30px;text-align:right}
+@media (max-width:560px){.ag-st u{display:none}.ag-st{gap:8px 16px}}
+
 /* ---------- case header + tabs ---------- */
 .case-head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:16px}
 .case-head>.row{flex:none;flex-wrap:nowrap}
