@@ -164,8 +164,8 @@ async function teamAnalyze(demo) {
 async function teamShow(job, view, name) {
   T.seen = T.seen || new Set(); T.seen.add(job);
   try {
-    const end = await teamFollow(job, view.set, () => (view.open() ? 600 : 3000));
-    if (await view.done()) await openCase(end.case); else { loadCases(); toast(`${name} is ready: it is in Recent cases`); }
+    const end = await teamFollow(job, view.set, () => (view.over() ? 250 : view.open() ? 600 : 3000));
+    if (await view.done()) { await openCase(end.case); view.close(); } else { loadCases(); toast(`${name} is ready: it is in Recent cases`); }
   } finally { T.seen.delete(job); teamPulse(); }
 }
 /* an analysis under way, clicked in the list */

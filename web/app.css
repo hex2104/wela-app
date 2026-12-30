@@ -152,11 +152,13 @@ h2{font-size:17px;margin:0}
 .step.done .n i{display:none}.step.done .n svg{display:block}
 @media (prefers-reduced-motion:reduce){.prog-pulse .fg,.prog-bar b::after,.step.run .n{animation:none}.prog-pulse .fg{stroke-dasharray:none}}
 
-/* a case analysed again: the lens over the page, which stays where it is behind a veil; calm in the middle, where the words are */
+/* logs being analysed: the lens over the page, which stays where it is behind a veil; calm in the middle, where the words are */
 .ag{--veil:rgba(243,245,251,.74);--calm:rgba(245,246,251,.94);--glass:rgba(255,255,255,.82);position:fixed;inset:0;z-index:58;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:16px;outline:none;opacity:0;pointer-events:none;transition:opacity .2s;
   background:radial-gradient(ellipse 560px 400px at 50% 50%,var(--calm) 45%,transparent 100%),var(--veil)}
 /* the page is blurred once, not the veil: a backdrop-filter is worked out again with every frame of the pulse, and cost the analysis 0.1 s */
-body.again .topbar,body.again .layout,body.again .drawer{filter:blur(3px)}
+body.veiled .topbar,body.veiled .layout,body.veiled .drawer{filter:blur(3px)}
+/* so nothing moves in it either */
+body.veiled .layout *,body.veiled .layout *::after{animation-play-state:paused!important}
 :root[data-theme="dark"] .ag{--veil:rgba(15,18,29,.76);--calm:rgba(17,20,31,.92);--glass:rgba(24,28,42,.84)}
 .ag.on{opacity:1;pointer-events:auto;transition-duration:.16s}
 .ag-lens{width:min(300px,38vh);height:min(300px,38vh);overflow:visible;flex:none;will-change:transform}

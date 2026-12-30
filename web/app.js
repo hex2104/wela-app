@@ -289,6 +289,7 @@ async function analyze(demo) {
     if (here) { S.c = r; S.tab = "overview"; S.filter = "all"; S.v = {}; S.tl = null; }
     await loadCases();
     if (here) { renderCase(); watchWords(); }
+    view.close();
     toast(`Analyzed ${r.event_count.toLocaleString()} events in ${r.analysis_seconds}s${r.skipped_files ? ` · ${r.skipped_files} other logs skipped` : ""}${here ? "" : ` · ${r.case_name} is in Recent cases`}`);
   } catch (e) {
     view.close();
@@ -297,6 +298,7 @@ async function analyze(demo) {
 }
 /* the analysis as it runs, polled from /api/progress: the buttons give way to what LENS is doing - the log it reads
    and the events so far, then each step, the time taken and Cancel - and the four steps below light up in turn.
+   Over it lies the lens (lensOver), which says the same; continued in the background, the page is as described here.
    PROG: step -> [which of the four, where the bar starts, where it ends]
    fed: a team's page asks by itself and hands over what it hears (set); fed.stop is told of Cancel */
 const PROG = { start: [0, 0, 2], upload: [0, 0, 30], queued: [0, 0, 30], lost: [0, 0, 0], read: [0, 0, 52], merge: [0, 52, 57], classify: [1, 57, 68],
@@ -323,6 +325,36 @@ function progPct(st, pct) {
   /* a step that does not say how far creeps on towards its end, so the bar never stands still */
   return st.step === "done" ? 100 : Math.min(b, Math.max(pct, a + (b - a) * (f || 0), moving ? 0 : pct + (b - pct) * (st.step === "read" ? 0.02 : 0.08)));
 }
+/* LENS's own lens over the page while logs are analysed: the pulse runs in it, its rim fills as the analysis goes on, and below it are the
+   step, its counts and the four steps. show([what, counts], which of the four, percent, since when); stop: Cancel was clicked;
+   left: it goes on in the background, the page is free again */
+function lensOver(label, stop, left) {
+  const v = document.createElement("div"), pulse = "M46 138H92l16 -34 l24 74 l18 -54 l12 14H218";
+  v.className = "ag"; v.tabIndex = -1;
+  v.setAttribute("role", "dialog"); v.setAttribute("aria-modal", "true"); v.setAttribute("aria-label", label);
+  v.innerHTML = `<svg class="ag-lens" viewBox="0 0 300 300" aria-hidden="true"><defs><linearGradient id="agInk" gradientUnits="userSpaceOnUse" x1="30" y1="30" x2="260" y2="270"><stop offset="0" stop-color="#5c6ad0"/><stop offset="1" stop-color="#1f93a1"/></linearGradient></defs>
+      <path class="hn" d="M210 210l52 52"/><circle class="gl" cx="132" cy="132" r="104"/><circle class="rg" cx="132" cy="132" r="104"/><circle class="ar" pathLength="100" cx="132" cy="132" r="104" transform="rotate(-90 132 132)"/>
+      <path class="bg" d="${pulse}"/><path class="fg" pathLength="100" d="${pulse}"/></svg>
+    <b class="ag-t" aria-live="polite"></b><span class="ag-s"></span>
+    <div class="ag-st">${["Merge", "Classify", "Correlate", "Score"].map((x, i) => `<span><i><em>${i + 1}</em>${ICON.check}</i>${x}</span>`).join("<u></u>")}</div>
+    <div class="row ag-f"><span class="ag-c"></span><button class="btn ghost" data-bg>Continue in the background</button><button class="btn" data-stop>Cancel</button></div>`;
+  const steps = $$(".ag-st span", v), title = $(".ag-t", v), sub = $(".ag-s", v), clock = $(".ag-c", v), arc = $(".ar", v), no = $("[data-stop]", v);
+  const open = () => v.classList.contains("on");
+  const close = () => {
+    if (!open()) return;
+    v.classList.remove("on"); document.body.classList.remove("veiled"); layer(v, false); setTimeout(() => v.remove(), 220);
+  };
+  const leave = () => { close(); left?.(); };
+  $("[data-bg]", v).onclick = leave;
+  no.onclick = () => { no.disabled = true; stop(); };
+  v.onkeydown = (e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); leave(); } };
+  document.body.append(v); document.body.classList.add("veiled"); void v.offsetWidth; v.classList.add("on"); layer(v, true); v.focus({ preventScroll: true });
+  return { open, close, show([t, s], k, pct, t0) {
+    steps.forEach((el, i) => { el.classList.toggle("done", i < k); el.classList.toggle("run", i === k); });
+    if (title.textContent !== t) title.textContent = t;
+    sub.textContent = s; clock.textContent = fmtDur((Date.now() - t0) / 1000); arc.style.strokeDasharray = `${pct.toFixed(1)} 100`;
+  } };
+}
 function progressView(job, fed) {
   const acts = $("#actions"), t0 = Date.now();
   const cards = $$(".steps .step"), locked = $$("#paths, #caseName, #s_drive"), drop = $("#teamDrop");
@@ -336,12 +368,14 @@ function progressView(job, fed) {
   $(".steps")?.classList.add("live");
   const box = $("#prog"), stop = $("#progX");
   let st = { step: "start" }, pct = 0, asking = false, stopping = false, final = false, timer = null;
+  const lens = lensOver("The analysis is running", () => stop.click(), () => paint());
   const paint = () => {
-    if (!box.isConnected) return clearInterval(timer);
+    if (!box.isConnected) { lens.close(); return clearInterval(timer); }
     const [k] = PROG[st.step] || PROG.start;
     pct = progPct(st, pct);
-    cards.forEach((el, i) => { el.classList.toggle("done", i < k); el.classList.toggle("run", i === k); });
     const [t, sub] = stopping && !final ? ["Stopping", "at the next check"] : progWords(st);
+    if (lens.open()) return lens.show([t, sub], k, pct, t0);      // what is under it is drawn when it is uncovered
+    cards.forEach((el, i) => { el.classList.toggle("done", i < k); el.classList.toggle("run", i === k); });
     if ($("#progT").textContent !== t) $("#progT").textContent = t;
     $("#progS").textContent = sub;
     $("#progC").textContent = fmtDur((Date.now() - t0) / 1000);
@@ -362,18 +396,18 @@ function progressView(job, fed) {
   };
   return {
     set(s) { if (!final && s?.step) st = s; },
-    open: () => box.isConnected,
+    open: () => box.isConnected, over: lens.open,
     async done(r) {
       final = true;
       st = r ? { step: "done", events: r.event_count, power_cycles: r.counts?.power_cycles, sleeps: (r.items?.length ?? 0) - (r.counts?.power_cycles ?? 0) } : { ...st, step: "done" };
       if (!box.isConnected) { clearInterval(timer); return false; }
       box.classList.add("done"); stop.hidden = true; paint();
-      await new Promise((ok) => setTimeout(ok, 450));   // a moment on Done, so the four steps are seen to finish
+      if (!lens.open()) await new Promise((ok) => setTimeout(ok, 450));   // a moment on Done, so the four steps are seen to finish; the lens stays until the case is there
       clearInterval(timer);
       return box.isConnected;
     },
     close() {
-      clearInterval(timer);
+      clearInterval(timer); lens.close();
       if (!box.isConnected) return;
       box.remove(); acts.hidden = false; locked.forEach((x) => (x.disabled = false)); drop?.classList.remove("off");
       $(".steps")?.classList.remove("live"); cards.forEach((el) => el.classList.remove("run", "done"));
@@ -551,43 +585,24 @@ function againShow() {
   b.disabled = !!now;
   b.innerHTML = now ? `<i class="spin ai-sp"></i><span>${esc(now)}</span>` : `${ICON.redo}<span>Analyse again</span>`;
 }
-/* LENS's own lens over the case while it is analysed again: the pulse runs in it, its rim fills as the analysis goes on, and below is what
-   a new analysis says of each step. It only shows what LENS notes anyway, and waits for nothing: it goes with the answer, the new result
-   already under it. job: asked how far it is (LENS for one person); without one it is told (set). stop: Cancel was clicked */
+/* how far the case is that is analysed again, in the lens. It only shows what LENS notes anyway, and waits for nothing: it goes with the
+   answer, the new result already under it. job: asked how far it is (LENS for one person); without one it is told (set). stop: Cancel */
 function againView({ job, stop }) {
-  const v = document.createElement("div"), t0 = Date.now(), pulse = "M46 138H92l16 -34 l24 74 l18 -54 l12 14H218";
+  const t0 = Date.now();
   let st = { step: "start" }, pct = 0, asking = false, stopping = false;
-  v.className = "ag"; v.tabIndex = -1;
-  v.setAttribute("role", "dialog"); v.setAttribute("aria-modal", "true"); v.setAttribute("aria-label", "The case is being analysed again");
-  v.innerHTML = `<svg class="ag-lens" viewBox="0 0 300 300" aria-hidden="true"><defs><linearGradient id="agInk" gradientUnits="userSpaceOnUse" x1="30" y1="30" x2="260" y2="270"><stop offset="0" stop-color="#5c6ad0"/><stop offset="1" stop-color="#1f93a1"/></linearGradient></defs>
-      <path class="hn" d="M210 210l52 52"/><circle class="gl" cx="132" cy="132" r="104"/><circle class="rg" cx="132" cy="132" r="104"/><circle class="ar" pathLength="100" cx="132" cy="132" r="104" transform="rotate(-90 132 132)"/>
-      <path class="bg" d="${pulse}"/><path class="fg" pathLength="100" d="${pulse}"/></svg>
-    <b class="ag-t" aria-live="polite"></b><span class="ag-s"></span>
-    <div class="ag-st">${["Merge", "Classify", "Correlate", "Score"].map((x, i) => `<span><i><em>${i + 1}</em>${ICON.check}</i>${x}</span>`).join("<u></u>")}</div>
-    <div class="row ag-f"><span class="ag-c"></span><button class="btn ghost" data-bg>Continue in the background</button><button class="btn" data-stop>Cancel</button></div>`;
-  const steps = $$(".ag-st span", v), title = $(".ag-t", v), sub = $(".ag-s", v), clock = $(".ag-c", v), arc = $(".ar", v), no = $("[data-stop]", v);
+  const lens = lensOver("The case is being analysed again", () => { stopping = true; paint(); stop(); });      // in the background, the header's button says that it goes on
   const paint = () => {
-    const [k] = PROG[st.step] || PROG.start, [t, s] = stopping && st.step !== "done" ? ["Stopping", "at the next check"] : progWords(st);
     pct = progPct(st, pct);
-    steps.forEach((el, i) => { el.classList.toggle("done", i < k); el.classList.toggle("run", i === k); });
-    if (title.textContent !== t) title.textContent = t;
-    sub.textContent = s; clock.textContent = fmtDur((Date.now() - t0) / 1000); arc.style.strokeDasharray = `${pct.toFixed(1)} 100`;
+    lens.show(stopping && st.step !== "done" ? ["Stopping", "at the next check"] : progWords(st), (PROG[st.step] || PROG.start)[0], pct, t0);
   };
   const poll = async () => {
     if (asking || !job) return;
     asking = true;
     try { const s = await api(`/api/progress/${encodeURIComponent(job)}`); if (s?.step && st.step !== "done") st = s; } catch { /* not started yet, or just finished */ } finally { asking = false; }
   };
-  const timer = setInterval(() => { poll(); paint(); }, 250);
-  const close = () => {
-    if (!v.classList.contains("on")) return;
-    clearInterval(timer); v.classList.remove("on"); document.body.classList.remove("again"); layer(v, false); setTimeout(() => v.remove(), 220);
-  };
-  $("[data-bg]", v).onclick = close;                     // the analysis goes on: the header's button says so
-  no.onclick = () => { stopping = true; no.disabled = true; paint(); stop(); };
-  v.onkeydown = (e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); } };
-  document.body.append(v); document.body.classList.add("again"); paint(); void v.offsetWidth; v.classList.add("on"); layer(v, true); v.focus({ preventScroll: true });
-  return { set(s) { if (s?.step) { st = s; paint(); } }, open: () => v.classList.contains("on"), close };
+  const timer = setInterval(() => { if (!lens.open()) return clearInterval(timer); poll(); paint(); }, 250);
+  paint();
+  return { set(s) { if (s?.step) { st = s; paint(); } }, open: lens.open, close: lens.close };
 }
 async function again(a, said) {
   const { id, case_name: name, settings } = S.c, link = a.id !== "againBtn", was = a.textContent, w = settings?.drive_window_s;

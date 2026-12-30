@@ -36,7 +36,8 @@ Your browser opens at `http://127.0.0.1:8765`: sign in with your **SECDS usernam
 ([below](#sign-in-your-secds-account-checked-by-samsung-jira)), paste a folder or `.evtx` paths (or use **Browse**), and
 click **Analyze**. From a folder (e.g. a copy of `C:\Windows\System32\winevt\Logs`) LENS reads only **System**,
 **Application** and **Storport** (Operational and Health) and skips every other log; a file you add by itself is always
-read. **Try demo data** opens a synthetic case with every tricky scenario.
+read. LENS's lens lies over the page meanwhile, with every step in it; **Continue in the background** (or Esc) gives the page
+back. **Try demo data** opens a synthetic case with every tricky scenario.
 
 There is one setting: how long before each power-off and after each start LENS looks at the drive's events (60 seconds;
 30 s, 2 min or 5 min to choose). [Everything else](#settings) has one right value and is in a file, not on the page.
