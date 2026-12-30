@@ -570,6 +570,11 @@ def model_card() -> dict:
 
 
 # ------------------------------------------------------------------ a case, all of it
+def _named(rv: Optional[dict], it: dict) -> Optional[dict]:
+    from . import ai_tasks       # (it reads this module)
+    return ai_tasks.read_again(rv, it)
+
+
 def _rows(cid: str, result: dict, only: str = None) -> List[dict]:
     model = ensure_model()
     state, conf = case_ai(cid), confirmed_for(cid)
@@ -584,7 +589,7 @@ def _rows(cid: str, result: dict, only: str = None) -> List[dict]:
             mc = max(probs, key=probs.get)
             mv = {"cause": mc, "p": round(probs[mc], 3), "probs": {c: round(v, 3) for c, v in probs.items()},
                   "why": model.why(f, mc), "v": (model.meta or {}).get("v")}
-        rv = state["reviews"].get(it["id"])
+        rv = _named(state["reviews"].get(it["id"]), it)
         c = conf.get(it["id"])
         dec = decide(rc, (mv["cause"], mv["p"]) if mv else None, rv, c)
         if dec["cause"] == rc == "drive" and it.get("claim") and it["claim"]["to"] == "away":
@@ -599,7 +604,7 @@ def _rows(cid: str, result: dict, only: str = None) -> List[dict]:
 def sleeps(cid: str, result: dict, only: str = None) -> List[dict]:
     """The sleeps, each with what the AI said of it. No cause and no engineer's answer: they woke, and teach the model nothing."""
     said = case_ai(cid)["reviews"]
-    return [{"id": it["id"], "time": it.get("time"), "type": "sleep", "subtype": it.get("subtype"), "reviewer": said.get(it["id"])}
+    return [{"id": it["id"], "time": it.get("time"), "type": "sleep", "subtype": it.get("subtype"), "reviewer": _named(said.get(it["id"]), it)}
             for it in result.get("items") or [] if it.get("type") == "sleep" and only in (None, it.get("id"))]
 
 

@@ -62,6 +62,16 @@ def _unjudged(cycles: List[dict]) -> List[dict]:
     return [x for x in cycles if x["type"] == "unknown" and compare.times(x)[0] is not None]
 
 
+def normal(result: dict) -> bool:
+    """Nothing in this case failed: no hard shutdown, no stop that can't be judged, none that nobody asked for, and every sleep woke. Not
+    said of a log with no stop in it, nor of an export of errors and warnings only."""
+    items = [x for x in result.get("items") or [] if x.get("drive")]
+    if (result.get("integrity") or {}).get("filtered") or not any(x["type"] in ("shutdown", "restart") for x in items):
+        return False
+    return not (any(x["type"] == "hard" or x.get("claim") or x["type"] == "sleep" and x.get("open") for x in items)
+                                or _unjudged([x for x in items if x["type"] != "sleep"]))
+
+
 def _ours(it: dict) -> bool:
     return (it.get("drive") or {}).get("highlight") in ("yes", "probably")
 

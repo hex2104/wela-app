@@ -640,7 +640,7 @@ class Handler(BaseHTTPRequestHandler):
         c = checked or {}
         return {"time": decision._now(), "model": out.get("model"), "backend": out.get("backend"), "seconds": out.get("seconds"),
                 **{k: c.get(k) for k in ("json", "strict", "verdict", "cause", "issue", "confidence", "cited", "found", "problems",
-                                         "technical", "simple")},
+                                         "technical", "simple", "refs")},
                 "reasons": [{"text": rs["text"], "events": [{**e, "idx": q["idx"].get(e["tag"])} for e in rs["events"]]}
                             for rs in c.get("reasons") or []],
                 "past": [{k: p.get(k) for k in ("case_name", "cycle", "cause", "similarity", "desc")} for p in q.get("past") or []],
@@ -672,7 +672,7 @@ class Handler(BaseHTTPRequestHandler):
         out = ai.ask(msgs[-1]["content"], task="chat", job=jid, meta=meta, history=msgs[:-1],
                      system=ai_tasks.chat_system(str(body.get("audience") or "technical")))
         return {**{k: out.get(k) for k in ("ok", "answer", "error", "seconds", "model", "backend")},
-                "refs": ai_tasks.check_refs(out["answer"], ctx) if out["ok"] else {}, "masked": ctx["masked"],
+                "answer": ai_tasks.untag(out.get("answer") or "", ctx.get("issues")), "refs": ai_tasks.check_refs(out["answer"], ctx) if out["ok"] else {}, "masked": ctx["masked"],
                 "sent": sum(len(m["content"]) for m in msgs)}
 
     def _summarize(self, body, jid):
@@ -703,7 +703,7 @@ class Handler(BaseHTTPRequestHandler):
         if stopped or not many or (todo and prog["failed"] == len(todo)):
             return out
         prog["current"] = "the summary"
-        decs = {x["id"]: {**x["decision"], "said": (x.get("reviewer") or {}).get("technical")} for x in view["items"]}
+        decs = {x["id"]: {**x["decision"], "said": self._said(x.get("reviewer")).get("technical")} for x in view["items"]}
         q = ai_tasks.summary(r, mask, decs, ids, _beside(cid, r))
         try:
             res = ai.ask(q["prompt"], task="summary", job=jid, meta={"case": cid, "cycles": ids})
@@ -891,6 +891,11 @@ class Handler(BaseHTTPRequestHandler):
         return "" if data.same(data.now(), data.HERE) else data.now()
 
     @staticmethod
+    def _said(rv) -> dict:
+        """What the AI said of a power cycle, with the events' names in place of their tags: on paper there is nothing to click."""
+        return {k: ai_tasks.in_words((rv or {}).get(k) or "", (rv or {}).get("refs")) for k in ("technical", "simple")}
+
+    @staticmethod
     def _ai_for_report(cid, r) -> dict:
         """The decision layer as a report shows it (report.py): each shutdown's voices, decision and engineer's answer."""
         v = decision.case_view(cid, r)
@@ -900,13 +905,13 @@ class Handler(BaseHTTPRequestHandler):
             items[x["id"]] = {"decision": x["decision"], "rules": x["rules"]["cause"],
                               "model": [m["cause"], m["p"]] if m else None,
                               "reviewer": (rv.get("cause") if decision.reviewer_valid(rv) else "unchecked") if rv else None,
-                              "said": {"technical": rv.get("technical") or "", "simple": rv.get("simple") or ""}
+                              "said": Handler._said(rv)
                               if decision.reviewer_valid(rv) else None,
                               "confirmed": {k: c.get(k) for k in ("cause", "by", "when", "note", "issue")} if c else None}
         for x in v["sleeps"]:
             rv = x["reviewer"]
             if rv and rv.get("reasons") and rv.get("found") == rv.get("cited"):
-                items[x["id"]] = {"sleep": True, "said": {"technical": rv.get("technical") or "", "simple": rv.get("simple") or ""}}
+                items[x["id"]] = {"sleep": True, "said": Handler._said(rv)}
         return {"items": items, "summary": v["summary"], "model_v": (v["model"]["current"] or {}).get("v"),
                 "counts": v["counts"]}
 

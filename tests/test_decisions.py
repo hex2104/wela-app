@@ -345,7 +345,9 @@ class TestSleeps(ProxyFlow):
 
         r = {**self.r, "ai": self.Quiet._ai_for_report(self.cid, self.r)}                    # and in what is downloaded
         cols = report._ai_cols(report._ai_of(r, ids[0]))
-        self.assertEqual((cols["What the AI says"], cols["AI decision"], cols["AI reviewer says"]), (rv["technical"], "", ""))
+        self.assertIn("[E1]", rv["technical"])
+        self.assertEqual((cols["What the AI says"], cols["AI decision"], cols["AI reviewer says"]),
+                         (rv["technical"].replace("[E1]", "(Kernel-Power 42)"), "", ""))                              # by its name: E1 says nothing on paper
         self.assertNotIn("Rules:", report._ai_block(report._ai_of(r, ids[0])))
         self.assertIn("(Test stand-in", report._ai_block(report._ai_of(r, ids[0])))
         for i, n in ((ids[0], 1), (ids[1], 0)):                                              # one the AI has not read has no such block

@@ -34,20 +34,44 @@ async function aiCopy(text, what = "Copied") {
 function aiInline(s, refs, masked) {
   const codes = [];
   let h = esc(s).replace(/`([^`]+)`/g, (_, c) => `\u0000${codes.push(c) - 1}\u0000`);
-  h = h.replace(/\[((?:[ETS]\d+)(?:\s*[,;]\s*[ETS]\d+)*)\]/g, (_, g) => g.split(/\s*[,;]\s*/).map((t) => aiCite(t, refs)).join(g.includes("E") ? "" : ", "));
+  const chips = [], keep = (x) => `\u0001${chips.push(x) - 1}\u0001`;      // put in at the end: the AI's text goes on around them
+  h = h.replace(/\[((?:[ETS]\d+)(?:\s*[,;]\s*[ETS]\d+)*)\]/g, (_, g) => {
+    const ts = g.split(/\s*[,;]\s*/), cyc = ts.filter((t) => t[0] !== "E").map((t) => aiCite(t, refs)).join(", ");
+    return keep([cyc, aiEvents(ts.filter((t) => t[0] === "E"), refs)].filter(Boolean).join(" "));
+  });
+  h = h.replace(/(?<![\w.-])E\d{1,3}(?:(?:,? and |[,;]? )E\d{1,3})*\b(?!\.[SL]\b|-\d)/g, (g) => {      // in the middle of a sentence: by name, too
+    const ts = g.match(/E\d+/g), one = new Set(ts.map((t) => (refs?.[t]?.ok ? `${refs[t].src} ${refs[t].eid}` : t))).size === 1 && refs?.[ts[0]]?.ok;
+    return one ? keep(aiEvents(ts, refs, true)) : g.replace(/E\d+/g, (t) => (refs?.[t]?.ok ? keep(aiEvents([t], refs, true)) : t));
+  });
   h = h.replace(/\[((?:PC|USER|SERIAL)-\d+|USER)\]/g, (m, t) => {
     const hit = (masked || []).find(([k]) => k === `[${t}]`);
     return `<span class="maskt" title="${esc(hit ? `Masked before sending: ${hit[1]}` : "Masked before sending")}">${esc(t)}</span>`;
   });
   h = h.replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>").replace(/(^|[^*\w])\*([^*\n]+)\*(?!\w)/g, "$1<i>$2</i>");
+  h = h.replace(/\u0001(\d+)\u0001([.,;:)]*)/g, (_, i, p) => {      // a full stop stays on the line of what it follows
+    const x = chips[+i], at = p ? x.lastIndexOf("<button") : -1;
+    return at < 0 ? x + p : `${x.slice(0, at)}<span class="nw">${x.slice(at)}${p}</span>`;
+  });
   return h.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${esc(codes[+i])}</code>`);
+}
+/* cited events as Windows calls them (Kernel-Power 41): E5 is LENS's own number for its check, and says nothing to a reader. Several of
+   one kind are one chip (×2). whole: with what it means, for a sentence that does not say so. Without refs (a summary of many power cycles) a tag cannot be told, and is left out */
+function aiEvents(tags, refs, whole) {
+  if (!refs) return "";
+  const by = new Map();
+  [...new Set(tags)].forEach((t) => {
+    const r = refs[t], k = r?.ok ? `${r.src}|${r.eid ?? t}` : "bad";
+    if (!by.has(k)) by.set(k, []);
+    by.get(k).push([t, r]);
+  });
+  return [...by].map(([k, xs]) => {
+    if (k === "bad") return `<span class="cite bad" title="The AI cites an event LENS did not send it">not in the log</span>`;
+    const r = xs[0][1], idx = xs.map(([, x]) => x.idx).filter((i) => i != null);
+    return `<button type="button" class="cite" data-tag="${xs[0][0]}" ${idx.length ? `data-idx="${idx.join(",")}"` : ""} title="${esc([r.name, ...xs.map(([, x]) => x.line)].filter(Boolean).join("\n"))}\nClick to see it in the list">${whole && r.name ? `${esc(r.name)} · ` : ""}${esc(r.src ? `${r.src} ${r.eid}` : "Event")}${xs.length > 1 ? ` ×${xs.length}` : ""}</button>`;
+  }).join(" ");
 }
 function aiCite(t, refs) {
   const r = refs?.[t];
-  if (t[0] === "E") {
-    const ok = r ? r.ok : false;
-    return `<button type="button" class="cite ${ok ? "" : "bad"}" data-tag="${t}" ${r?.idx != null ? `data-idx="${r.idx}"` : ""} title="${esc(ok ? r.line || t : "Not in what LENS sent: the AI made this one up")}">${t}</button>`;
-  }
   return r && !r.ok ? `<span class="cite bad" title="There is no ${t} in this case">${t}</span>` : `<a class="cyc cite-c" data-id="${t}" title="Open ${t}">${t}</a>`;
 }
 function aiMd(text, refs, masked) {
@@ -90,18 +114,21 @@ function aiMd(text, refs, masked) {
   }
   return `<div class="md">${out.join("")}</div>`;
 }
-/* a citation clicked: the event in the open power cycle's panel (scrolled to and lit), else the power cycle */
+/* a citation clicked: its event in the open power cycle's lists, scrolled to, lit and opened; one the lists do not show (a search is on)
+   among the events around it. From the AI panel the power cycle is opened first */
 function aiGoCite(el, cycle) {
-  const idx = el.dataset.idx;
-  const hit = idx != null && $(`#drawer .dr-b [data-idx="${CSS.escape(idx)}"]`);
-  if (hit && !$("#aiBody")) {
-    const row = hit.closest(".wrow, .evi") || hit;
-    row.scrollIntoView({ behavior: "smooth", block: "center" });
-    row.classList.remove("flash"); void row.offsetWidth; row.classList.add("flash");
-    return;
+  const ids = (el.dataset.idx || "").split(",").filter(Boolean);
+  if ($("#aiBody")) {
+    if (!cycle || !S.c?.items.some((x) => x.id === cycle)) return toast(el.title || el.textContent);
+    openDetail(cycle);
+    return void decLoad().catch(() => { /* its card says why */ }).then(() => setTimeout(() => aiGoCite(el), 60));      // the card above is filled by then
   }
-  if (cycle && S.c?.items.some((x) => x.id === cycle)) { openDetail(cycle); setTimeout(() => { const e = idx != null && $(`#drawer .dr-b [data-idx="${CSS.escape(idx)}"]`); if (e) aiGoCite(el); }, 250); }
-  else toast(el.title || el.dataset.tag);
+  const rows = ids.map((i) => $(`#drawer .dr-b .wrow[data-idx="${i}"]`) || $(`#drawer .dr-b .ctx[data-idx="${i}"]`)?.closest(".evi")).filter(Boolean);
+  if (!rows.length) return ids.length ? loadRaw(ids[0], true) : toast(el.title || el.textContent);
+  rows.forEach((r) => { r.classList.remove("flash"); void r.offsetWidth; r.classList.add("flash"); });
+  const first = rows[0], data = first.matches(".wrow") && first.nextElementSibling;
+  if (data && data.hidden) first.click();
+  first.scrollIntoView({ behavior: "smooth", block: "center" });
 }
 
 /* ------------------------------------------------------------------ the power cycle picker: Chat (one), Summary (many) */

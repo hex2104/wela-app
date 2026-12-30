@@ -301,6 +301,8 @@ The AI panel (the sparkle button in the top bar):
 The Overview's last row is the AI's summary of the case, written once per case from what LENS has counted. A power cycle's
 panel has an AI card: what the log points to, the AI's summary, **Is this the cause?** for the engineer, and **Ask about Tn**.
 A sleep's card has the summary and the questions: it woke, so there is no cause to decide, and it teaches the model nothing.
+The events the AI cites are shown as Windows names them (`Kernel-Power 41`): a click opens the event in the panel's lists. Of logs in
+which nothing failed the AI is asked to say just that, and not to look for a problem.
 Below it come the drive, the apps and updates, and at the end the confidence with its reasons and the sequence of events.
 
 - **No case data before the test.** The connection test asks the AI to read a file LENS puts in the proxy's empty

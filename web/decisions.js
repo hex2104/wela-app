@@ -48,8 +48,8 @@ function decSet(row) {
 }
 const decValid = (rv) => !!(rv && rv.json && rv.reasons?.length && rv.found === rv.cited && (rv.cause || rv.verdict === "sleep"));
 function decRefs(rv) {
-  const refs = {};
-  (rv?.reasons || []).forEach((rs) => rs.events.forEach((e) => (refs[e.tag] = { ok: e.ok, line: e.line, idx: e.idx })));
+  const refs = { ...rv?.refs };
+  if (!rv?.refs) (rv?.reasons || []).forEach((rs) => rs.events.forEach((e) => (refs[e.tag] = { ok: e.ok, line: e.line, idx: e.idx })));
   return refs;
 }
 const decText = (rv) => (rv && decValid(rv) ? (AI.audience === "simple" ? rv.simple || rv.technical : rv.technical || rv.simple) : "");
@@ -243,7 +243,7 @@ function decAskHtml(x) {
 function decSawHtml(rv) {
   const refs = decRefs(rv);
   return rv?.reasons?.length ? `<div class="dec-l">What the AI saw <span class="muted small">· ${rv.found} of ${rv.cited} citation${rv.cited === 1 ? "" : "s"} found in this power cycle's lists · click one to see it</span></div>
-      <ul class="reasons">${rv.reasons.map((rs) => `<li>${aiInline(rs.text, refs, rv.masked)} ${rs.events.map((e) => aiCite(e.tag, refs)).join("")}</li>`).join("")}</ul>` : "";
+      <ul class="reasons">${rv.reasons.map((rs) => `<li>${aiInline(rs.text, refs, rv.masked)} ${aiEvents(rs.events.map((e) => e.tag), refs)}</li>`).join("")}</ul>` : "";
 }
 function decMoreHtml(x) {
   const r = x.rules, m = x.model, rv = x.reviewer, xs = decIssues(x);

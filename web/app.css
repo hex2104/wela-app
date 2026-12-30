@@ -650,9 +650,9 @@ a.lnk,.ai-gate a,.flagbox a{cursor:pointer;color:var(--accent);font-weight:600}
 .md b{font-weight:650}.md code{font-family:var(--mono);font-size:12px;background:var(--line-2);padding:1px 5px;border-radius:5px}
 .md .md-h{font-weight:700;margin:10px 0 4px}.md pre.data{margin:6px 0}.md-t{overflow:auto;margin:6px 0 10px}.md-t table.t{font-size:12.5px}
 /* citations: an event (click: it is shown in the panel) or a power cycle (click: its panel opens) */
-.cite{display:inline-flex;align-items:center;font:600 11px/16px var(--mono);padding:0 5px;margin:0 1px;border-radius:5px;border:none;cursor:pointer;
-  background:var(--accent-soft);color:var(--accent);vertical-align:1px}
-.cite:hover{background:var(--accent);color:#fff}.cite.bad{background:var(--bad-soft);color:var(--bad);text-decoration:line-through;cursor:help}
+.cite{display:inline;font:600 12px/18px inherit;font-family:inherit;padding:1px 6px;margin:0 1px;border-radius:5px;border:none;cursor:pointer;text-align:left;
+  background:var(--accent-soft);color:var(--accent);box-decoration-break:clone;-webkit-box-decoration-break:clone}
+.cite:hover{background:var(--accent);color:#fff}.cite.bad{background:var(--bad-soft);color:var(--bad);cursor:help}
 a.cite-c{font:600 12px var(--mono);color:var(--accent);cursor:pointer;text-decoration:none;border-bottom:1px dotted currentColor}
 .maskt{font:600 11px var(--mono);background:var(--grey-soft);color:var(--ink-2);padding:0 5px;border-radius:5px;cursor:help}
 .flash{animation:aiflash 1.8s ease}@keyframes aiflash{0%,30%{background:var(--accent-soft);box-shadow:inset 3px 0 0 var(--accent)}100%{background:transparent}}
