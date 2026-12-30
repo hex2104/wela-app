@@ -1,2 +1,4 @@
 # Windows reads these as they are, with its own line ends
 *.cmd -text
+# GitHub writes the build into it when it packs a ZIP
+lens/build.py export-subst

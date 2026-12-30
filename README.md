@@ -15,7 +15,7 @@ hard shutdown, sleep / hibernate / Modern Standby), shows what the **SSD** was d
 
 | Tab | What it answers |
 |---|---|
-| **Overview** | the whole case in bullets: the failures, what was logged right before them, the drive, log quality; then the AI's own summary |
+| **Overview** | the whole case in bullets: the failures, what was logged right before them, the drive, log quality; then the AI's own summary. The pencil beside the case's name changes it (a case analysed without one has its PC's); **Analyse again** puts the same logs through today's rules |
 | **Timeline** | what happened when; **Compare pass / fail** sets [a failed power cycle beside one that passed](#compare-a-failed-power-cycle-beside-one-that-passed) |
 | **Power cycles** | every one, with its confidence and why; a click opens everything around it |
 | **Drive** | every drive as a card: click one to see only its events, again for all; each event tied to its power cycle |
@@ -142,7 +142,7 @@ letting the port through is yours to do. A guide to print is in `docs/src/LENS-f
 | **Sessions** | Everybody signs in with their own SECDS account, and every browser has a session of its own, for 12 hours. LENS takes the person from the session with every request, never from what the page says. Taken off the list, the next click is refused |
 | **Logs** | go from each one's own PC into a folder only their analysis can use. Of a folder, only the logs LENS needs are sent |
 | **Analyses** | each in a process of its own, two at a time. The others wait in one line, where whoever was served longest ago goes next, and the page says how many are before you. One that breaks or is stopped takes nobody with it |
-| **Cases** | are the team's: everybody sees and opens them (**Everyone** / **Mine**). Who analysed one, or an admin, can delete it |
+| **Cases** | are the team's: everybody sees and opens them (**Everyone** / **Mine**). Only who analysed one can change its name; they or an admin can delete it. Anybody can analyse it again: it stays with who analysed it first, and keeps its name and its answers |
 | **Two answers for one power cycle** | the second person is shown the first one's answer before anything is replaced, and the earlier ones are kept. The same goes for the name of an issue |
 | **The AI** | one line too: one question at a time, people before LENS's own summaries |
 | **What a colleague did** | is on every open page within 12 seconds, without a reload: the page asks LENS one small question, "anything new?". The AI is not asked, and a case's AI parts are read again only when somebody said something new about it |
@@ -716,6 +716,7 @@ lens/
   confidence.py        why each score is what it is: the reasons, in words
   issues.py            what went wrong, by name; how it lines up with the failures; what was logged, in a sentence
   update.py            update-lens.cmd: the newest version by Git, or the one before
+  build.py             which LENS this is: version, build and date, as the menu under your initials shows them
   data.py              where the cases, the answers, the model and the settings are: LENS-data, outside the program
   patterns.py          any event that goes with the failures, whatever its level: what LENS has no rule for
   changes.py           what was installed or updated in the days before the first failure

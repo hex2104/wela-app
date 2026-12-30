@@ -197,7 +197,7 @@ function teamWireSide(el) {
 }
 
 /* ------------------------------------------------------------------ the pulse */
-const teamTyping = () => { const a = document.activeElement; return !!a && ($("#drawer").contains(a) || $("#dlg").contains(a)) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName); };
+const teamTyping = () => { const a = document.activeElement; return !!$("#cnForm") || !!a && ($("#drawer").contains(a) || $("#dlg").contains(a)) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName); };
 async function teamPulse() {
   if (!Auth.team() || !Auth.user()) return;
   clearTimeout(T.timer);

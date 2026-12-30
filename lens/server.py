@@ -18,7 +18,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import (__version__, ai, ai_tasks, auth, brief, catalog, compare, data, decision, demo, engine, issues, known, learning, messages, ml, pdf, people, reference,
+from . import (__version__, ai, ai_tasks, auth, brief, build, catalog, compare, data, decision, demo, engine, issues, known, learning, messages, ml, pdf, people, reference,
                report, seal, store)
 from .work import Cancelled, Job, run_analysis
 
@@ -354,6 +354,8 @@ class Handler(BaseHTTPRequestHandler):
             if len(parts) == 3 and parts[1] == "progress":   # what a running analysis is doing
                 job = _jobs.get(parts[2])
                 return self._json(job.state) if job else self._err("no analysis running with this id", 404)
+            if parts[1:] == ["about"]:       # which LENS this is: the menu under the person's initials
+                return self._json(build.about())
             if parts[1:] == ["config"]:
                 return self._json(catalog.load_config())
             if parts[1:] == ["reference"]:
@@ -433,6 +435,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self._err("include: which parts to export")
                 return self._export(parts[2], str(body.get("format") or ""), int(body.get("tz") or 0),
                                     bool(body.get("names")), ids, inc, body.get("ai_summary"), body.get("ai_label"))
+            if len(parts) == 4 and parts[:2] == ["api", "cases"] and parts[3] == "rename":      # name "": its PC's
+                if not isinstance(body.get("name"), str):
+                    return self._err("name: what the case is called")
+                return self._json({"id": parts[2], "name": store.rename(parts[2], body["name"])})
             if len(parts) == 4 and parts[:2] == ["api", "cases"] and parts[3] == "reanalyze":
                 # the same logs again, into the same case: the rules now hold what LENS has learned since
                 jid, job = _start_job(body)
@@ -643,7 +649,7 @@ class Handler(BaseHTTPRequestHandler):
                                          "technical", "simple", "refs")},
                 "reasons": [{"text": rs["text"], "events": [{**e, "idx": q["idx"].get(e["tag"])} for e in rs["events"]]}
                             for rs in c.get("reasons") or []],
-                "past": [{k: p.get(k) for k in ("case_name", "cycle", "cause", "similarity", "desc")} for p in q.get("past") or []],
+                "past": [{k: p.get(k) for k in ("case", "case_name", "cycle", "cause", "similarity", "desc")} for p in q.get("past") or []],
                 "masked": q.get("masked") or [], "answer": (out.get("answer") or "")[:8000]}
 
     def _ai_chat(self, body, jid):
@@ -958,7 +964,7 @@ class Handler(BaseHTTPRequestHandler):
             r["ai"] = hide(r["ai"])
         r = report.select(r, ids)
         sel = r.get("selection")
-        name = f"LENS_{cid}" + ("" if not sel else f"_{sel['ids'][0]}" if len(sel["ids"]) == 1
+        name = f"LENS_{store.label(cid, r.get('case_name'))}" + ("" if not sel else f"_{sel['ids'][0]}" if len(sel["ids"]) == 1
                                 else f"_{len(sel['ids'])}-of-{sel['of']}") + ("_AI-summary" if ai_label else "")
         try:
             if fmt == "pdf":
@@ -1001,7 +1007,7 @@ def serve(port: int = 8765, open_browser: bool = True):
         raise SystemExit("No free port found")
     url = f"http://127.0.0.1:{port}/"
     seal.warm()   # the sign-in page's key, made now so the first sign-in does not wait
-    print(f"\n  LENS {__version__} running at {url}\n  (local only - press Ctrl+C to stop)\n{data.lines()}")
+    print(f"\n  LENS {build.name()} running at {url}\n  (local only - press Ctrl+C to stop)\n{data.lines()}")
     threading.Thread(target=host.daily_for_one, daemon=True, name="lens-daily").start()
     if open_browser:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()

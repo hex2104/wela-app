@@ -155,6 +155,22 @@ h2{font-size:17px;margin:0}
 /* ---------- case header + tabs ---------- */
 .case-head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:16px}
 .case-head>.row{flex:none;flex-wrap:nowrap}
+.ch-t{flex:1;min-width:0}
+@media (max-width:760px){.case-head{flex-wrap:wrap}.ch-t{flex-basis:100%}}      /* a narrow window: the buttons under the name */
+/* the name, with a pencil after its last word; while it is changed the text stays where it was, in a box as wide as itself */
+.cn{min-height:35px}
+.cn h1{display:inline;line-height:35px;overflow-wrap:anywhere}
+.cn-b{display:inline-grid;place-items:center;width:28px;height:28px;border:none;border-radius:8px;background:none;color:var(--muted);cursor:pointer;vertical-align:middle;margin:-5px 0 -1px 4px;transition:background .15s,color .15s}
+.cn-b svg{width:16px;height:16px}
+.cn-b:hover{background:var(--accent-soft);color:var(--accent)}
+.cn-b.ok{color:var(--accent)}
+.cn-f{display:flex;align-items:center;gap:2px;height:35px;margin-left:-9px}
+.cn-f .cn-b{margin:0 0 0 2px}
+.cn-f[data-busy]{opacity:.6}
+.cn-w{display:inline-grid;min-width:180px;max-width:calc(100% - 68px)}
+.cn-w::after,.cn-w input[type=text]{grid-area:1/1;min-width:0;height:33px;padding:0 8px;font-size:22px;font-weight:700;letter-spacing:-.01em;line-height:31px;border:1px solid transparent}
+.cn-w::after{content:attr(data-v) " ";visibility:hidden;white-space:pre;overflow:hidden}
+.cn-w input[type=text]{width:100%;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
 .meta #words:empty{display:none}
 .meta{display:flex;gap:14px;flex-wrap:wrap;color:var(--muted);font-size:12.5px;margin-top:5px}
 .meta span{display:inline-flex;gap:5px;align-items:center}
@@ -533,6 +549,8 @@ body.out .topbar,body.out .layout{display:none}
 .avatar:hover,.menu.open .avatar{box-shadow:0 0 0 3px var(--accent-soft)}
 .menu-pop.um{min-width:230px}
 .um-h{display:flex;flex-direction:column;padding:8px 10px 10px;border-bottom:1px solid var(--line-2);margin-bottom:4px;line-height:1.35}
+.um-a{display:flex;flex-direction:column;gap:1px;margin-top:4px;padding:9px 10px 5px;border-top:1px solid var(--line-2);font-size:11.5px;line-height:1.5;color:var(--muted);white-space:nowrap;cursor:default}
+.um-a[hidden]{display:none}.um-a b{font-family:var(--mono);font-weight:600;color:var(--ink-2)}
 .um-h b{font-size:13.5px}.um-h span{font-size:12px;color:var(--muted)}
 .menu-pop a svg{width:15px;height:15px}
 .hello{color:var(--accent);font-weight:600;font-size:13px;margin-bottom:4px}

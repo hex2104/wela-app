@@ -29,6 +29,8 @@ const ICON = {
   play: '<svg viewBox="0 0 24 24"><path d="m5 3 14 9-14 9V3z"/></svg>',
   x: '<svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>',
   flask: '<svg viewBox="0 0 24 24"><path d="M9 3h6M10 3v6L4 20a1 1 0 0 0 .9 1.5h14.2A1 1 0 0 0 20 20l-6-11V3"/></svg>',
+  pen: '<svg viewBox="0 0 24 24"><path d="M4 20l1-4.2L16.2 4.6a2 2 0 0 1 2.8 0l.4.4a2 2 0 0 1 0 2.8L8.2 19z"/><path d="M14.2 6.6l3.2 3.2"/></svg>',
+  redo: '<svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.4-5.7L20 8.6"/><path d="M20 3.6v5h-5"/></svg>',
   check: '<svg viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>',
   grow: '<svg viewBox="0 0 24 24"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>',
   shrink: '<svg viewBox="0 0 24 24"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/></svg>',
@@ -198,6 +200,8 @@ function pageRows(table, head, rows, rowHtml, empty) {
 /* ------------------------------------------------------------------ sidebar */
 async function loadCases() {
   try { S.cases = await api("/api/cases"); } catch (e) { if (!Auth.team() || e.status) S.cases = []; }   // over a network: a broken line leaves the list
+  const now = Auth.team() && S.c && S.cases.find((c) => c.id === S.c.id);
+  if (now && now.name !== S.c.case_name) { S.c.case_name = now.name; nameShow(); }                      // whose case it is gave it another name
   drawCases();
 }
 function drawCases() {
@@ -414,7 +418,7 @@ function renderCase() {
     ["quality", "Data quality", dq, dq > 0], ["refs", "References"]];
   $("#main").innerHTML = `
     <div class="case-head">
-      <div><h1>${esc(c.case_name)}</h1>
+      <div class="ch-t"><div class="cn" id="cn"></div>
         <div class="meta">
           <span>${ICON.pc}${esc(c.computer || "unknown host")}</span>
           <span>${ICON.cal}${fmt(c.coverage.start, false)} → ${fmt(c.coverage.end, false)} <span class="muted">(${tzLabel()})</span></span>
@@ -423,6 +427,7 @@ function renderCase() {
           <span id="words" role="status"></span>
         </div></div>
       <div class="row">
+        ${S.tab === "overview" ? `<button class="btn" id="againBtn" title="The same logs once more, with today's rules. The answers to its power cycles stay">${ICON.redo}<span>Analyse again</span></button>` : ""}
         <button class="btn" id="expBtn" title="PDF, HTML, Excel, CSV or JSON - all power cycles or the ones you choose">${ICON.dl} Export</button>
         ${teamMayDelete(c) ? `<button class="btn danger" id="delBtn" title="Delete case" aria-label="Delete case">${ICON.trash}</button>` : ""}
       </div>
@@ -436,7 +441,8 @@ function renderCase() {
     if (n === undefined) return;
     e.preventDefault(); e.stopPropagation(); S.tab = tabs[(n + tabs.length) % tabs.length][0]; renderCase(); $(`#tab-${S.tab}`).focus();
   };
-  drawWords();
+  nameShow(); drawWords(); againShow();
+  $("#againBtn")?.addEventListener("click", (e) => again(e.currentTarget, "Analysed again"));
   $("#expBtn").onclick = () => openExport();
   const del = $("#delBtn");
   if (del) del.onclick = async () => {
@@ -445,6 +451,42 @@ function renderCase() {
   };
   closeRefPop();
   ({ overview: tabOverview, timeline: tabTimeline, cycles: tabCycles, drive: tabDrive, software: tabSoftware, quality: tabQuality, refs: tabRefs })[S.tab]();
+}
+
+/* ------------------------------------------------------------------ the case's name
+   On the Overview who analysed the case can change it, where it stands: a case analysed without a name has its PC's */
+const mayRename = (c) => !Auth.team() || (c.owner ? teamMineOf(c) : teamAdmin());
+function nameShow() {
+  const c = S.c, el = $("#cn"); if (!el || $("#cnForm")) return;      // (not while it is being typed)
+  document.title = `${c.case_name} · LENS`;
+  el.innerHTML = `<h1>${esc(c.case_name)}</h1>${S.tab === "overview" && mayRename(c) ? `<button class="cn-b" id="cnEdit" title="Change the name" aria-label="Change the name of the case">${ICON.pen}</button>` : ""}`;
+  $("#cnEdit")?.addEventListener("click", () => nameEdit());
+}
+function nameEdit(typed) {
+  const c = S.c, el = $("#cn"); if (!el) return;
+  el.innerHTML = `<form class="cn-f" id="cnForm"><span class="cn-w"><input type="text" id="cnIn" maxlength="120" aria-label="Name of the case" placeholder="${esc(c.computer || "Name")}" autocomplete="off" spellcheck="false"></span>
+    <button class="cn-b ok" type="submit" title="Save (Enter)" aria-label="Save the name">${ICON.check}</button><button class="cn-b" type="button" id="cnX" title="Cancel (Esc)" aria-label="Cancel">${ICON.x}</button></form>`;
+  const f = $("#cnForm"), i = $("#cnIn"), fit = () => { i.parentNode.dataset.v = i.value || i.placeholder; };      // as wide as what is typed
+  const close = (back) => { f.remove(); nameShow(); if (back) $("#cnEdit")?.focus(); };
+  i.value = typed ?? c.case_name; fit(); i.focus(); if (typed == null) i.select();
+  i.oninput = fit;
+  $("#cnX").onclick = () => close(true);
+  f.onkeydown = (e) => {      // a key that ends a Korean word being typed neither saves nor cancels
+    if (e.isComposing || e.keyCode === 229) { if (e.key === "Enter") e.preventDefault(); return; }
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(true); }
+  };
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    if (f.dataset.busy) return;
+    if (i.value.trim() === c.case_name) return close(true);
+    f.dataset.busy = "1"; i.readOnly = true;
+    try {
+      const r = await api(`/api/cases/${encodeURIComponent(c.id)}/rename`, { method: "POST", body: JSON.stringify({ name: i.value }) });
+      c.case_name = r.name;
+      if (S.c === c && f.isConnected) close(true); else if (S.c?.id === c.id) { S.c.case_name = r.name; nameShow(); }
+      loadCases(); toast("Name changed");
+    } catch (x) { toast(x.message); delete f.dataset.busy; i.readOnly = false; if (f.isConnected) i.focus(); }
+  };
 }
 
 /* ------------------------------------------------------------------ Windows' own words for the events
@@ -496,17 +538,31 @@ function put(box, html) { if (box.shows !== html) { box.innerHTML = html; box.sh
 /* from before every event was compared, issues had names, and scores their reasons; or, where a power cycle failed, from before the days
    ahead of a failure were read: the analysis notes its settings, and an earlier one had no days_before */
 const oldCase = (c) => c.items.length > 0 && (!c.compared || !("days_before" in (c.settings || {})) && c.items.some((x) => x.claim));
-/* the same logs through today's rules, into the same case (its AI reviews and engineers' answers stay) */
+/* the same logs through today's rules, into the same case (its AI reviews and engineers' answers stay), with the drive window it was
+   analysed with. It goes on while another tab or case is looked at: the header's button says so, and a second click starts no second one */
+const AGAIN = new Map();      // case ID -> what is being done
+function againShow() {
+  const b = $("#againBtn"); if (!b || !S.c) return;
+  const now = AGAIN.get(S.c.id);
+  b.disabled = !!now;
+  b.innerHTML = now ? `<i class="spin ai-sp"></i><span>${esc(now)}</span>` : `${ICON.redo}<span>Analyse again</span>`;
+}
 async function again(a, said) {
-  const id = S.c.id, was = a.textContent;
-  a.textContent = "Analysing…"; a.style.pointerEvents = "none";
+  const { id, case_name: name, settings } = S.c, link = a.id !== "againBtn", was = a.textContent, w = settings?.drive_window_s;
+  if (AGAIN.has(id)) { toast("This case is being analysed again already"); return false; }
+  const say = (t) => { AGAIN.set(id, t); againShow(); if (link) { a.textContent = t; a.style.pointerEvents = "none"; } };
+  const end = () => { AGAIN.delete(id); againShow(); if (link) { a.textContent = was; a.style.pointerEvents = ""; } };
+  say("Analysing…");
   try {
-    const r = await api(`/api/cases/${encodeURIComponent(id)}/reanalyze`, { method: "POST", body: JSON.stringify({ job: crypto.randomUUID?.() || `${Date.now().toString(36)}-again` }) });
-    if (r.queued) await teamFollow(r.job, (s) => { if (s.step === "queued") a.textContent = "Waiting for its turn…"; else a.textContent = "Analysing…"; });
-    toast(said); closeDrawer();
-    if (S.c?.id === id) await openCase(id);
+    const r = await api(`/api/cases/${encodeURIComponent(id)}/reanalyze`, { method: "POST", body: JSON.stringify({ job: crypto.randomUUID?.() || `${Date.now().toString(36)}-again`, settings: w ? { drive_window_s: w } : {} }) });
+    if (r.queued) await teamFollow(r.job, (s) => say(s.step === "queued" ? "Waiting for its turn…" : "Analysing…"));
+    end();
+    if (S.c?.id !== id) { loadCases(); toast(`${name}: ${said[0].toLowerCase()}${said.slice(1)}`); return true; }
+    const typed = $("#cnIn")?.value;                    // a name being typed meanwhile is not lost
+    toast(said); closeDrawer(); await openCase(id);
+    if (typed != null && S.c?.id === id) nameEdit(typed);
     return true;
-  } catch (e) { toast(e.message); a.textContent = was; a.style.pointerEvents = ""; return false; }
+  } catch (e) { end(); toast(e.message); return false; }
 }
 function tabOverview() {
   const c = S.c, n = c.counts;

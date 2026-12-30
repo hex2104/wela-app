@@ -42,7 +42,8 @@ const Auth = (() => {
       <button class="avatar" title="${h(u.name)}" aria-label="Account">${h(initials(u.name || u.user))}</button>
       <div class="menu-pop um"><div class="um-h"><b>${h(u.name)}</b><span>${h(u.email || u.user)}</span></div>
         ${many ? '<a id="teamOpen"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 5.2a3.5 3.5 0 0 1 0 5.6M18.5 14.6A6.5 6.5 0 0 1 21.5 20"/></svg>Team</a>' : ""}
-        <a id="signOut"><svg viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>Sign out</a></div></div>`);
+        <a id="signOut"><svg viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>Sign out</a>
+        <div class="um-a" id="umAbout" hidden></div></div></div>`);
     const menu = document.getElementById("userMenu");
     menu.querySelector(".avatar").onclick = (e) => {
       e.stopPropagation();
@@ -50,6 +51,19 @@ const Auth = (() => {
     };
     document.getElementById("signOut").onclick = signOut;
     const t = document.getElementById("teamOpen"); if (t) t.onclick = () => openTeam();
+    about(document.getElementById("umAbout"));
+  }
+
+  /* which LENS this is (lens/build.py): the build is its commit on GitHub, the date that of the latest update in it */
+  async function about(box) {
+    box.onclick = (e) => e.stopPropagation();      // to mark and copy it; the menu stays open
+    try {
+      const a = await (await fetch("/api/about")).json(), d = new Date(a.date);
+      if (!a.version) return;
+      const when = a.date && !isNaN(d) ? d.toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+      box.innerHTML = `<span>LENS ${h(a.version)}${a.build ? ` · build <b>${h(a.build)}</b>` : ""}</span>${when ? `<span>Latest update ${h(when)}</span>` : ""}`;
+      box.hidden = false;
+    } catch { /* LENS does not answer: the menu is as it was */ }
   }
 
   async function signOut() {

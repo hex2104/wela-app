@@ -71,15 +71,19 @@ def changes() -> str:
     return f"{_change[0]}-{_change[1]}"
 
 
-def save(case_id: str, result: dict, events: List[Event], tick=None, into: str = None) -> None:
-    """tick(fraction of the events written), now and then, for a progress view. into: write the case there, for put()."""
+def save(case_id: str, result: dict, events: List[Event], tick=None, into: str = None, again: bool = False) -> None:
+    """tick(fraction of the events written), now and then, for a progress view. into: write the case there, for put(). again: the case
+    was analysed again: it keeps its name, also one it was given meanwhile."""
     d = into or _dir(case_id)
     os.makedirs(d, exist_ok=True)
     p = os.path.join(d, "result.json")
-    with open(p + ".tmp", "w", encoding="utf-8") as fh:
-        json.dump(result, fh, ensure_ascii=False)
-    _replace(p + ".tmp", p)      # whole or not at all, should LENS be closed while it writes
-    _write_summary(d, os.path.getsize(p), _summary_of(case_id, result), result.get("issue_tally") or [])
+    with _gate(case_id):
+        if again:
+            result["case_name"] = name_of(case_id) or result.get("case_name")
+        with open(p + ".tmp", "w", encoding="utf-8") as fh:
+            json.dump(result, fh, ensure_ascii=False)
+        _replace(p + ".tmp", p)      # whole or not at all, should LENS be closed while it writes
+        _write_summary(d, os.path.getsize(p), _summary_of(case_id, result), result.get("issue_tally") or [])
     with no_gc():
         case = _write(d, (e.to_dict() for e in events),   # one event at a time: never a second copy of them all
                       tick and (lambda n: tick(min(1.0, n / max(1, len(events))))))
@@ -101,6 +105,9 @@ def put(case_id: str, made: str, again: bool = False) -> None:
                 raise ValueError(f"There is a case {case_id} already")
             _replace(made, d, tries=12)
         else:
+            name = name_of(case_id)
+            if name and name != ((read_json(os.path.join(made, "summary.json"), {}) or {}).get("case") or {}).get("name"):
+                _set_name(made, case_id, name)      # it was given this name while it was analysed
             names = [n for n in os.listdir(made) if os.path.isfile(os.path.join(made, n))]
             for name in sorted(names, key=lambda n: n == "result.json"):      # the result last: a page asks for it first
                 _replace(os.path.join(made, name), os.path.join(d, name), tries=12)
@@ -110,6 +117,54 @@ def put(case_id: str, made: str, again: bool = False) -> None:
         with _lock:
             _cache.pop(case_id, None)
     _change[1] += 1
+
+
+def name_of(case_id: str) -> Optional[str]:
+    """What the case is called now: another name can have been given to it since (rename). None: no such case, or one without a name."""
+    s = _case_summary(case_id) if case_id else None
+    return s[1]["name"] if s and s[1].get("name") != case_id else None      # (without a name, its line shows its ID)
+
+
+def rename(case_id: str, name: str) -> str:
+    """Give the case another name; with none, its PC's. Its ID stays, and so does everything else that is kept with it."""
+    name = " ".join("".join(ch if ch.isprintable() else " " for ch in name).split())[:120].strip()
+    with _gate(case_id):
+        if not os.path.isfile(os.path.join(_dir(case_id), "result.json")):
+            raise FileNotFoundError("This case is not there any more")
+        name = _set_name(_dir(case_id), case_id, name)
+    _change[1] += 1
+    return name
+
+
+def _set_name(d: str, case_id: str, name: str) -> str:
+    """Write the name into the case in the folder d. The result keeps the time it was made: it is still that analysis
+    (decision.case_view counts what LENS learned since)."""
+    p = os.path.join(d, "result.json")
+    tmp, made = p + ".name.tmp", os.stat(p)
+    with open(p, "r", encoding="utf-8") as fh:
+        r = json.load(fh)
+    r["case_name"] = name = name or r.get("computer") or "case"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(r, fh, ensure_ascii=False)
+        os.utime(tmp, ns=(made.st_atime_ns, made.st_mtime_ns + 1000))      # a hair later, so that whoever kept the file's line reads it again
+        # the summary first: should LENS be closed in between, one of another size is out of date and made again
+        _write_summary(d, os.path.getsize(tmp), _summary_of(case_id, r), r.get("issue_tally") or [])
+        _replace(tmp, p)
+    except BaseException:
+        for x in (tmp, os.path.join(d, "summary.json")):      # as it was; the summary is made again
+            try:
+                os.remove(x)
+            except OSError:
+                pass
+        raise
+    return name
+
+
+def label(case_id: str, name: str) -> str:
+    """What a download of the case is called: its ID - the time it was made and the name it had then - with the name it has now."""
+    at = re.match(r"\d{8}-\d{6}-", case_id)
+    return at[0] + _slug(name) if at else case_id
 
 
 def logs(case_id: str, paths) -> List[str]:

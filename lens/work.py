@@ -102,7 +102,7 @@ def run_analysis(paths, name=None, settings=None, progress=None, case_id=None, o
     if case_id and not into:
         messages.stop(case_id)
     with _saving:
-        store.save(cid, result, events, lambda f: step("save", frac=f, **found), into)
+        store.save(cid, result, events, lambda f: step("save", frac=f, **found), into, again=bool(case_id))
         messages.plan(cid, result, bool(words), into)
     return result
 

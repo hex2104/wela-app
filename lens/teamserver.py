@@ -32,7 +32,7 @@ from http.server import ThreadingHTTPServer
 from typing import Iterable, Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import __version__, auth, decision, learning, messages, parser, server, store, team, turns, work
+from . import auth, build, decision, learning, messages, parser, server, store, team, turns, work
 from .disk import replace
 
 CONNECTIONS = 200            # at the same time: a browser holds up to six
@@ -380,10 +380,17 @@ class TeamHandler(server.Handler):
                 auth.end_all([name])
                 return out
             if len(p) == 2 and p[0] == "cases":
-                own = (next((c for c in store.list_cases() if c["id"] == p[1]), {}).get("owner") or {})
+                own = self._whose(p[1])
                 if not me["admin"] and own.get("user") != me["user"]:
                     raise Refused(f"{own.get('name') or own.get('user')} analysed this case: only they or an admin can delete it" if own else
                                   "Only an admin can delete a case from before LENS had a team")
+            return None
+        if len(p) == 3 and p[0] == "cases" and p[2] == "rename":
+            own = self._whose(p[1])
+            if own and own.get("user") != me["user"]:
+                raise Refused(f"{own.get('name') or own.get('user')} analysed this case: only they can change its name")
+            if not own and not me["admin"]:
+                raise Refused("Only an admin can change the name of a case from before LENS had a team")
             return None
         if p[:1] == ["upload"] and len(p) == 3:
             return self._upload(p[1], q)
@@ -404,6 +411,11 @@ class TeamHandler(server.Handler):
             on = team.find({"user": body.get("user")}) or {}      # put on the list once more, an admin stays one
             return team.add(body.get("user"), bool(body.get("admin", on.get("admin"))), me["name"])
         return None
+
+    @staticmethod
+    def _whose(cid) -> dict:
+        """Who analysed the case; {} when it is from before LENS had a team."""
+        return next((c for c in store.list_cases() if c["id"] == cid), {}).get("owner") or {}
 
     @staticmethod
     def _admin(me):
@@ -477,7 +489,7 @@ class TeamHandler(server.Handler):
     def _pulse(self, cid, me):
         """What has changed since the page last asked, in marks it compares: the list of cases, the model, what the AI and the
         engineers have said of the case it shows, and what LENS learned of unknown events. And this person's analyses under way."""
-        return {"version": __version__, "cases": store.changes(), "model": decision.version(), "training": self.app.trainer.training,
+        return {"version": build.name(), "cases": store.changes(), "model": decision.version(), "training": self.app.trainer.training,
                 "case": decision.mark(cid) if cid else None, "learned": decision.learned_mark(), "jobs": self.app.analyses.mine(me["user"]), "admin": me["admin"],
                 "largest": self.app.largest}
 

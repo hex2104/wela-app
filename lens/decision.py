@@ -224,13 +224,18 @@ def similar(f: Dict[str, float], n: int = 3, exclude: Tuple[str, str] = None) ->
     tells = ml.rarity([e["features"] for e in lib] + [f])
     out = [(a, e) for e in lib for a in [ml.alike(f, e["features"], tells)] if a >= 0.35]
     out.sort(key=lambda x: -x[0])
-    return [{**{k: e.get(k) for k in ("case", "case_name", "cycle", "cause", "note", "by", "desc", "issue")}, "similarity": round(s, 2)}
+    return [{**{k: _called(e).get(k) for k in ("case", "case_name", "cycle", "cause", "note", "by", "desc", "issue")}, "similarity": round(s, 2)}
             for s, e in out[:n]]
+
+
+def _called(e: dict) -> dict:
+    """An answer, or a past case the AI was shown, with the name its case has now."""
+    return {**e, "case_name": store.name_of(e.get("case")) or e.get("case_name")}
 
 
 def public(e: dict) -> dict:
     """A library entry without what only the model reads."""
-    return {k: v for k, v in e.items() if k not in ("features", "fv")}
+    return {k: v for k, v in _called(e).items() if k not in ("features", "fv")}
 
 
 # ------------------------------------------------------------------ event types the AI learned
@@ -572,7 +577,8 @@ def model_card() -> dict:
 # ------------------------------------------------------------------ a case, all of it
 def _named(rv: Optional[dict], it: dict) -> Optional[dict]:
     from . import ai_tasks       # (it reads this module)
-    return ai_tasks.read_again(rv, it)
+    rv = ai_tasks.read_again(rv, it)
+    return {**rv, "past": [_called(p) for p in rv["past"]]} if rv and rv.get("past") else rv
 
 
 def _rows(cid: str, result: dict, only: str = None) -> List[dict]:

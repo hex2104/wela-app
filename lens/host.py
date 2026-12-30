@@ -34,7 +34,7 @@ import zipfile
 from datetime import datetime
 from typing import List, Optional, Tuple
 
-from . import __version__, ai, auth, certs, data, decision, disk, proxy, seal, store, team, work
+from . import ai, auth, build, certs, data, decision, disk, proxy, seal, store, team, work
 
 HERE = work.HERE
 CONFIG = os.path.join(HERE, "lens_host.json")
@@ -500,7 +500,7 @@ def host(admin: str = "", open_browser: bool = True) -> None:
             threading.Thread(target=job, daemon=True).start()
         keeper = Keeper(cfg, httpd.app)
         _awake(True)
-        print(f"\n  LENS {__version__} serves the team. Open it in Edge or Chrome, on this PC and on theirs:\n")
+        print(f"\n  LENS {build.name()} serves the team. Open it in Edge or Chrome, on this PC and on theirs:\n")
         for link in links(cfg):
             print(f"      {link}")
         print(f"\n  On the list: {', '.join(x['user'] + (' (admin)' if x.get('admin') else '') for x in team.people())}")
@@ -512,7 +512,7 @@ def host(admin: str = "", open_browser: bool = True) -> None:
             print(f"  Its certificate's fingerprint: {httpd.app.fingerprint}")
         print(data.lines() + "  Is something missing? python run_lens.py host --check" + (
               "\n  Keep this window open; Ctrl+C stops LENS for everybody." if window else "") + "\n", flush=True)
-        httpd.app.log(f"LENS {__version__} serves on port {cfg['port']}: {', '.join(links(cfg))}")
+        httpd.app.log(f"LENS {build.name()} serves on port {cfg['port']}: {', '.join(links(cfg))}")
         if open_browser:
             threading.Timer(0.8, lambda: webbrowser.open(f"https://localhost:{cfg['port']}/")).start()
         before, sys.stderr = sys.stderr, teamserver.Errors(httpd.app.log)
