@@ -1,0 +1,5 @@
+# made here by PUSH.cmd: never part of this folder's own Git
+/LENS*/
+/tools/state.json
+/tools/ai-data/
+__pycache__/

@@ -1,0 +1,88 @@
+# This folder, tried out before anybody uses it: PUSH.cmd and its six steps, and LENS itself, on Windows and Linux.
+name: Check
+
+on: [push, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  steps:
+    name: The six steps (${{ matrix.machine }})
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.9"
+      - name: Every way the steps can go
+        run: python tools/test_kit.py
+      - name: PUSH.cmd itself, by Windows
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          git config --global user.name "Team Member"
+          git config --global user.email "team.member@example.com"
+          git init -q --bare "%RUNNER_TEMP%\hub.git"
+          (echo.
+          echo %RUNNER_TEMP%\hub.git
+          echo.
+          echo.) > "%RUNNER_TEMP%\first.txt"
+          (echo.
+          echo.) > "%RUNNER_TEMP%\next.txt"
+          call PUSH.cmd < "%RUNNER_TEMP%\first.txt"
+          call PUSH.cmd < "%RUNNER_TEMP%\next.txt"
+          git --git-dir "%RUNNER_TEMP%\hub.git" log --oneline main
+          git --git-dir "%RUNNER_TEMP%\hub.git" rev-parse "2026-12-12-ai-decision-layer"
+
+  lens:
+    name: LENS, every test (${{ matrix.machine }}, Python ${{ matrix.python }})
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [windows-latest, ubuntu-latest]
+        python: ["3.9", "3.14"]
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: LENS out of the bundle
+        run: git clone -q -b main tools/lens.bundle "$RUNNER_TEMP/LENS"
+      - name: Quick start
+        run: |
+          cd "$RUNNER_TEMP/LENS"
+          python main.py analyze sample_data --out report.html
+          grep -q "Power button long-press" report.html
+      - name: Every test
+        run: |
+          cd "$RUNNER_TEMP/LENS"
+          python -m unittest discover -s tests
+
+  download:
+    name: LENS as a ZIP (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pack it as GitHub does, and try it
+        run: |
+          git clone -q -b main tools/lens.bundle "$RUNNER_TEMP/LENS"
+          git -C "$RUNNER_TEMP/LENS" archive --format=zip --prefix=LENS/ --output="$RUNNER_TEMP/lens.zip" HEAD
+          python -m zipfile -e "$RUNNER_TEMP/lens.zip" "$RUNNER_TEMP/download"
+          cd "$RUNNER_TEMP/download/LENS"
+          python main.py analyze sample_data --out report.html
+          python -m unittest discover -s tests

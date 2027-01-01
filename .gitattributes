@@ -1,0 +1,3 @@
+# Windows reads it as it is, with its own line ends
+*.cmd -text
+*.bundle binary
